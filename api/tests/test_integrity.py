@@ -35,7 +35,7 @@ from alembic.runtime.migration import MigrationContext
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -45,6 +45,7 @@ from kobo_api import (
     admin_store,
     audit,
     bootstrap,
+    copy_db,
     db,
     model_providers,
 )
@@ -7495,3 +7496,97 @@ def test_an_edited_rule_keeps_its_source_when_its_old_text_is_saved_beside_it(tm
     assert saved[1]["id"] == persona_rule["id"]
     assert saved[1]["source"] == {"kind": "persona", "ref": "helpful-generalist"}
     assert saved[0]["source"]["kind"] == "person" and saved[0]["id"] != persona_rule["id"]
+
+
+# --- the one-time copy of a room onto another database ------------------------
+
+
+def _migrated_room(path: Path, revision: str = "rev1"):
+    engine = db.make_engine(f"sqlite:///{path}", pooled=False)
+    db.init_db(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
+        )
+        conn.execute(text("INSERT INTO alembic_version VALUES (:r)"), {"r": revision})
+    return engine
+
+
+def test_a_room_copied_to_another_database_arrives_whole_or_not_at_all(
+    tmp_path: Path,
+) -> None:
+    """Data integrity: `python -m kobo_api.copy_db` moves a room off its
+    SQLite file. A JSON column arrives as JSON (the 2026-08 hand copy left
+    one as quoted text), a target that already holds rows or sits on another
+    migration is refused, and `--check` counts what Postgres would refuse
+    without printing a value."""
+    tables = Base.metadata.tables
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    source = _migrated_room(tmp_path / "from.db")
+    with source.begin() as conn:
+        conn.execute(
+            tables["admin_settings"].insert(),
+            [
+                {
+                    "key": "k",
+                    "value": {"list": [1, None, "é"]},
+                    "updated_at": now,
+                    "updated_by": "a@example.com",
+                }
+            ],
+        )
+        conn.execute(
+            tables["gateway_managed"].insert(),
+            [
+                {
+                    "kind": "repo",
+                    "value": "org/one",
+                    "vendor": "github",
+                    "first_seen": now,
+                }
+            ],
+        )
+
+    assert copy_db.check(source, say=lambda _line: None) == 0
+
+    target = _migrated_room(tmp_path / "to.db")
+    assert copy_db.copy(source, target, say=lambda _line: None) is True
+    with target.connect() as conn:
+        assert conn.execute(select(tables["admin_settings"].c.value)).scalar_one() == {
+            "list": [1, None, "é"]
+        }
+        assert (
+            conn.execute(
+                select(func.count()).select_from(tables["gateway_managed"])
+            ).scalar_one()
+            == 1
+        )
+
+    with pytest.raises(SystemExit, match="already holds rows"):
+        copy_db.copy(source, target, say=lambda _line: None)
+    assert copy_db.copy(source, target, replace=True, say=lambda _line: None) is True
+
+    with pytest.raises(SystemExit, match="not on the same migration"):
+        copy_db.copy(
+            source, _migrated_room(tmp_path / "old.db", "rev0"), say=lambda _line: None
+        )
+
+    with source.begin() as conn:
+        conn.execute(
+            tables["gateway_managed"].insert(),
+            [
+                {
+                    "kind": "k" * 40,
+                    "value": "secret-looking-value",
+                    "vendor": "github",
+                    "first_seen": now,
+                }
+            ],
+        )
+        conn.execute(
+            tables["admin_role_groups"].insert(),
+            [{"role_id": "gone", "group_name": "g"}],
+        )
+    said: list[str] = []
+    assert copy_db.check(source, say=said.append) == 2
+    assert "secret-looking-value" not in "\n".join(said)
