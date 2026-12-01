@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.89] - 2026-12-01
+
 ### Fixed
 
 - **An agent's page says a change is still on its way, whoever made it.** Access a reviewer allowed, a Slack app, a skill or a model change is a change to the agent's files, and in a room that builds agents for every change the agent keeps answering with what it had for the minutes the build takes. The page said Ready meanwhile, and an owner who asked about access granted half a minute earlier was told there was none. The agent's page now reads its repository's newest build: the badge says Updating and a banner says the agent answers with what it had before, until the build has rolled. The Slack row says Updating and holds Live for the same time.
