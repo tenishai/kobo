@@ -9,6 +9,8 @@
 #      says what that scan leaves out, and why)
 #   5. the multi-arch image, published to ghcr under the tag and the short commit sha,
 #      with an SBOM and build provenance attached
+#      (the arm64 job beside this one builds that half on an arm64 machine first and
+#      leaves its layers in a cache, so this step does not build them under emulation)
 #   6. the GitHub release: notes from CHANGELOG.md, the wheel, sdist, checksums and SBOM
 #      as files, the image digest in the text
 #
@@ -34,6 +36,44 @@ jobs:
     permissions:
       contents: read
       packages: read  # ci.yml's Dockerfile lint resolves the base image on ghcr
+
+  # The arm64 half of the image, built on an arm64 machine and never pushed: its layers go
+  # to a cache the publish step reads. Under emulation the same layers took 12 of a
+  # release's 25 minutes (v0.3.86: the OS package upgrade alone ran 9). This job runs
+  # beside `release`, which has ten minutes of checks before it publishes; if the cache is
+  # not there yet, or this job fails, the publish step builds arm64 itself, slowly, and the
+  # release is the same. ubuntu-24.04-arm is free only while the repository is public.
+  arm64:
+    name: arm64 layers
+    needs: checks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: The day, as the release job counts it
+        id: version
+        run: echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the arm64 layers into the cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          build-args: APT_REFRESH=${{ steps.version.outputs.day }}
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache-arm64
+            type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-arm64,mode=max
 
   release:
     name: release
@@ -134,7 +174,10 @@ jobs:
           build-args: APT_REFRESH=${{ steps.version.outputs.day }}
           # Layers that did not change (pip, npm) come from the last build instead of being
           # rebuilt for both architectures; mode=max also caches the intermediate stages.
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          # buildcache-arm64 is what the arm64 job built for this release.
+          cache-from: |
+            type=registry,ref=${{ env.IMAGE }}:buildcache
+            type=registry,ref=${{ env.IMAGE }}:buildcache-arm64
           cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
           tags: |
             ${{ env.IMAGE }}:${{ steps.version.outputs.tag }}
