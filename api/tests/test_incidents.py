@@ -2040,6 +2040,50 @@ def test_bare_postgresql_url_names_psycopg2_before_sqlalchemy_picks_a_driver(rec
     assert url == "postgresql+psycopg2://kobo:kobo@localhost:5432/kobo"
 
 
+def test_a_room_on_a_sqlite_file_gets_the_pool_a_postgres_room_has(recorded, tmp_path):
+    """Production bug (issue #593, 2026-12-01): the pool sizing that followed
+    the 2026-10-01 wedge was written on the Postgres branch only, so a room on
+    a SQLite file kept SQLAlchemy's 5+10 and a 30s wait. An open agent page
+    used all fifteen and the waiters froze the process until its liveness
+    probe killed it."""
+    db.make_engine(f"sqlite:///{tmp_path}/kobo.db")
+
+    _, kwargs = recorded[0]
+    assert (kwargs["pool_size"], kwargs["max_overflow"], kwargs["pool_timeout"]) == (10, 20, 10)
+
+
+def test_an_open_agent_page_holds_no_connection_while_the_repository_is_read(
+    tmp_path, config__api_agents, clients, monkeypatch
+):
+    """Production bug (issue #593, 2026-12-01): the lists an open agent page
+    asks for every five seconds each clone the agent's repository, and each
+    held its database connection for the length of the clone. A few in flight
+    emptied the pool. The connection goes back before the repository is read."""
+    engine = db.make_engine(f"sqlite:///{tmp_path}/kobo.db")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    _seed_agent(factory, config__api_agents)
+    held: dict[str, int] = {}
+
+    def reading(what, answer):
+        def read(*args, **kwargs):
+            held[what] = engine.pool.checkedout()
+            return answer
+
+        return read
+
+    enforcement = {"attested": False, "locked": False, "locked_file": None}
+    monkeypatch.setattr("kobo_api.main.list_intake", reading("intake", []))
+    monkeypatch.setattr("kobo_api.main.list_tooling", reading("tooling", ([], enforcement)))
+    monkeypatch.setattr("kobo_api.main.delivery_state", reading("delivery", {"delivered": True}))
+    client = TestClient(create_app(factory, config=config__api_agents, clients=clients))
+
+    for path in ("intake", "tooling", f"knowledge/delivery/{'a' * 40}"):
+        assert client.get(f"/api/agents/{AGENT_NAME}/{path}").status_code == 200
+
+    assert held == {"intake": 0, "tooling": 0, "delivery": 0}
+
+
 # --- from test_health.py ---
 
 

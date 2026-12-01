@@ -52,11 +52,12 @@ from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import and_, or_, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from kobo_api.clients import Clients
 from kobo_api.config import Config
-from kobo_api.db import SQLITE_BUSY_TIMEOUT_S
+from kobo_api.db import SQLITE_BUSY_TIMEOUT_S, unpooled
 from kobo_api.kinds import is_connected, is_directory
 from kobo_api.models import Agent, AgentStatus, AgentStep, StepStatus
 from kobo_api.pairs import sync_dispatch_pairs_best_effort
@@ -145,6 +146,13 @@ class _Heartbeat:
         interval_s: float = RUN_HEARTBEAT_INTERVAL_S,
         now: Callable[[], datetime] | None = None,
     ):
+        # A beat never waits behind requests: with the request pool used up
+        # every beat failed, and the sweep would have taken a live run for
+        # a dead one (issue #593). Anything that is not a real engine (a
+        # test's stand-in) keeps the factory it was given.
+        bind = getattr(session_factory, "kw", {}).get("bind")
+        if isinstance(bind, Engine):
+            session_factory = sessionmaker(bind=unpooled(bind), expire_on_commit=False)
         self._session_factory = session_factory
         self._agent_id = agent_id
         self._interval_s = interval_s

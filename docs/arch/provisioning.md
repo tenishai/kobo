@@ -1,7 +1,7 @@
 ---
 card: arch-card:kobo-provisioning
 updated: 2026-12-01
-anchor: api/kobo_api/provisioner.py sha=e93aa29269d9ef3e9ba48928e2ce3f9dbc594315
+anchor: api/kobo_api/provisioner.py sha=a7178b41ccb5a594aa1e60133b7c5ee079b8b931
 anchor: api/kobo_api/steps.py sha=33db5e0f320bcedd5ca88562a5375b05a04d6f31
 ---
 # provisioning — the Create → running-agent step engine
@@ -16,7 +16,7 @@ OPS / FLOW: `pipeline_for(agent)` picks by kind: composed `PIPELINE`, connected 
 INVARIANTS:
 - Order is load-bearing: each step reads state an earlier one recorded on `Agent` (`repo_full_name`, `gojira_app_id`, ...). directory must precede hello because agents compose LOCKED (only switchboard-signed calls accepted).
 - `_claim_step` flips PENDING→RUNNING with one conditional UPDATE and checks rowcount. WHY: two replicas (or a retry racing a live run) must never execute the same step twice. Plain SQL, valid on SQLite and Postgres; do not replace with an in-process lock.
-- A running pipeline beats `Agent.run_heartbeat_at` every 10s; `sweep_interrupted` fails only rows silent > 60s (`RUN_STALE_AFTER_S`), at boot and every 60s in every worker. In queue mode (`queue_mode=True`, any role but `all`) a never-started row is QUEUED, not dead, and is left alone. WHY: rolling updates start a new pod while the old one still provisions; failing all in-flight rows would kill live runs.
+- A running pipeline beats `Agent.run_heartbeat_at` every 10s, on connections outside the request pool (`db.unpooled`, issue #593), so a room whose pool is used up still beats; `sweep_interrupted` fails only rows silent > 60s (`RUN_STALE_AFTER_S`), at boot and every 60s in every worker. In queue mode (`queue_mode=True`, any role but `all`) a never-started row is QUEUED, not dead, and is left alone. WHY: rolling updates start a new pod while the old one still provisions; failing all in-flight rows would kill live runs.
 - Retry = `reset_failed_steps`: FAILED → PENDING, DONE/SKIPPED are skipped on re-run. If build or deploy failed (composed), wire and build are reset too (`REWIRE_AFTER_FAILED`/`REWIRE_RESETS`) so the rebuild is watched.
 - WireStep: writing a manifest and registering it in kustomization.yaml are one act (gojira's generator preserves listed entries, it does not discover files; P0 lost a rollout to this). WireStep never completes without confirming gojira `active`, including the no-change resume path.
 - repo/onboard steps re-check the outside world and refuse to adopt a same-named repo/app the row did not record (steps.py module docstring).
