@@ -70,9 +70,12 @@ def _plain(value: Any) -> Any:
 
 
 def _rows(conn: Connection, table: Table) -> list[tuple[Any, ...]]:
-    order = list(table.primary_key.columns) or list(table.columns)
-    found = conn.execute(select(table).order_by(*order))
-    return [tuple(_plain(v) for v in row) for row in found]
+    # Ordered here and not by the database: the two engines sort text
+    # differently (SQLite by byte, Postgres by its collation), and a table
+    # keyed on a string would read as different when only its order is.
+    keys = [list(table.columns).index(c) for c in table.primary_key.columns]
+    rows = [tuple(_plain(v) for v in row) for row in conn.execute(select(table))]
+    return sorted(rows, key=lambda row: repr([row[i] for i in keys] if keys else row))
 
 
 def check(source: Engine, say: Say = print) -> int:
