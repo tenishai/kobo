@@ -4,10 +4,10 @@ Kobo is a room where a person on any team builds an AI agent, deploys it with on
 
 [![CI](https://github.com/tenishai/kobo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tenishai/kobo/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/tenishai/kobo)](https://github.com/tenishai/kobo/releases)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/tenishai/kobo/blob/main/LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)](#status)
 
-![The room: one card per agent, with its group, model, owner and state](docs/img/room.png)
+![The room: one card per agent, with its group, model, owner and state](https://raw.githubusercontent.com/tenishai/kobo/main/docs/img/room.png)
 
 ## Two ways to run it
 
@@ -40,6 +40,16 @@ The room is opinionated:
   when the directory cannot be reached.
 - **No infrastructure words.** Creating an agent shows a plain progress checklist and
   nothing about the machinery under it.
+
+## Install
+
+Kobo's API is on PyPI as `tenish-kobo` (Python 3.12 or newer):
+
+```bash
+pip install tenish-kobo
+```
+
+The package is the API only; the web UI, the container image and the deploy manifests are in the repo, so the quickstart below works from a clone.
 
 ## Quickstart
 
@@ -119,7 +129,7 @@ with the same visibility and ownership rules (`api/kobo_api/mcp/tools/`).
 
 To deploy the room itself: one image, UI and API together, from the repo-root `Dockerfile`,
 with a config file mounted and `KOBO_CONFIG` pointing at it. Reference manifests are under
-[`k8s/`](k8s/), and [docs/operating.md](docs/operating.md) covers the rest.
+[`k8s/`](https://github.com/tenishai/kobo/tree/main/k8s/), and [docs/operating.md](https://github.com/tenishai/kobo/blob/main/docs/operating.md) covers the rest.
 
 ## Status
 
@@ -133,27 +143,27 @@ the MCP surface; released images, checked before they publish.
 Not yet: more than one org per room; a setup path that does not need gojira and a cluster
 (`delivery_backend: directory` composes into a folder and stops there).
 
-[docs/what-the-room-does.md](docs/what-the-room-does.md) is the long form, with every rule
-the room enforces; [ROADMAP.md](ROADMAP.md) is the plan.
+[docs/what-the-room-does.md](https://github.com/tenishai/kobo/blob/main/docs/what-the-room-does.md) is the long form, with every rule
+the room enforces; [ROADMAP.md](https://github.com/tenishai/kobo/blob/main/ROADMAP.md) is the plan.
 
 ## Documentation
 
 - The **Getting started** page inside the room is the user guide, packaged with the API in
-  [`api/kobo_api/templates/guide/`](api/kobo_api/templates/guide/) and read by the
+  [`api/kobo_api/templates/guide/`](https://github.com/tenishai/kobo/tree/main/api/kobo_api/templates/guide/) and read by the
   `kobo_guide` MCP tool, so a person's own assistant reads the same words
-- [docs/what-the-room-does.md](docs/what-the-room-does.md): the long feature list
-- [docs/operating.md](docs/operating.md): running the room, for operators
-- [docs/adding-a-vendor.md](docs/adding-a-vendor.md): adding an integration
-- [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/arch/](docs/arch/): a map of the code, for people and coding agents
-- [RELEASING.md](RELEASING.md) and [CHANGELOG.md](CHANGELOG.md): releases
-- [TESTING.md](TESTING.md): how we test
-- [SECURITY.md](SECURITY.md): how to report a vulnerability
+- [docs/what-the-room-does.md](https://github.com/tenishai/kobo/blob/main/docs/what-the-room-does.md): the long feature list
+- [docs/operating.md](https://github.com/tenishai/kobo/blob/main/docs/operating.md): running the room, for operators
+- [docs/adding-a-vendor.md](https://github.com/tenishai/kobo/blob/main/docs/adding-a-vendor.md): adding an integration
+- [ARCHITECTURE.md](https://github.com/tenishai/kobo/blob/main/ARCHITECTURE.md) and [docs/arch/](https://github.com/tenishai/kobo/tree/main/docs/arch/): a map of the code, for people and coding agents
+- [RELEASING.md](https://github.com/tenishai/kobo/blob/main/RELEASING.md) and [CHANGELOG.md](https://github.com/tenishai/kobo/blob/main/CHANGELOG.md): releases
+- [TESTING.md](https://github.com/tenishai/kobo/blob/main/TESTING.md): how we test
+- [SECURITY.md](https://github.com/tenishai/kobo/blob/main/SECURITY.md): how to report a vulnerability
 
 ## Contributing
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup,
+Issues and pull requests are welcome. [CONTRIBUTING.md](https://github.com/tenishai/kobo/blob/main/CONTRIBUTING.md) has the setup,
 the checks CI runs and the sign-off every commit needs; the
-[Code of Conduct](CODE_OF_CONDUCT.md) applies to everyone taking part.
+[Code of Conduct](https://github.com/tenishai/kobo/blob/main/CODE_OF_CONDUCT.md) applies to everyone taking part.
 
 ## How this was built
 
@@ -167,6 +177,6 @@ have had AI help.
 
 ## License
 
-[MIT](LICENSE), matching the tenishai family.
+[MIT](https://github.com/tenishai/kobo/blob/main/LICENSE), matching the tenishai family.
 
 Copyright (C) 2026 tenish and the kobo contributors

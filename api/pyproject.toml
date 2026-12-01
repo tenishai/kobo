@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "tenish-kobo"
 version = "0.3.86"
 description = "Kobo API — the agent assembly room backend"
+readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "tenish" }]
 license = "MIT"
