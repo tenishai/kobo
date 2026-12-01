@@ -31,5 +31,5 @@
 - **Tool gateway.** The service an agent calls for real tools: cloud accounts, vendors, other MCP servers. An agent with no grant there sees no tools.
 - **Integration.** A vendor the room's admins connected once, with one credential, for agents to reach through the tool gateway.
 - **Lane.** One agent's access to one integration, `read` or `write`, set on the admin panel's Connections page.
-- **Activity.** The Harness section that lists every call an agent made through the tool gateway, and every refusal.
+- **Activity.** The Harness section that lists every call an agent made through the tool gateway, every refusal, and the messages it was sent or sent a colleague through the room.
 - **Admin panel.** The room's settings pages for its admins, shown only when the room turns it on.

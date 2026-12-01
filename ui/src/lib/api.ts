@@ -1859,11 +1859,13 @@ export type SpendTotals = {
 };
 
 /** `measured: false` when the room has no model gateway: nothing is
- * metered, and the page says so instead of showing zeros. */
+ * metered, and the page says so instead of showing zeros. `counted: false`
+ * is one agent that still calls its model directly: its zero is not a zero. */
 export type AgentSpend =
   | { measured: false; days: number }
   | {
       measured: true;
+      counted: boolean;
       days: number;
       total: SpendTotals;
       daily: ({ date: string } & SpendTotals)[];
@@ -1880,6 +1882,8 @@ export type RoomSpend =
       total: SpendTotals;
       other: SpendTotals;
       agents: ({ agent: string; removed: boolean } & SpendTotals)[];
+      /** Agents that call their model directly, so nothing they do is counted. */
+      uncounted: string[];
     };
 
 export async function fetchAgentSpend(name: string, days: number): Promise<AgentSpend> {
@@ -2485,7 +2489,8 @@ export type SystemTaskStatus = {
 
 export type LearningsList = { learnings: Learning[]; system_tasks?: SystemTaskStatus[] };
 
-/** What the agent did through the tool gateway (admitted calls and refusals). */
+/** What the agent did: tool gateway calls and refusals, and (handler
+ * `messages`) what it was asked or asked a colleague through the switchboard. */
 export type AgentActivityRow = {
   ts: number | null;
   handler: string;

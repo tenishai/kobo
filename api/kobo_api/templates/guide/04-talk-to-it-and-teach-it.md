@@ -1,7 +1,7 @@
 # Talk to it and teach it
 <!-- summary: The Chat tab, Teach this, how memory works, and the nightly learnings you approve. -->
 
-The **Chat** tab is where you meet your agent. Open it and say hello. Its **First words**, the reply it gave the room at first contact, sit above the conversation.
+The **Chat** tab is where you meet your agent. Open it and say hello. Its **First words**, the reply it gave the room at first contact, sit above the conversation. A reply that was only an error is never kept as First words: if first contact failed, the first good answer it gives you here takes that place.
 
 ## Teach this
 

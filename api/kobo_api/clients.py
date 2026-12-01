@@ -5534,6 +5534,37 @@ def _extract_relay_reply(response: dict) -> str:
     raise CabalError("malformed switchboard reply: no text part found")
 
 
+# How a turn the agent's runtime could not carry out reads when only its text
+# is left: the runtime answers with the reason as the reply and marks the task
+# failed. Kept for text stored before the room read the state.
+FAILED_TURN_PREFIXES = ("tool provider unavailable:",)
+
+
+def _relay_turn_failed(response: object) -> bool:
+    """Whether a relayed task says the agent could not carry the turn out
+    (`status.state` of failed or rejected). Such a task still carries a text
+    part, the reason, and `_extract_relay_reply` returns it like any reply:
+    an agent holding a dead credential "answered" its first hello with the
+    switchboard's 401, and the room kept that as its first words
+    (2026-12-01). Never raises; a shape it cannot read is not a failure."""
+    task = response
+    if isinstance(response, dict):
+        if isinstance(response.get("task"), dict):
+            task = response["task"]
+        elif isinstance(response.get("result"), dict):
+            task = response["result"]
+    if not isinstance(task, dict):
+        return False
+    status = task.get("status")
+    state = status.get("state") if isinstance(status, dict) else None
+    return str(state or "").lower().removeprefix("task_state_") in ("failed", "rejected")
+
+
+def reads_as_failed_turn(text: str | None) -> bool:
+    """Whether stored reply text is a failed turn's reason, not an answer."""
+    return bool(text) and text.strip().lower().startswith(FAILED_TURN_PREFIXES)
+
+
 # --- Wiring -----------------------------------------------------------------------
 
 
@@ -5645,6 +5676,11 @@ class ModelsGatewayClient(Protocol):
         key itself is gone."""
         ...
 
+    def key_aliases(self) -> set[str]:
+        """The alias of every key the gateway holds right now. Only the
+        aliases: no key value is read into the room by this."""
+        ...
+
 
 class HttpxModelsGatewayClient:
     """`ModelsGatewayClient` over httpx against LiteLLM's admin API, bearer-
@@ -5749,6 +5785,24 @@ class HttpxModelsGatewayClient:
             if not (body.get("metadata") or {}).get("has_more"):
                 break
         return rows
+
+    def key_aliases(self) -> set[str]:
+        aliases: set[str] = set()
+        # The same guard as above: a hundred keys a page, fifty pages.
+        for page in range(1, 51):
+            resp = self._call(
+                "GET", f"/key/list?page={page}&size=100&return_full_object=true", what="list key aliases",
+            )
+            body = resp.json()
+            if not isinstance(body, dict):
+                break
+            for entry in body.get("keys") or []:
+                alias = entry.get("key_alias") if isinstance(entry, dict) else None
+                if alias:
+                    aliases.add(str(alias))
+            if page >= int(body.get("total_pages") or 1):
+                break
+        return aliases
 
 
 def models_gateway_master_key_reader(config: Config, kubectl: KubectlClient) -> Callable[[], str]:

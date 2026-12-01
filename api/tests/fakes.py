@@ -3139,3 +3139,8 @@ class FakeModelsGateway:
         self.calls.append(f"daily_activity:{start_date}:{end_date}")
         self._guard("read daily activity")
         return [r for r in self.activity if start_date <= r.get("date", "") <= end_date]
+
+    def key_aliases(self) -> set[str]:
+        self.calls.append("key_aliases")
+        self._guard("list key aliases")
+        return set(self.keys)

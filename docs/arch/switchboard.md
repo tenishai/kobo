@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-switchboard
-updated: 2026-11-24
+updated: 2026-12-01
 anchor: api/kobo_api/pairs.py sha=eb157b8c569a630f78696023dd53dc00c532e634
-anchor: api/kobo_api/clients.py sha=9c46b2760d3c8d67c8d482ff11be9d7679442718
+anchor: api/kobo_api/clients.py sha=29eb2c80cb877f9c34daa493f7a15eeef864702b
 ---
 # switchboard — kobo ↔ cabal: directory, relay, colleague passes, dispatch policy
 
@@ -29,3 +29,4 @@ API: see endpoints above; kobo-side `allowed_pairs(session, config) -> set[tuple
 
 2026-10-12: `GhCLI.repo_exists` now compares the `full_name` GitHub answers with, so a rename redirect does not read as an existing repository (see platform-clients).
 - `CabalClient.mint_service` (2026-10-24): the generic switchboard mint behind the room's own gateway admin token (`kobo_api.liminal_admin.RoomAdminToken`: sub and persona `kobo-room`, aud `liminal`, `admin:*`). `Clients.liminal_admin` is that admin-plane client, typed loosely to keep `liminal_admin` importing this module and not the reverse.
+2026-12-01: main.py `_conversation_activity` reads `conversations` for an agent's Activity rows (handler `messages`); Slack turns do not pass through `relay`, so they are not there.

@@ -31,7 +31,7 @@ def deliver_pass(
     cabal: CabalClient,
     agent: Agent,
     sero: SeroClient | None = None,
-) -> None:
+) -> dict[str, dict[str, str]]:
     """Mint a colleague-scoped switchboard token for `agent` and deliver it
     to the agent's own namespace as a Secret named `{agent.name}-cabal`
     (the same `{name}-<suffix>` secret-naming convention `wire_slack`'s own
@@ -80,6 +80,10 @@ def deliver_pass(
     agent whose Secret is written by both paths has two sources of truth and
     the next sync would quietly undo a human's repair. Unset (the default),
     the direct write below runs exactly as it always has.
+
+    Answers what was issued, as `delivery.restart_onto` takes it: the pass
+    before this one stopped working at the revoke below, so a caller with a
+    running agent owes it a restart and must not leave that to a build.
     """
     # Take the earlier passes back first (2026-09-24): every re-wire used
     # to add one more live 365-day pass and revoke none. The switchboard
@@ -105,7 +109,8 @@ def deliver_pass(
             values={CABAL_COLLEAGUE_TOKEN_ENV: token},
             secret_name=f"{agent.name}-cabal",
         )
-        return
+        return {f"{agent.name}-cabal": {CABAL_COLLEAGUE_TOKEN_ENV: token}}
     kubectl.apply_secret(
         agent.name, f"{agent.name}-cabal", {CABAL_COLLEAGUE_TOKEN_ENV: token}
     )
+    return {f"{agent.name}-cabal": {CABAL_COLLEAGUE_TOKEN_ENV: token}}

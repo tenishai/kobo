@@ -1,6 +1,7 @@
 <script lang="ts">
-  // What the agent did through the tool gateway: every call a lane admitted
-  // and every refusal, newest first, read live from the gateway. A summary
+  // What the agent did that the room can see: every message it was sent or
+  // sent a colleague through the switchboard, every call a lane admitted and
+  // every refusal, newest first, read live. A summary
   // first, then the rows grouped by day (the newest day open, older ones
   // folded), an errors-only switch, and 25 rows at a time (#300). Rows are
   // newest first whatever the gateway returned, and a row opens on click to
@@ -103,8 +104,10 @@
     {/if}
   </div>
   <p class="panel__lead">
-    Every call this agent made through the tool gateway, and every one it was refused. Cloud
-    calls also appear in the account's own audit trail under the agent's name.
+    Every message this agent was sent in the room or by another agent, every call it made
+    through the tool gateway, and every one it was refused. Messages in Slack and the tools
+    built into the agent are not listed yet. Cloud calls also appear in the account's own
+    audit trail under the agent's name.
   </p>
 
   {#if activity.isPending}
@@ -114,6 +117,7 @@
   {:else if !activity.data?.available}
     <p class="panel__note">{activity.data?.note}</p>
   {:else}
+    {#if activity.data.note}<p class="panel__note">Part of this list is missing: {activity.data.note}.</p>{/if}
     <div class="toolbar">
       <label class="pick"><span>Last</span>
         <select bind:value={days}><option value={1}>day</option><option value={7}>7 days</option><option value={30}>30 days</option></select>
@@ -128,7 +132,7 @@
     </div>
 
     <dl class="summary">
-      <div><dt>Calls</dt><dd>{rows.length}</dd></div>
+      <div><dt>Entries</dt><dd>{rows.length}</dd></div>
       <div><dt>Refused</dt><dd class:bad={denied > 0}>{denied}</dd></div>
       <div><dt>Errors</dt><dd class:warn={errors > 0}>{errors}</dd></div>
       <div><dt>Tools used</dt><dd>{toolsUsed}</dd></div>
@@ -148,14 +152,14 @@
             <span class="day__chev" aria-hidden="true">{isOpen(day, index) ? "▾" : "▸"}</span>
             <span class="day__label">{day.label}</span>
             <span class="day__counts">
-              {day.rows.length} call{day.rows.length === 1 ? "" : "s"}
+              {day.rows.length} entr{day.rows.length === 1 ? "y" : "ies"}
               {#if day.denied}<span class="bad">, {day.denied} refused</span>{/if}
               {#if day.errors}<span class="warn">, {day.errors} error{day.errors === 1 ? "" : "s"}</span>{/if}
             </span>
           </button>
           {#if isOpen(day, index)}
             <div class="table-card"><table class="panel__table">
-              <thead><tr><th>When</th><th>Tool</th><th>Outcome</th><th class="num">ms</th><th>Arguments</th></tr></thead>
+              <thead><tr><th>When</th><th>What</th><th>Outcome</th><th class="num">ms</th><th>Arguments</th></tr></thead>
               <tbody>
                 {#each visible(day) as r, i (i)}
                   {@const key = rowKey(day, i)}
@@ -180,7 +184,7 @@
                   {#if isOpenRow}
                     <tr class="row--details" class:row--problem={r.outcome !== "ok"}>
                       <td colspan="5">
-                        <pre class="args-full">{r.args || "(no arguments)"}</pre>
+                        {#if r.handler !== "messages"}<pre class="args-full">{r.args || "(no arguments)"}</pre>{/if}
                         {#if r.detail}<p class="detail-full">{r.detail}</p>{/if}
                       </td>
                     </tr>
