@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import logging
 import re
@@ -32,6 +33,7 @@ from pydantic import (
 from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.concurrency import run_in_threadpool
 
 from kobo_api import admin_connections as admin_connections_flow
 from kobo_api import admin_integrations as admin_integrations_flow
@@ -3082,6 +3084,38 @@ def _birth_heartbeat(role: str) -> datetime | None:
     return naive_utc(datetime.now(UTC)) if launches_inline(role) else None
 
 
+async def _raw_body(request: Request) -> bytes:
+    """The request's whole body, read on the event loop so the route that
+    takes it can be a plain `def` and do its database and git work on a
+    worker thread (issue #593)."""
+    return await request.body()
+
+
+def _one_read_at_a_time[T](app: FastAPI, key: tuple[str, str], read: Callable[[], T]) -> T:
+    """`read()` for `key`, never two at once, and never an answer older than
+    the question.
+
+    An open agent page asks for its file lists every five seconds and each
+    answer is a clone of the agent's repository. Asks that pile up behind a
+    slow clone share the next one's answer instead of each starting its own:
+    a caller takes a result only if its read BEGAN after the caller asked,
+    so nobody is told about the repository as it was before their own
+    upload. A read that raises is nobody's answer; the next caller reads
+    again.
+    """
+    asked = time.monotonic()
+    with app.state.reads_lock:
+        lock = app.state.read_locks.setdefault(key, threading.Lock())
+    with lock:
+        known = app.state.reads.get(key)
+        if known is not None and known[0] >= asked:
+            return known[1]
+        began = time.monotonic()
+        result = read()
+        app.state.reads[key] = (began, result)
+        return result
+
+
 def get_session(request: Request) -> Iterator[Session]:
     """Dependency yielding a SQLAlchemy session bound to the app's session factory."""
     session_factory: sessionmaker[Session] = request.app.state.session_factory
@@ -3755,6 +3789,11 @@ def create_app(
     # Whether each agent's newest build is still running (`_building`): name ->
     # (unfinished, when read). Filled while an agent's page is open.
     app.state.builds = {}
+    # File lists read from an agent's repository, one read at a time per
+    # agent (`_one_read_at_a_time`).
+    app.state.reads = {}
+    app.state.read_locks = {}
+    app.state.reads_lock = threading.Lock()
     app.state.builds_reading = set()
     app.state.builds_lock = threading.Lock()
     # The repository typeahead's cache (kobo_api.repo_search): one listing
@@ -8355,6 +8394,11 @@ def create_app(
             return JSONResponse({"error": f"invalid sha: {sha!r}"}, status_code=422)
 
         clients = app.state.clients
+        # The DB's part is over. Give the connection back BEFORE the clone
+        # below: an open page asks this every five seconds, and a
+        # connection held for the length of each clone emptied the pool
+        # (issue #593, 2026-12-01).
+        session.close()
         try:
             state = delivery_state(
                 clients.github,
@@ -8850,13 +8894,22 @@ def create_app(
         # Same namespace/deploy convention as knowledge_delivery above:
         # both are just the agent's own name.
         clients = app.state.clients
+        # The DB's part is over. Give the connection back BEFORE the clone
+        # below: an open page asks this every five seconds, and a
+        # connection held for the length of each clone emptied the pool
+        # (issue #593, 2026-12-01).
+        session.close()
         try:
-            files = list_intake(
-                clients.github,
-                clients.kubectl,
-                repo=agent.repo_full_name,
-                namespace=agent.name,
-                deploy=agent.name,
+            files = _one_read_at_a_time(
+                app,
+                ("intake", agent.name),
+                lambda: list_intake(
+                    clients.github,
+                    clients.kubectl,
+                    repo=agent.repo_full_name,
+                    namespace=agent.name,
+                    deploy=agent.name,
+                ),
             )
         except ClientError as exc:
             log.warning("intake route failed: %s", exc)
@@ -9503,15 +9556,26 @@ def create_app(
             return agent
 
         clients = app.state.clients
+        # The DB's part is over. Give the connection back BEFORE the clone
+        # below: an open page asks this every five seconds, and a
+        # connection held for the length of each clone emptied the pool
+        # (issue #593, 2026-12-01).
+        session.close()
         try:
-            files, enforcement = list_tooling(
-                clients.github,
-                clients.kubectl,
-                clients.agent,
-                repo=agent.repo_full_name,
-                namespace=agent.name,
-                deploy=agent.name,
+            read = _one_read_at_a_time(
+                app,
+                ("tooling", agent.name),
+                lambda: list_tooling(
+                    clients.github,
+                    clients.kubectl,
+                    clients.agent,
+                    repo=agent.repo_full_name,
+                    namespace=agent.name,
+                    deploy=agent.name,
+                ),
             )
+            # The route marks its own copy below; the shared one stays as read.
+            files, enforcement = copy.deepcopy(read)
         except ClientError as exc:
             log.warning("tooling route failed: %s", exc)
             return JSONResponse(
@@ -12908,19 +12972,29 @@ def create_app(
         # conversations. A short-lived session, not Depends(get_session):
         # the response is a long-lived stream and must not hold a
         # connection for its lifetime.
-        session = app.state.session_factory()
-        try:
-            if not _sees_every_agent(request):
-                if agent is None:
-                    return JSONResponse(
-                        {"error": "Pick an agent: this view needs ?agent=."},
-                        status_code=400,
-                    )
+        #
+        # On a worker thread, never on the event loop: with the pool used
+        # up, a checkout here waited its whole timeout with the loop
+        # stopped, the health check could not answer, and the liveness
+        # probe killed the room (issue #593, 2026-12-01).
+        def refused() -> JSONResponse | None:
+            if _sees_every_agent(request):
+                return None
+            if agent is None:
+                return JSONResponse(
+                    {"error": "Pick an agent: this view needs ?agent=."},
+                    status_code=400,
+                )
+            session = app.state.session_factory()
+            try:
                 visible = _visible_agent_or_404(session, request, agent)
-                if isinstance(visible, JSONResponse):
-                    return visible
-        finally:
-            session.close()
+            finally:
+                session.close()
+            return visible if isinstance(visible, JSONResponse) else None
+
+        refusal = await run_in_threadpool(refused)
+        if refusal is not None:
+            return refusal
 
         chunks = clients.cabal.stream_events()
         chunks = filter_cabal_event_stream(chunks, agent)
@@ -13143,8 +13217,11 @@ def create_app(
         return JSONResponse({"sha": sha, "version": version, "how": painted.how})
 
     @app.put("/api/agents/{name}/avatar")
-    async def upload_avatar(
-        name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    def upload_avatar(
+        name: str,
+        request: Request,
+        png: bytes = Depends(_raw_body),
+        session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
         """Human-provided counterpart to `generate_avatar` above: the human
         supplies the PNG bytes directly (a raw body, Content-Type image/png
@@ -13175,7 +13252,6 @@ def create_app(
         if content_type != "image/png":
             return JSONResponse({"error": "PNG only for now."}, status_code=422)
 
-        png = await request.body()
         if not png.startswith(PNG_SIGNATURE):
             return JSONResponse({"error": "PNG only for now."}, status_code=422)
 

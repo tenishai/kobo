@@ -6,6 +6,13 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.90] - 2026-12-01
+
+### Fixed
+
+- **A room on a SQLite file is no longer killed while an agent's page is open.** Three things lined up (issue #593). A room on a SQLite file ran on the database library's default of fifteen connections with a thirty second wait, where a Postgres room has had thirty and ten seconds since October; it now has the same. The file lists an open agent page asks for every five seconds (memory files, checks, and whether a save has been delivered) each held a database connection while the agent's repository was cloned; the connection now goes back first, and asks that pile up behind a slow clone share one answer. The live event stream and a picture upload did database work on the event loop, so with the connections used up the health check could not answer and the liveness probe killed the room, taking every agent being created with it; that work now runs on a worker thread.
+- **An agent being created keeps saying it is alive on a busy room.** Its heartbeat no longer waits for a connection behind requests, so a busy room is not mistaken for one whose run died.
+
 ## [0.3.89] - 2026-12-01
 
 ### Fixed
