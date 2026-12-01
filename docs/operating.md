@@ -24,6 +24,26 @@ pointing `db_url` at Postgres in the mounted config. The worker's grace period i
 pipeline the room is draining can finish; the api's is the default. A room deployed from
 somewhere else (a config repo with its own manifests) should carry the same two settings.
 
+**Moving a room from its SQLite file to Postgres**: `python -m kobo_api.copy_db`, shipped in the
+image, copies every table the room maps and then reads both sides back and compares them row for
+row. It takes its two addresses from the environment (`KOBO_COPY_FROM`, `KOBO_COPY_TO`), never
+the command line, because an address carries a password. The order:
+
+1. Create an empty database and a user that owns it.
+2. Build its schema: `KOBO_DB_URL=<postgres address> alembic upgrade head`, from `/app/api`.
+3. Rehearse while the room runs. Take a consistent copy of the file (SQLite's backup API, never
+   `cp` on a file in use), run `python -m kobo_api.copy_db --check` on the copy, then copy it
+   across. The check counts what Postgres refuses and SQLite never enforced (a value longer than
+   its column, a NUL byte, a row whose parent is gone) and prints no values.
+4. Cut over: stop the room, run the copy again with `--replace` from the live file, point
+   `db_url` at Postgres, start the room.
+
+The copy writes the target in one transaction, so a copy that fails or does not verify leaves it
+as it was. It refuses a target on a different migration than the source, and a target that
+already holds rows unless `--replace` is given. The SQLite file is only ever read: to go back,
+point `db_url` at the file again and restart. Anything written after the cutover stays behind
+in Postgres.
+
 **Two replicas**: a room can run more than one pod once nothing it writes lives on a disk only
 one pod can mount. Point `db_url` at Postgres, drop `slack_tokens_path` and the `/data` volume
 with it, and set `slack_tokens_secret: <namespace>/<name>` instead. Create that Secret first,

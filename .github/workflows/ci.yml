@@ -122,6 +122,11 @@ jobs:
       - name: Schema tripwire (models ⊆ migrated schema)
         working-directory: api
         run: PYTHONPATH=. .venv/bin/python scripts/schema_tripwire.py "$DB_URL"
+      - name: A room's SQLite file copies onto real Postgres
+        working-directory: api
+        run: |
+          KOBO_DB_URL=sqlite:////tmp/room.db .venv/bin/alembic upgrade head
+          KOBO_COPY_FROM=sqlite:////tmp/room.db KOBO_COPY_TO="$DB_URL" .venv/bin/python -m kobo_api.copy_db
 
   test-lifecycle:
     # TESTING.md: a scaffold test drives a change and is deleted before the

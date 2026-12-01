@@ -6,6 +6,12 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.91] - 2026-12-01
+
+### Added
+
+- **A room can be moved from its SQLite file to Postgres.** `python -m kobo_api.copy_db` ships in the image. It copies every table, reads both sides back and compares them row for row, and writes the target in one transaction, so a copy that fails leaves the target as it was. `--check` reads the file alone and counts what Postgres would refuse that SQLite never enforced, without printing a value. The steps are in `docs/operating.md` under "Moving a room from its SQLite file to Postgres".
+
 ## [0.3.90] - 2026-12-01
 
 ### Fixed
