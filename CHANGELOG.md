@@ -6,7 +6,9 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.3.87] - 2026-12-01
+## [0.3.88] - 2026-12-01
+
+The tag v0.3.87 exists and published nothing: the image build stopped because the package now names a README the image did not carry. This release is the same changes, with the image carrying it.
 
 Seven fixes from one day of running a room on the model gateway.
 

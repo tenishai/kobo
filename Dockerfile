@@ -46,7 +46,7 @@ RUN echo "apt refresh: ${APT_REFRESH}" \
 WORKDIR /app
 COPY --from=deps /lock/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /tmp/requirements.txt
-COPY api/pyproject.toml ./api/pyproject.toml
+COPY api/pyproject.toml api/README.md ./api/
 COPY api/kobo_api ./api/kobo_api
 RUN pip install --no-cache-dir --no-deps ./api
 COPY api/alembic.ini ./api/alembic.ini
