@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-platform-clients
-updated: 2026-11-24
-anchor: api/kobo_api/clients.py sha=9c46b2760d3c8d67c8d482ff11be9d7679442718
-anchor: api/tests/fakes.py sha=e7accb6bbe692974049b93392d47612c8cf6e29d
+updated: 2026-12-01
+anchor: api/kobo_api/clients.py sha=29eb2c80cb877f9c34daa493f7a15eeef864702b
+anchor: api/tests/fakes.py sha=d140c25eeb86927e09ec09da479670949f4e7d93
 ---
 # platform-clients — one Protocol per outside system, one real impl, one fake
 
@@ -55,3 +55,4 @@ API: `Clients.real(config)`; `cabal_enabled(config)`; `installation_token_provid
 - `GcloudClient.grant_bucket_prefix_write` (2026-11-06) waits out IAM propagation for a new account (`BUCKET_BINDING_PAUSES_S`, only on "Service account ... does not exist"); `revoke_bucket_prefix_write` takes both bindings back and destroy calls it BEFORE `delete_gsa` (a deleted account's bindings linger as `deleted:` members).
 - `FakeCloud.revoke_bucket_prefix_write` (2026-11-06) records the call and answers True, so destroy tests can pin that it runs before `delete_gsa`.
 - `NameClient.draft(job, rules)` (2026-11-17): the one persona-writing call. It returns `name`, `who_they_are`, `what_they_do`, `rules` and `purpose_tags`, with the body in the built-ins' shape, from a sentence or a pasted document alike, unchecked. `NameClient.distill` and `FakeName`'s distill half are gone with the paste-as-is path. A document keeps its length: the 25 to 45 lines and eight to twelve rules are for a short description, while a document's working detail is carried whole under bold labels (up to 120 lines) with every rule it states (up to forty). The call runs with thinking off and its own 90s timeout (`_PERSONA_DRAFT_TIMEOUT`), under the front door's 120s. The draft route is the only caller: it hands the reply (or None on `ClientError`) to `persona_draft.finalize_draft`, which checks each field and falls back on its own for any that fails.
+2026-12-01: `ModelsGatewayClient.key_aliases()` (paged `/key/list`) names who holds a key, which is how spend tells a measured agent from one calling its model directly. `_relay_turn_failed` / `reads_as_failed_turn` say when a relay answer is a failed turn, for first contact and chat.

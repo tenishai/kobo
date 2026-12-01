@@ -2694,6 +2694,24 @@ def test_hello_step_retries_the_relay_path_too_and_succeeds(
     assert sleep_calls == [HELLO_RETRY_BACKOFF_S, HELLO_RETRY_BACKOFF_S]
 
 
+def test_hello_step_does_not_keep_a_failed_turn_as_first_words(session_factory, config, fake_storage, monkeypatch):
+    """Production bug (2026-12-01): an agent holding a dead credential answered
+    its first hello with a task marked failed, whose text was the reason
+    ("tool provider unavailable: ... 401"). The room kept that text as the
+    agent's first words and called first contact done. A failed task is a
+    failed attempt: retried, then the step fails and nothing is stored."""
+    _hello_sleep_recorder(monkeypatch)
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    failed = {"status": {"state": "failed", "message": {"parts": [{"text": "tool provider unavailable: 401"}]}}}
+    cabal = FakeCabal(relay_result=failed)
+    ctx, agent = _hello_ctx(session_factory, _hello_cabal_enabled_config(config), fake_storage, cabal=cabal)
+
+    with pytest.raises(CabalError, match="could not answer"):
+        HelloStep().run(ctx)
+
+    assert agent.first_reply is None and len(cabal.relay_calls) == HELLO_RETRY_ATTEMPTS
+
+
 # --- from test_steps_wire.py ---
 
 
@@ -2791,6 +2809,31 @@ def test_build_step_failure_triggers_one_automatic_rerun_and_self_heals(session_
     # motivated it), so this no longer contains the substring "rerun".
     assert "healed a failure run" in detail.lower()
     assert github.rerun_calls == [(repo, 42)]
+
+
+def test_build_step_keeps_watching_a_run_that_is_still_going(session_factory, config, monkeypatch):
+    """Production bug (2026-12-01): a build slowed by a package mirror ran 27
+    minutes; the room called it failed at 15 while the run went on to pass
+    and deploy. A run GitHub says is queued or in progress is watched past
+    the budget, up to the ceiling for a live run, and only then given up on."""
+    import kobo_api.steps as steps_module
+
+    slept: list[int] = []
+    monkeypatch.setattr(steps_module, "_sleep", slept.append)
+    budget = steps_module.BUILD_POLL_TIMEOUT_S // steps_module.BUILD_POLL_INTERVAL_S
+    repo = _repo_full_name(config)
+    going = [{"id": 42, "status": "in_progress", "conclusion": None}]
+    session, agent = _make_agent__steps_wire(session_factory, repo_full_name=repo)
+    github = FakeGitHub(head_sha="deadbeef", runs_by_sha={
+        "deadbeef": [going] * (budget + 60) + [[{"id": 42, "status": "completed", "conclusion": "success"}]]})
+
+    detail = BuildStep().run(_make_ctx(session, agent, config, _clients__steps_wire(github=github)))
+
+    assert "42" in detail and len(slept) == budget + 60
+
+    stuck = FakeGitHub(head_sha="deadbeef", runs_by_sha={"deadbeef": [going]})
+    with pytest.raises(RuntimeError, match=f"after {steps_module.BUILD_RUNNING_TIMEOUT_S}s"):
+        BuildStep().run(_make_ctx(session, agent, config, _clients__steps_wire(github=stuck)))
 
 
 def test_build_step_runs_a_build_from_before_the_agent_existed_again_so_it_deploys(session_factory, config):

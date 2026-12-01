@@ -403,6 +403,7 @@ def live_commit(github: GitHubClient, kubectl: KubectlClient, workdir: Path, *, 
 def push(
     github: GitHubClient, workdir: Path, message: str, *,
     restart: bool = True, force_restart: bool = False, asks_platform: bool = False,
+    issued: Mapping[str, Mapping[str, str]] | None = None,
 ) -> bool:
     """Commit and push `workdir`, then deliver: publish the bundle when the commit
     changed it and restart the agent, when the room is configured for artifacts.
@@ -419,8 +420,10 @@ def push(
     (`kobo_api.agent_env.edit_gojira_yaml` does the same). `asks_platform` is
     for a caller that changed gojira.yaml itself and asks the platform right
     after: the commit skips the build all the same, nothing is asked twice, and
-    the platform's deploy is the one restart. Raises ClientError when the
-    publish, the restart or the ask fails."""
+    the platform's deploy is the one restart. `issued` is credentials the caller
+    issued again just before this (`restart_onto`): the agent is restarted onto
+    them whatever the commit does, and that restart is the one that delivers the
+    bundle too. Raises ClientError when the publish, the restart or the ask fails."""
     if _delivery is None:
         return github.commit_push(workdir, message)
     name = agent_name_of(workdir)
@@ -447,10 +450,15 @@ def push(
     # A commit that skipped its build is delivered by the restart, which names it.
     # One that builds is named by its image's tag once its deploy lands.
     delivered = (head or None) if changed and not builds else None
+    if issued:
+        # A credential was issued again: the pod must not wait on a build or on the
+        # platform for it. Never for the conversion, whose running image still
+        # carries its old bundle.
+        restart_onto(_delivery.kubectl, name, issued, commit=None if built else delivered)
     if behind:
         if asks_platform or _delivery.reprovision is None:
             return pushed
-        if not built and ((changed and restart) or force_restart):
+        if not issued and not built and ((changed and restart) or force_restart):
             _restart(name, delivered)
         try:
             _delivery.reprovision(name)
@@ -461,7 +469,7 @@ def push(
         # The commit builds (nobody to ask for the conversion, or an image that
         # carries its bundle): the build's deploy is the restart.
         return pushed
-    if (changed and restart) or force_restart:
+    if not issued and ((changed and restart) or force_restart):
         _restart(name, delivered)
     return pushed
 
@@ -593,6 +601,51 @@ def restart_once_secret_carries(
     return thread
 
 
+def restart_onto(
+    kubectl: KubectlClient, name: str, issued: Mapping[str, Mapping[str, str]], *,
+    background: bool = True, commit: str | None = None,
+) -> threading.Thread | None:
+    """Restart agent `name` onto credentials the room just issued again: `issued`
+    names each Secret and the values now written to it. Issuing takes the earlier
+    credential back at once, and a pod reads its Secrets only when it starts, so a
+    running agent holds a dead credential until something restarts it. A build was
+    trusted to do that (2026-12-01: Retry issued a new switchboard
+    token and a new model key, the build that would have replaced the pod failed,
+    and the agent answered every message with the switchboard's 401).
+
+    One restart, once every Secret reads its new value in the cluster, or when the
+    wait runs out. Nothing happens for an agent with no deployment yet: its first
+    start reads what is there. `commit` names a bundle the same restart delivers."""
+    issued = {secret: dict(values) for secret, values in issued.items() if values}
+    if not issued:
+        return None
+
+    try:
+        if not kubectl.deployment_exists(name, name):
+            return None
+    except ClientError as exc:
+        log.warning("%s: could not look for its deployment before a restart: %s", name, exc)
+        return None
+
+    def _run() -> None:
+        for secret, values in issued.items():
+            if not wait_for_secret(kubectl, name, secret, list(values), settings=values):
+                log.warning("%s: %s did not reach the cluster in time; restarting anyway", name, secret)
+        try:
+            kubectl.restart_deploy(name, name, annotations=_annotations(kubectl, name, commit))
+        except ClientError as exc:
+            log.warning("restart of %s onto its new credentials failed: %s", name, exc)
+
+    if not background:
+        _run()
+        return None
+    thread = threading.Thread(target=_run, name=f"restart-onto-{name}", daemon=True)
+    _restarts[:] = [t for t in _restarts if t.is_alive()]
+    _restarts.append(thread)
+    thread.start()
+    return thread
+
+
 _restarts: list[threading.Thread] = []
 
 
@@ -631,6 +684,7 @@ __all__ = [
     "push",
     "reprovisioner",
     "restart_once_secret_carries",
+    "restart_onto",
     "runtime_env",
     "save_pin",
     "secret_carries",

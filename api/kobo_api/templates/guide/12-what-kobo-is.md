@@ -26,7 +26,7 @@ Kobo is one piece of a set of sibling projects. Each owns one job, and the room 
 - **Put it in Slack.** The room writes the Slack app manifest; you paste back three values. See "Slack".
 - **Let agents consult each other.** Same group is automatic; across groups both owners agree. See "Agents talking to agents".
 - **Give it access to cloud accounts and vendors.** An admin connects an integration once; each agent gets its own lane. See "Access and groups".
-- **See what it did.** The Activity section lists every tool call it made through the gateway, and every refusal. See "The harness".
+- **See what it did.** The Activity section lists every tool call it made through the gateway, every refusal, and the messages it was sent or sent a colleague through the room. See "The harness".
 - **Do all of this from your own assistant.** The room is an MCP server. See "From your own assistant".
 
 ## The choices you make, and why
@@ -102,7 +102,7 @@ Model, runtime, colleague mode, identity, persona, skills, guardrails, memory, l
 
 ### Activity
 
-Every call the agent made through the tool gateway, and every refusal, newest first, over the last day, 7 days (the default) or 30 days, filtered by tool if you like. Why: to see what an agent really did with a vendor, and when it was refused, what it was missing. It needs the gateway's admin plane; without one the section says so instead of showing an empty list.
+Every call the agent made through the tool gateway, every refusal, and every message it was sent or sent a colleague through the room, newest first, over the last day, 7 days (the default) or 30 days, filtered by tool if you like. Why: to see what an agent really did with a vendor, and when it was refused, what it was missing. Tool calls need the gateway's admin plane and messages need the switchboard; the section shows what it can read and says what is missing instead of showing an empty list. Messages in Slack and the tools built into the agent are not listed yet.
 
 ## How the room itself is run
 

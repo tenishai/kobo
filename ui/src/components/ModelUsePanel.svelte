@@ -27,6 +27,8 @@
     <p class="panel__note">Could not read model use just now.</p>
   {:else if !spend.data.measured}
     <p class="panel__note">Not measured. This room does not reach its models through the model gateway, so calls are not counted per agent.</p>
+  {:else if !spend.data.counted}
+    <p class="panel__note">Not measured. This agent calls its model directly, so its calls are not counted. Change its model on this page and they are counted from then on.</p>
   {:else if spend.data.total.calls === 0}
     <p class="panel__note">No model calls counted in the last {spend.data.days} days.</p>
   {:else}

@@ -64,6 +64,7 @@ from kobo_api.clients import (
     _build_system_task_envelope,
     _build_task_envelope,
     _extract_relay_reply,
+    _relay_turn_failed,
     cabal_enabled,
 )
 from kobo_api.cloud_identity import (
@@ -107,10 +108,10 @@ from kobo_api.metadata import (
     tooling_filenames_for,
 )
 from kobo_api.model_providers import (
-    available_gateway_models,
     deliver_models_key,
     gateway_model_for,
     gateway_on,
+    key_models,
     models_secret_name,
 )
 from kobo_api.models import INVITE_ACCEPTED, A2AInvite, Agent, AgentStatus
@@ -183,6 +184,12 @@ POLL_TIMEOUT_S = 300
 # below can name the job and step that failed.
 BUILD_POLL_INTERVAL_S = 10
 BUILD_POLL_TIMEOUT_S = 900
+# How long the step keeps watching a run that is queued or still going. The
+# budget above is for a build nobody started or one that ended; a run GitHub
+# says is alive is not a failure yet. A build slowed by a package mirror took
+# 27 minutes and the room called it failed at 15, while the run went on to
+# pass and deploy (2026-12-01).
+BUILD_RUNNING_TIMEOUT_S = 3600
 # The name of the workflow the platform generates in every repository it deploys
 # (`.github/workflows/gojira-ci.yaml`): the build the step watches, when a commit
 # has other runs beside it.
@@ -2075,6 +2082,7 @@ class WireStep:
         _update_gojira_yaml(clone_dir / "gojira.yaml", agent, config)
         _allow_held_lanes(ctx, clone_dir)
 
+        issued: dict[str, dict[str, str]] = {}
         # Colleague pass delivery (Task 3/B3): BEFORE the push below, so the
         # Secret `{agent.name}-cabal`'s `secrets_from` entry (just written
         # into gojira.yaml above) already has something to reference by the
@@ -2085,20 +2093,27 @@ class WireStep:
             # machine lane is configured, in which case it replaces the
             # direct Secret write inside `deliver_pass` -- same Secret
             # name either way, so nothing else in this step changes.
-            deliver_pass(
+            issued.update(deliver_pass(
                 ctx.clients.kubectl, ctx.clients.cabal, agent, ctx.clients.sero
-            )
+            ))
         # The agent's gateway key (kobo#390): same ordering and same lane as
         # the colleague pass above. The key may call every model the room's
         # providers serve, so Change model later needs no new key.
         if gateway_on(config) and ctx.clients.models_gateway is not None:
-            deliver_models_key(
+            issued.update(deliver_models_key(
                 ctx.clients, config, agent,
-                models=available_gateway_models(_offered_entries(ctx.session, config), _integration_rows(ctx.session)),
+                models=key_models(
+                    _offered_entries(ctx.session, config), _integration_rows(ctx.session),
+                    _model_entries(ctx.session), agent.model_id,
+                ),
                 acting_email=agent.created_by,
-            )
+            ))
 
         changed = github.commit_push(clone_dir, "kobo: wire service account, PVC, model env")
+        # Both credentials above took back the ones before them. An agent that
+        # is already running (a retry, a repair) is restarted onto the new ones
+        # here, whatever the build that follows does.
+        delivery.restart_onto(ctx.clients.kubectl, agent.name, issued)
         if not changed:
             # Idempotent resume: an earlier attempt already pushed this exact
             # wiring (or nothing about the agent's contract has changed since
@@ -2704,7 +2719,9 @@ def deliver_connected_identity(session, clients, config, agent, *, only_missing:
     `only_missing` is for the places with no request to open (the setup pull
     request carried the seed): a Secret the agent already has is left alone,
     so nothing a running agent holds is taken back. A read that fails is
-    raised, never taken for "missing"."""
+    raised, never taken for "missing". A running agent is restarted onto what
+    was issued (`delivery.restart_onto`)."""
+    issued: dict[str, dict[str, str]] = {}
 
     def has(secret: str, key: str) -> bool:
         return only_missing and key in clients.kubectl.secret_literals(agent.name, secret, missing_ok=True)
@@ -2712,15 +2729,18 @@ def deliver_connected_identity(session, clients, config, agent, *, only_missing:
     if gateway_identity_on(config) and clients.cabal is not None and not has(
         f"{agent.name}-cabal", CABAL_COLLEAGUE_TOKEN_ENV
     ):
-        deliver_pass(clients.kubectl, clients.cabal, agent, clients.sero)
+        issued.update(deliver_pass(clients.kubectl, clients.cabal, agent, clients.sero))
     if gateway_on(config) and clients.models_gateway is not None and not has(
         models_secret_name(agent.name), MODELS_GATEWAY_KEY_ENV
     ):
-        deliver_models_key(
+        issued.update(deliver_models_key(
             clients, config, agent,
-            models=available_gateway_models(_offered_entries(session, config), _integration_rows(session)),
+            models=key_models(
+                _offered_entries(session, config), _integration_rows(session), _model_entries(session), agent.model_id,
+            ),
             acting_email=agent.created_by,
-        )
+        ))
+    delivery.restart_onto(clients.kubectl, agent.name, issued)
 
 
 # --- BuildStep ------------------------------------------------------------------
@@ -2864,6 +2884,10 @@ class BuildStep:
         # the watched sha advances — only an actual rerun resets it — so the
         # overall timeout still bounds the invocation even across an advance.
         polls_remaining = max_polls
+        # Every poll made, whatever reset the countdown, against the ceiling
+        # for a run that is still going (BUILD_RUNNING_TIMEOUT_S).
+        polls_made = 0
+        running_max = BUILD_RUNNING_TIMEOUT_S // BUILD_POLL_INTERVAL_S
         runs: list[dict] = []
         while polls_remaining > 0:
             new_sha = github.head_sha(agent.repo_full_name)
@@ -2906,6 +2930,8 @@ class BuildStep:
 
             runs = github.runs_for_commit(agent.repo_full_name, sha)
             polls_remaining -= 1
+            polls_made += 1
+            still_running = False
 
             # This poll gets the benefit of the doubt on a stale
             # completed/non-success echo if a grace window is still open —
@@ -2927,6 +2953,7 @@ class BuildStep:
                 # commit also carries the team's own workflows: the platform's
                 # build is the one watched when it is there.
                 run = next((r for r in runs if r.get("workflow") == PLATFORM_WORKFLOW), runs[0])
+                still_running = run.get("status") in ("queued", "in_progress")
                 if run.get("status") == "completed":
                     run_id = run.get("id")
                     conclusion = run.get("conclusion")
@@ -3016,6 +3043,10 @@ class BuildStep:
                             "invocation)"
                         )
 
+            if polls_remaining <= 0 and still_running and polls_made < running_max:
+                # The budget is spent and the run is alive: one more poll, and
+                # again, up to the ceiling. The step stays in progress.
+                polls_remaining = 1
             if polls_remaining > 0:
                 _sleep(BUILD_POLL_INTERVAL_S)
 
@@ -3032,7 +3063,7 @@ class BuildStep:
             )
         raise RuntimeError(
             f"timed out waiting for build run to complete after "
-            f"{BUILD_POLL_TIMEOUT_S}s for commit {sha}: {standing}"
+            f"{polls_made * BUILD_POLL_INTERVAL_S}s for commit {sha}: {standing}"
         )
 
 
@@ -3344,14 +3375,21 @@ def _make_first_contact(ctx: Ctx, hello_text: str) -> str:
     legacy behavior".
 
     Raises `ClientError` (a `CabalError` from `relay` itself or from
-    `_extract_relay_reply` on a malformed reply is a subclass) on failure;
+    `_extract_relay_reply` on a malformed reply is a subclass) on failure,
+    and on a reply whose task the agent marked failed (`_relay_turn_failed`);
     `HelloStep.run` is this function's only caller and is what retries it.
     """
     agent = ctx.agent
     if cabal_enabled(ctx.config) and ctx.clients.cabal is not None:
         envelope = _build_task_envelope([{"role": "user", "text": hello_text}])
         raw = ctx.clients.cabal.relay(agent.name, envelope)
-        return _extract_relay_reply(raw)
+        reply = _extract_relay_reply(raw)
+        if _relay_turn_failed(raw):
+            # The agent could not carry the turn out and the text is the
+            # reason. Not first words: another attempt, then a failed step
+            # that says so.
+            raise CabalError(f"the agent could not answer: {reply[:300]}")
+        return reply
     return ctx.clients.agent.hello(namespace=agent.name, service=agent.name, text=hello_text)
 
 

@@ -666,6 +666,37 @@ def test_wire_step_delivers_the_gateway_key_and_names_its_secret(session_factory
     assert minted["models"] == [gateway_model_name(m) for m in cfg.models]
     assert kubectl.secrets[(AGENT_NAME, f"{AGENT_NAME}-models")] == {"MODELS_GATEWAY_KEY": minted["key"]}
     assert minted["key"] not in (ctx.workdir / "wire" / "gojira.yaml").read_text()
+    # No deployment yet: nothing to restart, the first start reads the Secret.
+    assert kubectl.restarts == []
+
+
+def test_wire_step_restarts_a_running_agent_onto_the_credentials_it_issued_again(session_factory, config):
+    """Production bug (2026-12-01): a Retry issued a running agent a new model
+    key, which takes the old one back, and left the restart to the build that
+    follows. The build failed, the pod kept the dead key and every message
+    was refused. The step restarts a running agent itself, once the Secret
+    reads the new value, and the key always names the model the agent is on,
+    offered or not."""
+    from kobo_api import delivery
+
+    cfg = config.model_copy(update={"models_gateway_url": MODELS_GATEWAY_URL})
+    repo = _repo_full_name(cfg)
+    session, agent = _make_agent(
+        session_factory, repo_full_name=repo, gojira_app_id=1, created_by="owner@example.com",
+        model_id="vertex_ai/since-hidden-model",
+    )
+    github, gojira, kubectl, gateway = FakeGitHub(), FakeGojira(activate_after=1), FakeKubectl(), FakeModelsGateway()
+    gojira.create_app(name=AGENT_NAME, repo_full_name=repo, cluster=cfg.gojira_cluster, namespace=AGENT_NAME)
+    kubectl.deployments.add((AGENT_NAME, AGENT_NAME))
+    ctx = _make_ctx(session, agent, cfg, _clients(github=github, gojira=gojira, kubectl=kubectl, models_gateway=gateway))
+
+    WireStep().run(ctx)
+    delivery.join_restarts()
+
+    [minted] = gateway.keys[f"agent:{AGENT_NAME}"]
+    assert "since-hidden-model" in minted["models"]
+    assert kubectl.secrets[(AGENT_NAME, f"{AGENT_NAME}-models")] == {"MODELS_GATEWAY_KEY": minted["key"]}
+    assert kubectl.restarts == [(AGENT_NAME, AGENT_NAME)]
 
 
 # --- guardrails (issue #524 step 2) ---

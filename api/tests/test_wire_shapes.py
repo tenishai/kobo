@@ -393,6 +393,38 @@ def test_chat_relay_envelope_matches_the_shared_builder_verbatim(
     assert fake_cabal.relay_calls[0]["task_envelope"] == expected_envelope
 
 
+def test_the_first_good_reply_replaces_first_words_that_were_a_failed_turn(
+    session_factory__api_agents, config__api_agents, fake_github, fake_gojira, fake_agent, monkeypatch
+):
+    """Production bug (2026-12-01): first words kept from a failed turn stayed
+    on the agent's page after it was answering. The first good reply in chat
+    replaces them; a failed reply never does, and good first words are kept."""
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    cfg = _enabled_cabal_config(config__api_agents)
+    fake_cabal = FakeCabal(relay_result={"status": {"state": "failed", "message": {"parts": [{"text": "tool provider unavailable: 401"}]}}})
+    client = _client_with_cabal(session_factory__api_agents, cfg, fake_github, fake_gojira, fake_agent, fake_cabal)
+    _seed_agent(session_factory__api_agents, cfg)
+
+    def first_words() -> str | None:
+        with session_factory__api_agents() as session:
+            return session.query(Agent).filter_by(name=AGENT_NAME).one().first_reply
+
+    def say() -> None:
+        client.post(f"/api/agents/{AGENT_NAME}/chat", json={"messages": [{"role": "user", "text": "hi"}]})
+
+    with session_factory__api_agents() as session:
+        session.query(Agent).filter_by(name=AGENT_NAME).one().first_reply = "tool provider unavailable: 401"
+        session.commit()
+    say()
+    assert first_words() == "tool provider unavailable: 401"
+    fake_cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "here now"}]}}}
+    say()
+    assert first_words() == "here now"
+    fake_cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "second"}]}}}
+    say()
+    assert first_words() == "here now"
+
+
 @pytest.mark.parametrize(
     "relay_result, expected_reply",
     [
@@ -3047,6 +3079,39 @@ def test_activity_shapes_calls_and_refusals_for_the_table(session_factory__web_l
     call, deny = body["rows"]
     assert call == {"ts": 1700000000.0, "handler": "aws", "tool": "aws.call", "outcome": "ok", "args": "action=DescribeInstances service=ec2", "ms": 412, "detail": ""}
     assert deny["tool"] == "github.read_file" and deny["detail"] == "needs github:read" and deny["ms"] is None
+    # No switchboard in this room: said, not shown as nothing.
+    assert "messages to this agent are not listed" in body["note"]
+
+
+def test_activity_lists_the_messages_an_agent_was_sent_and_sent(config__web_learnings, monkeypatch):
+    """Production bug (2026-12-01): an agent that answered people all day had
+    an empty Activity page, which listed tool gateway calls alone. Messages
+    through the switchboard are rows too: who asked it, whom it asked, and a
+    failed turn reads as an error. Rows older than the window are left out."""
+    from types import SimpleNamespace
+
+    from kobo_api.main import _conversation_activity
+
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    cfg = config__web_learnings.model_copy(update={"cabal_url": "http://cabal.internal", "agent_endpoint_template": "http://agent-{name}.x"})
+    cabal = FakeCabal(conversations_result=[
+        {"task_id": "t1", "target_agent": "clio", "caller_agent": "operator:sam@example.com", "state": "completed",
+         "created_at": "2026-12-01T15:00:00.000000Z", "result_snippet": "here now"},
+        {"task_id": "t2", "target_agent": "muse", "caller_agent": "agent:clio", "state": "failed",
+         "created_at": "2026-12-01T15:01:00.000000Z", "result_snippet": "tool provider unavailable"},
+        {"task_id": "t3", "target_agent": "clio", "caller_agent": "agent:muse", "state": "completed",
+         "created_at": "2026-11-01T00:00:00.000000Z", "result_snippet": "old"},
+    ])
+    missing: list[str] = []
+    since = datetime(2026, 11, 30, tzinfo=UTC).timestamp()
+
+    rows = _conversation_activity(SimpleNamespace(cabal=cabal), cfg, "clio", since, missing)
+
+    assert missing == []
+    assert [(r["handler"], r["tool"], r["outcome"], r["detail"]) for r in rows] == [
+        ("messages", "asked by sam@example.com", "ok", "here now"),
+        ("messages", "asked muse", "error", "tool provider unavailable"),
+    ]
 
 
 # --- from test_web_teach.py ---
@@ -5194,7 +5259,22 @@ def test_admin_models_lists_each_providers_discovered_models_and_a_tick_offers_o
     assert card["model_label"] == "Claude Sonnet 4.6"
     assert {"id": "vertex_ai/claude-sonnet-4-6", "label": "Claude Sonnet 4.6"} in client.get("/api/admin/roles", headers=headers).json()["catalogue"]["models"]
 
+    # Production bug (2026-12-01): hiding or renaming a model takes it from the
+    # gateway under the name an agent's bundle asks for, and every turn of that
+    # agent is refused. Neither is done while an agent runs on it.
+    for change in ({"enabled": False}, {"enabled": True, "label": "Another Name"}):
+        refused = client.put("/api/admin/models", headers=headers, json={"changes": [{"id": "vertex_ai/claude-sonnet-4-6", **change}]})
+        assert refused.status_code == 409 and "1 agent runs on it (muse)" in refused.json()["error"]
+    assert "gcp-example:vertex_ai/claude-sonnet-4-6" in gateway.models
+
+    def move_muse(model_id: str) -> None:
+        with session_factory() as session:
+            session.query(Agent).filter_by(name="muse").one().model_id = model_id
+            session.commit()
+
+    move_muse("vertex_ai/claude-sonnet-4-5")
     client.put("/api/admin/models", headers=headers, json={"changes": [{"id": "vertex_ai/claude-sonnet-4-6", "enabled": False}]})
+    move_muse("vertex_ai/claude-sonnet-4-6")  # a row from before the refusal
 
     assert "gcp-example:vertex_ai/claude-sonnet-4-6" not in gateway.models
     # Hidden, not forgotten: the card keeps the label.
@@ -5382,6 +5462,19 @@ def test_spend_reads_the_gateways_days_by_agent_and_says_when_nothing_is_metered
         ("gone", 3.0, 4, True), (AGENT_NAME, 2.0, 15, False)]
     assert (room["total"]["cost"], room["total"]["calls"]) == (5.5, 21)
     assert (room["other"]["cost"], room["other"]["calls"]) == (0.5, 2)
+
+    # An agent that holds no key calls its model directly: it is "not
+    # counted", never a zero (2026-12-01). One with calls or a key is counted.
+    assert mine["counted"] is True and room["uncounted"] == []
+    with session_factory() as session:
+        session.add(Agent(name="direct", persona="helpful-generalist", model_id=OLD_MODEL,
+                          status=AgentStatus.READY, created_by="ops@example.com", repo_full_name="acme/agent-direct"))
+        session.commit()
+    assert client.get("/api/agents/direct/spend", headers=headers).json()["counted"] is False
+    assert client.get("/api/admin/spend", headers=headers).json()["uncounted"] == ["direct"]
+    gateway.mint_key("direct", [], alias="agent:direct")
+    assert client.get("/api/agents/direct/spend", headers=headers).json()["counted"] is True
+    assert client.get("/api/admin/spend", headers=headers).json()["uncounted"] == []
 
     gateway.fails = True
     assert client.get("/api/admin/spend", headers=headers).status_code == 502

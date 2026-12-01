@@ -14,7 +14,7 @@ While an agent builds, a checklist sits at the top of its page and clears on its
 3. **Deployment setup.** The repository is connected to the service that deploys it.
 4. **Access.** The agent's identity is allowed to call the model you chose. When the room reaches its models through the model gateway, nothing is granted to the agent here: the gateway holds the access, and the agent gets its own key to the gateway in the next step. When the room's permission service is on and GitHub is connected, the agent is also given **Read** on its own repository, so it can see its own files from the start; its owner adds repositories or raises the level on the Access tab. The room allows that one read itself. If the step says the read **waits for a reviewer**, a reviewer approves it under **Admin, Review**.
 5. **Deploy wiring.** The agent's identity, storage and colleague pass are put in place.
-6. **Image build.** The agent's image is built by its repository's own pipeline.
+6. **Image build.** The agent's image is built by its repository's own pipeline. The room waits 15 minutes for it, and keeps waiting, up to an hour, for a build that is still going.
 7. **Deploy.** The agent starts and the room checks it carries what was wired.
 8. **Joins the agent directory.** Other agents can now find it.
 9. **First contact.** The room says hello. The agent answers and writes its own capability sentence.
@@ -23,7 +23,7 @@ A connected agent has a shorter list: no directory, no first contact, and its wi
 
 ## When a step fails
 
-A failed step shows a red mark and a **Why it failed** line with the reason the room saw. The banner at the top of the page carries the same text and a **Retry** button. Retry picks up from the failed step. If the image build or deploy failed, Retry also redoes the wiring in front of it, so a fix on the deployment side reaches the agent.
+A failed step shows a red mark and a **Why it failed** line with the reason the room saw. The banner at the top of the page carries the same text and a **Retry** button. Retry picks up from the failed step. If the image build or deploy failed, Retry also redoes the wiring in front of it, so a fix on the deployment side reaches the agent. A Retry that gives a running agent new credentials restarts it onto them, whatever the build after it does.
 
 **Build log**, the header button beside **Health**, shows the latest build's result and its log, so you can read the pipeline's own words without leaving the room. A connected agent is built in its team's own repository, and the room shows that log to room operators only; its owner gets a link to the repository's own builds instead.
 

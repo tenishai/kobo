@@ -85,6 +85,13 @@
       The cost is the gateway's estimate from its price list, not the cloud bill. An agent with no row made no calls through the gateway in this window.
     </p>
   {/if}
+  {#if spend.data?.measured && spend.data.uncounted.length > 0}
+    <p class="page__foot">
+      Not measured:
+      {#each spend.data.uncounted as name, i (name)}{i > 0 ? ", " : ""}<a class="name" href={formatHash({ page: "agent", name, tab: "harness" })}>{name}</a>{/each}.
+      {spend.data.uncounted.length === 1 ? "This agent calls its model" : "These agents call their models"} directly, so nothing is counted for {spend.data.uncounted.length === 1 ? "it" : "them"}. Change the model on the agent's page and its calls are counted from then on.
+    </p>
+  {/if}
 </section>
 
 <style>

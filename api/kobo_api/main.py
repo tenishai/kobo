@@ -135,11 +135,13 @@ from kobo_api.clients import (
     _build_teach_envelope,
     _extract_relay_reply,
     _join_text_parts,
+    _relay_turn_failed,
     cabal_enabled,
     filter_cabal_event_stream,
     gsa_email,
     models_gateway_master_key_reader,
     probe_slack_token_store,
+    reads_as_failed_turn,
 )
 from kobo_api.colleague_mode import commit_colleague_mode
 from kobo_api.composer import (
@@ -2152,6 +2154,51 @@ def _conversation_has_participant(row: dict, agent: str) -> bool:
 # one of those, rather than inventing a lone "ask" entry from nothing. Once
 # an in-flight conversation later completes, the next SSE frame's refetch
 # picks up both its ask and reply together.
+
+
+# What an Activity row for a message says happened, by the task's state.
+_CONVERSATION_OUTCOMES = {"completed": "ok", "failed": "error", "rejected": "error", "canceled": "error"}
+
+
+def _conversation_activity(clients, config: Config, agent: str, since: float, missing: list[str]) -> list[dict]:
+    """The Activity rows for the messages `agent` took part in through the
+    switchboard since `since`: one per message it was sent (by a person in
+    the room or another agent) and one per message it sent a colleague. The
+    switchboard keeps the newest 200 each way. A switchboard that is not
+    there or does not answer adds its sentence to `missing` and no rows."""
+    cabal = getattr(clients, "cabal", None) if clients is not None else None
+    if not cabal_enabled(config) or cabal is None:
+        missing.append("this room has no switchboard, so messages to this agent are not listed")
+        return []
+    try:
+        found = cabal.list_conversations(limit=200, target=agent) + cabal.list_conversations(limit=200, caller=f"agent:{agent}")
+    except (CabalError, httpx.HTTPError) as exc:
+        log.warning("activity: list_conversations(%s) failed: %s", agent, exc)
+        missing.append("the switchboard did not answer, so messages to this agent are not listed")
+        return []
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for conv in found:
+        task_id = conv.get("task_id")
+        if not isinstance(task_id, str) or task_id in seen:
+            continue
+        seen.add(task_id)
+        try:
+            ts = datetime.fromisoformat(str(conv.get("created_at") or "")).timestamp()
+        except ValueError:
+            continue
+        if ts < since:
+            continue
+        state = str(conv.get("state") or "")
+        if conv.get("target_agent") == agent:
+            tool = f"asked by {_caller_display(str(conv.get('caller_agent') or '')) or 'someone'}"
+        else:
+            tool = f"asked {conv.get('target_agent') or 'a colleague'}"
+        rows.append({
+            "ts": ts, "handler": "messages", "tool": tool, "outcome": _CONVERSATION_OUTCOMES.get(state, state or "ok"),
+            "args": "", "ms": None, "detail": str(conv.get("result_snippet") or ""),
+        })
+    return rows
 
 
 def _caller_display(caller: str) -> str:
@@ -4173,6 +4220,20 @@ def create_app(
             log.warning("spend read failed: %s", exc)
             return None, days, JSONResponse({"error": "couldn't read model use just now. Try again."}, status_code=502)
 
+    def _keyed_agents() -> set[str] | None:
+        """The agents that hold a key for the model gateway, so call their
+        models through it and are counted. An agent made before the gateway
+        calls its model directly until its model is changed, and nothing it
+        does is metered: its zero is "not counted", not "no calls". None when
+        the gateway could not say; nobody is called uncounted on a guess."""
+        try:
+            aliases = app.state.clients.models_gateway.key_aliases()
+        except ClientError as exc:
+            log.warning("could not list the model gateway's keys: %s", exc)
+            return None
+        prefix = model_providers.key_alias("")
+        return {a[len(prefix):] for a in aliases if a.startswith(prefix)}
+
     @app.get("/api/agents/{name}/spend")
     def agent_spend(
         name: str, request: Request, days: int = model_spend.DEFAULT_WINDOW, session: Session = Depends(get_session)  # noqa: B008
@@ -4187,7 +4248,10 @@ def create_app(
             return failed
         if rows is None:
             return JSONResponse({"measured": False, "days": days})
-        return JSONResponse({"measured": True, "days": days, **model_spend.agent_spend(rows, agent.name)})
+        spend = model_spend.agent_spend(rows, agent.name)
+        keyed = _keyed_agents()
+        counted = bool(spend["total"]["calls"]) or keyed is None or agent.name in keyed
+        return JSONResponse({"measured": True, "counted": counted, "days": days, **spend})
 
     @app.get("/api/admin/spend")
     def admin_spend(
@@ -4204,7 +4268,11 @@ def create_app(
         if rows is None:
             return JSONResponse({"measured": False, "days": days})
         names = {name for (name,) in session.query(Agent.name).all()}
-        return JSONResponse({"measured": True, "days": days, **model_spend.room_spend(rows, names)})
+        spend = model_spend.room_spend(rows, names)
+        keyed = _keyed_agents()
+        seen = {a["agent"] for a in spend["agents"]}
+        uncounted = sorted(names - keyed - seen) if keyed is not None else []
+        return JSONResponse({"measured": True, "days": days, **spend, "uncounted": uncounted})
 
     @app.get("/api/admin/people")
     def admin_people(request: Request) -> JSONResponse:
@@ -4958,6 +5026,9 @@ def create_app(
         except room_models.UnknownModel as exc:
             session.rollback()
             return JSONResponse({"error": str(exc)}, status_code=422)
+        except room_models.ModelInUse as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
         session.commit()
         return JSONResponse(result)
 
@@ -7470,6 +7541,14 @@ def create_app(
                     {"error": "The switchboard did not answer. Try again shortly."},
                     status_code=502,
                 )
+            if not _relay_turn_failed(raw) and (
+                agent.first_reply is None or reads_as_failed_turn(agent.first_reply)
+            ):
+                # First words are the agent's first good answer. An agent
+                # whose first contact was a failed turn (kept before the room
+                # read the task's state) gets its real ones here.
+                agent.first_reply = reply
+                session.commit()
             return JSONResponse({"reply": reply})
 
         try:
@@ -9019,22 +9098,31 @@ def create_app(
         days: int = 7,
         session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
-        """What the agent did through the tool gateway: every admitted call
-        and every refusal the gateway recorded for its persona, newest first.
-        Read live from the gateway's admin plane; without one the panel says
-        so instead of showing an empty list as if nothing happened."""
+        """What the agent did that the room can see: every call the tool
+        gateway admitted or refused for its persona, and every message it was
+        sent or sent a colleague through the switchboard, newest first. Read
+        live from both; a source that is not there or does not answer is
+        named in `note`, so an empty list is never read as "it did nothing"
+        (an agent that answered people all day showed nothing here,
+        2026-12-01). `available` is false only when neither could be read."""
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
-        admin = getattr(app.state.clients, "liminal_admin", None)
-        if admin is None:
-            return JSONResponse({"available": False, "note": "the tool gateway\'s admin plane is not wired, so the room cannot read what this agent did there", "rows": []})
         since = time.time() - max(1, min(days, 90)) * 86400
-        try:
-            raw = admin.audit(persona=agent.name, since=since, limit=500)
-        except ClientError as exc:
-            return JSONResponse({"available": False, "note": str(exc), "rows": []})
-        rows = []
+        clients = app.state.clients
+        missing: list[str] = []
+        rows = _conversation_activity(clients, app.state.config, agent.name, since, missing)
+        admin = getattr(clients, "liminal_admin", None)
+        raw = []
+        if admin is None:
+            missing.append("the tool gateway's admin plane is not wired, so the room cannot read what this agent did there")
+        else:
+            try:
+                raw = admin.audit(persona=agent.name, since=since, limit=500)
+            except ClientError as exc:
+                missing.append(str(exc))
+        if len(missing) == 2:
+            return JSONResponse({"available": False, "note": missing[1], "rows": []})
         for r in raw:
             action = r.get("action")
             if action not in ("access_allow", "access_deny"):
@@ -9051,7 +9139,7 @@ def create_app(
                 "args": d.get("args") or "", "ms": d.get("ms"),
                 "detail": d.get("error") or d.get("reason") or ("" if d.get("kind") == "call" else _deny_words(d)),
             })
-        return JSONResponse({"available": True, "note": None, "rows": rows})
+        return JSONResponse({"available": True, "note": "; ".join(missing) or None, "rows": rows})
 
     def _last_gateway_call(agent: Agent) -> object:
         """When the gateway last saw a call from `agent` (admitted or
@@ -11939,14 +12027,16 @@ def create_app(
             if not ok:
                 return JSONResponse({"error": refusal}, status_code=409)
             try:
-                model_providers.deliver_models_key(
-                    clients, cfg, agent, models=model_providers.available_gateway_models(entries, rows),
+                known = room_models.all_entries(session)
+                issued = model_providers.deliver_models_key(
+                    clients, cfg, agent, models=model_providers.key_models(entries, rows, known, model_id),
                     acting_email=getattr(request.state, "iap_email", None) or agent.created_by,
                 )
                 how = model_providers.commit_gateway_model(
                     clients.github, clients.gojira, repo=agent.repo_full_name, gojira_app_id=agent.gojira_app_id,
                     agent_name=agent.name, config=cfg,
-                    gateway_model=model_providers.gateway_model_for(room_models.all_entries(session), model_id),
+                    gateway_model=model_providers.gateway_model_for(known, model_id),
+                    kubectl=clients.kubectl, issued=issued,
                 )
             except ClientError as exc:
                 return _lane_failed("model change", agent, exc, AGENT_FILES_UNREACHABLE)

@@ -54,7 +54,7 @@ from __future__ import annotations
 import logging
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -494,6 +494,19 @@ def available_gateway_models(entries: list[ModelChoice], rows: list[AdminIntegra
     return names
 
 
+def key_models(entries: list[ModelChoice], rows: list[AdminIntegration], known: list[ModelChoice], model_id: str | None) -> list[str]:
+    """What an agent's key may call: everything the room offers
+    (`available_gateway_models`) and, always, the model the agent itself is
+    on, named as its bundle names it (`gateway_model_for` over `known`, every
+    row the room has). An agent whose key leaves out its own model is refused
+    on every turn, and nothing in the room says why (2026-12-01)."""
+    names = available_gateway_models(entries, rows)
+    own = gateway_model_for(known, model_id) if model_id else None
+    if own and own not in names:
+        names.append(own)
+    return names
+
+
 @dataclass(frozen=True)
 class GatewayView:
     """What the Services row says: providers connected, models available,
@@ -523,13 +536,15 @@ def gateway_view(session: Session, config: Config, clients: Clients | None) -> G
 # --- the agent's key ---------------------------------------------------------
 
 
-def deliver_models_key(clients: Clients, config: Config, agent, *, models: list[str], acting_email: str | None) -> None:
+def deliver_models_key(clients: Clients, config: Config, agent, *, models: list[str], acting_email: str | None) -> dict[str, dict[str, str]]:
     """Mint the agent's gateway key and deliver it into its namespace as the
     Secret `<agent>-models` under `MODELS_GATEWAY_KEY`, through the same lane
     the Slack values use: the secrets add-on when the room has one, else the
     direct Secret write. The earlier key under the same alias is revoked
     first, so a re-wire never leaves two live keys. The key itself is never
-    logged and never appears in a raised message."""
+    logged and never appears in a raised message. Answers what was issued, as
+    `delivery.restart_onto` takes it: a running agent holds the revoked key
+    until it restarts, and the caller owes it that restart."""
     gateway = clients.models_gateway
     if gateway is None:
         raise ClientError("the room holds no client for the model gateway")
@@ -546,8 +561,9 @@ def deliver_models_key(clients: Clients, config: Config, agent, *, models: list[
             clients.sero, acting_email=acting_email or agent.created_by, agent_name=agent.name,
             purpose=MODELS_SECRET_PURPOSE, values={MODELS_GATEWAY_KEY_ENV: key}, secret_name=secret,
         )
-        return
+        return {secret: {MODELS_GATEWAY_KEY_ENV: key}}
     clients.kubectl.apply_secret(agent.name, secret, {MODELS_GATEWAY_KEY_ENV: key})
+    return {secret: {MODELS_GATEWAY_KEY_ENV: key}}
 
 
 def revoke_models_key(clients: Clients | None, agent_name: str) -> bool:
@@ -574,14 +590,17 @@ def append_secrets_from(data: dict, entry: str) -> bool:
 def commit_gateway_model(
     github: GitHubClient, gojira: GojiraClient | None, *, repo: str, gojira_app_id: int | None,
     agent_name: str, config: Config, gateway_model: str,
+    kubectl=None, issued: Mapping[str, Mapping[str, str]] | None = None,
 ) -> str:
     """Change model with the gateway on, for a composed agent: one commit
     that rewrites `bundle/agent.yaml`'s model stanza to the gateway block,
     wires the `<agent>-models` Secret into gojira.yaml's `secrets_from` and
     drops an `AGENT_MODEL`, `VERTEXAI_PROJECT` or `VERTEXAI_LOCATION` left by
     the direct-Vertex path (a gateway agent carries none of the three); then
-    one reprovision so the deploy contract regenerates. Returns how it went:
-    `committed` or `unchanged`. Raises `ClientError` on any refusal."""
+    one reprovision so the deploy contract regenerates. `issued` is the key
+    minted for this change (`deliver_models_key`): the agent is restarted onto
+    it without waiting on a build. Returns how it went: `committed` or
+    `unchanged`. Raises `ClientError` on any refusal."""
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
@@ -603,7 +622,11 @@ def commit_gateway_model(
                 changed = True
         pushed = delivery.push(
             github, workdir, f"kobo: model is now {gateway_model} through the room's model gateway", asks_platform=True,
+            issued=issued,
         ) if changed else False
+    if issued and kubectl is not None and (not changed or not delivery.configured()):
+        # Nothing pushed, or a room whose pushes deliver by a build alone.
+        delivery.restart_onto(kubectl, agent_name, issued)
     if gojira is not None and gojira_app_id is not None:
         gojira.reprovision(gojira_app_id)
     return "committed" if pushed else "unchanged"

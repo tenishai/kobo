@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from kobo_api import admin_store, audit, self_hosted
@@ -45,12 +46,13 @@ from kobo_api.model_providers import (
     PROVIDER_BEDROCK,
     PROVIDER_TAGS,
     Provider,
+    gateway_model_name,
     gateway_on,
     provider_of,
     providers_from_rows,
     sync_from_session,
 )
-from kobo_api.models import AdminIntegration, RoomModel
+from kobo_api.models import AdminIntegration, Agent, RoomModel
 
 log = logging.getLogger(__name__)
 
@@ -340,12 +342,45 @@ class UnknownModel(ValueError):
     """An id that names no provider the room knows."""
 
 
+class ModelInUse(ValueError):
+    """A change that would take a model away from agents that run on it."""
+
+
+def _agents_on(session: Session, model_id: str) -> list[str]:
+    return sorted(session.scalars(select(Agent.name).where(Agent.model_id == model_id)))
+
+
+def _refuse_in_use(session: Session, config: Config, row: RoomModel, *, enabled: bool, label: str | None) -> None:
+    """With the model gateway on, a hidden model leaves the gateway and a new
+    label is a new name there, and an agent's bundle keeps asking for the old
+    one: every turn of every agent on it is refused from then on, with nothing
+    in the room saying why (2026-12-01). So neither is done to a model agents
+    run on; they are moved first (Change model), then the model is free."""
+    if not gateway_on(config):
+        return
+    hiding = row.enabled and not enabled
+    renaming = label is not None and gateway_model_name(ModelChoice(id=row.id, label=label)) != gateway_model_name(as_entry(row))
+    if not (hiding or renaming):
+        return
+    names = _agents_on(session, row.id)
+    if not names:
+        return
+    shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    count = "1 agent runs" if len(names) == 1 else f"{len(names)} agents run"
+    what = "hidden" if hiding else "renamed"
+    raise ModelInUse(
+        f"{row.label} cannot be {what}: {count} on it ({shown}). "
+        "Change the model on each agent's page first."
+    )
+
+
 def apply_changes(session: Session, config: Config, clients: Clients | None, changes: list[dict[str, Any]], *,
                   bab, actor: str, request: Request | None = None) -> dict[str, Any]:
     """`PUT /api/admin/models`: upsert each `{id, enabled, label?}`, one
     audit row per change that changed something, then the gateway filler
     (enabled rows only). Answers the refreshed view with `changed` and the
-    filler's sentence. Raises `UnknownModel` for an id of no known kind."""
+    filler's sentence. Raises `UnknownModel` for an id of no known kind and
+    `ModelInUse` for a change that would cut off agents (`_refuse_in_use`)."""
     rows = admin_store.list_integrations(session)
     # A tick names a model the pane already listed, so a listing the room
     # holds is enough at any age; a cloud is asked only when none is held.
@@ -376,6 +411,7 @@ def apply_changes(session: Session, config: Config, clients: Clients | None, cha
         else:
             if row.enabled == enabled and (label is None or label == row.label):
                 continue
+            _refuse_in_use(session, config, row, enabled=enabled, label=label)
             if label is not None:
                 row.label = label
             row.enabled = enabled
