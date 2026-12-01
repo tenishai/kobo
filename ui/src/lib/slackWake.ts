@@ -30,6 +30,16 @@ export function wakeSavedNote(result: { applied_now?: boolean }): string {
   return result.applied_now ? WAKE_NOTE_APPLYING : WAKE_NOTE_LATER;
 }
 
+/** The reading a watch may judge: none while a change to the agent is still
+ * being built (`building`, 2026-12-01), since the agent that is up then is
+ * the one from before the change. */
+export function healthOnceBuilt(agent: {
+  health?: AgentHealth | null;
+  building?: boolean | null;
+}): AgentHealth | null | undefined {
+  return agent.building ? null : agent.health;
+}
+
 /** Where a watch starts: `since` is the save's own stamp from the room
  * (`applied_at`), `baseline` the `checked_at` in hand when the save was
  * made (or null when the room had none). */

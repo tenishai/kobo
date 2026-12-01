@@ -80,7 +80,7 @@
     updateSlackAppMutation,
   } from "../lib/queries";
   import { beginRestart, endRestart } from "../lib/delivery.svelte";
-  import { watchWakeLive } from "../lib/slackWake";
+  import { healthOnceBuilt, watchWakeLive } from "../lib/slackWake";
   import VendorRow, { type Tone } from "./VendorRow.svelte";
 
   let {
@@ -179,7 +179,7 @@
     stopWakeWatch = watchWakeLive({
       baseline: agent.data?.health?.checked_at ?? null,
       since: result.applied_at ?? null,
-      read: async () => (await queryClient.fetchQuery(agentQuery(agentName))).health,
+      read: async () => healthOnceBuilt(await queryClient.fetchQuery(agentQuery(agentName))),
       onLive: settle,
       onGiveUp: settle,
     });
@@ -440,6 +440,9 @@
     // token, about two minutes; the room keeps a mention sent meanwhile and
     // hands it over once the agent is back.
     if (detail?.health?.rolling) return { text: "Restarting. A mention sent now is answered once it is back.", tone: "warn" };
+    // A change to the agent (this one or any other) is still being built:
+    // what was just saved here is not in force until it lands.
+    if (detail?.building && detail.health?.state !== "down") return { text: "Updating, about five minutes. Changes are in force once it lands.", tone: "warn" };
     if (detail?.health?.state === "down") return { text: "Down", tone: "fail" };
     if (detail?.status === "ready") return { text: "Live", tone: "ok" };
     return { text: "Not ready yet", tone: "warn" };

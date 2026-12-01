@@ -1916,6 +1916,40 @@ def test_an_agents_own_page_has_the_cluster_asked_again_off_the_request(
     assert health["checked_at"] != old.checked_at and "generation" in health
 
 
+def test_an_agents_page_says_a_change_is_still_being_built(session_factory__api_slack, config__api_slack):
+    """Wire shape and incident (2026-12-01): an owner asked an agent about access a
+    reviewer's approval had committed half a minute earlier, the page said Ready, and
+    the agent answered with what it had before. `building` is the repository's own
+    newest run, read off the request: null on the first ask, then true until the
+    run finishes, whoever made the change."""
+    import threading
+
+    class _Runs:
+        status = "in_progress"
+
+        def latest_run(self, repo):
+            assert repo == REPO
+            return {"id": 1, "status": self.status, "conclusion": None, "head_sha": "a" * 40}
+
+    runs = _Runs()
+    client = _make_client__api_slack(session_factory__api_slack, config__api_slack, github=runs)
+    _seed_agent__api_slack(session_factory__api_slack, config__api_slack)
+
+    def settle():
+        for thread in threading.enumerate():
+            if thread.name == f"build-{AGENT_NAME}":
+                thread.join(5)
+
+    assert client.get(f"/api/agents/{AGENT_NAME}").json()["building"] is None
+    settle()
+    assert client.get(f"/api/agents/{AGENT_NAME}").json()["building"] is True
+    runs.status = "completed"
+    client.app.state.builds[AGENT_NAME] = (True, 0.0)
+    assert client.get(f"/api/agents/{AGENT_NAME}").json()["building"] is True
+    settle()
+    assert client.get(f"/api/agents/{AGENT_NAME}").json()["building"] is False
+
+
 def test_a_connected_agents_page_claims_nothing_it_could_not_see(
     session_factory__api_slack, config__api_slack, monkeypatch
 ):

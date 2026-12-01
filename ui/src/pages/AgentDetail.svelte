@@ -378,14 +378,19 @@
   // trip back to the dashboard, not an error screen. The decision itself
   // is `isDestroyComplete` (status.ts), a pure, unit-tested function,
   // rather than an inline condition here.
+  // Said once: the query keeps answering 404 until this page is gone, and
+  // each answer ran this again (two notices for one destroy, 2026-12-01).
+  let destroyNoticed = false;
   $effect(() => {
     if (
+      !destroyNoticed &&
       isDestroyComplete(
         lastKnownStatus,
         agent.isError,
         agent.error instanceof ApiError ? agent.error.status : undefined,
       )
     ) {
+      destroyNoticed = true;
       toast.success("Agent destroyed", `${name} and its records are gone.`);
       navigate({ page: "dashboard" });
     }
@@ -602,7 +607,13 @@
             <div class="agent-detail__title">
               <h1 class="agent-detail__name">{data.name}</h1>
               <span class="agent-detail__status">
-                <StatusBadge status={data.status} health={data.health} {updating} {restarting} />
+                <StatusBadge
+                  status={data.status}
+                  health={data.health}
+                  {updating}
+                  {restarting}
+                  building={data.building === true}
+                />
               </span>
               <!-- The same marker the dashboard card carries, in the same
                    words, so the two pages agree about what this agent is. -->
@@ -944,6 +955,16 @@
            is genuinely off for a minute by design; amber, not red. -->
       <div class="waiting-banner" role="status">
         <p class="waiting-banner__message">This agent is restarting. Back in about a minute.</p>
+      </div>
+    {:else if data.status === "ready" && data.building === true && data.health?.state !== "down"}
+      <!-- A change to this agent, made here or by anyone else (a reviewer
+           allowing access, say), is still being built. The agent is up, but
+           it answers with what it had before the change (2026-12-01). -->
+      <div class="waiting-banner" role="status">
+        <p class="waiting-banner__message">
+          A change to this agent is on its way, about five minutes. Until it lands, the agent answers with what it had
+          before, so access you just added is not there yet.
+        </p>
       </div>
     {:else if data.status === "ready" && data.health?.state === "down"}
       <!-- Setup finished, pod is not running: the cluster's own verdict

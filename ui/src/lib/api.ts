@@ -39,6 +39,11 @@ export type AgentSummary = {
    * which gets one the first time it is asked for. */
   avatar_version?: string | null;
   health?: AgentHealth | null;
+  /** A change to this agent is still being built (2026-12-01): until it
+   * lands the agent answers with what it had before, so the page says
+   * Updating rather than Ready. True whoever made the change. Null while the
+   * room is finding out for the first time; older rooms omit it. */
+  building?: boolean | null;
   /** System tasks (the nightly learnings pass) that have failed several
    * runs in a row for this agent (issue #142). Older rooms omit it. */
   system_tasks_failing?: string[];
