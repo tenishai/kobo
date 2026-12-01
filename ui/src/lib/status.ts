@@ -50,17 +50,22 @@ export function listRefetchInterval(
  * cluster says it is mid-restart (`health.rolling`), or while this page is
  * watching a restart it asked for (`restarting`, lib/delivery.svelte), so
  * the header leaves Restarting as soon as the agent is back rather than up to
- * a minute later (2026-11-20). `agent` is undefined before the first fetch
- * resolves.
+ * a minute later (2026-11-20). Fast too while a change to it is being built
+ * (`building`), and while the room is still finding that out (null), so
+ * Updating shows and clears on time (2026-12-01). `agent` is undefined
+ * before the first fetch resolves.
  */
 export function detailRefetchInterval(
-  agent?: { status: string; health?: { rolling?: boolean } | null },
+  agent?: { status: string; health?: { rolling?: boolean } | null; building?: boolean | null },
   restarting = false,
 ): number | false {
   if (agent === undefined) {
     return false;
   }
   if (!isTerminal(agent.status) || restarting || agent.health?.rolling === true) {
+    return ACTIVE_POLL_MS;
+  }
+  if (agent.status === "ready" && (agent.building === true || agent.building === null)) {
     return ACTIVE_POLL_MS;
   }
   return HEALTH_POLL_MS;

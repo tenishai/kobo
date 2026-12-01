@@ -94,4 +94,11 @@ describe("detailRefetchInterval while an agent restarts", () => {
     expect(detailRefetchInterval({ status: "ready", health: { rolling: false } })).toBe(60_000);
     expect(detailRefetchInterval({ status: "provisioning" })).toBe(3500);
   });
+
+  it("polls fast while a change is being built, or while the room is finding out", () => {
+    expect(detailRefetchInterval({ status: "ready", building: true })).toBe(3500);
+    expect(detailRefetchInterval({ status: "ready", building: null })).toBe(3500);
+    expect(detailRefetchInterval({ status: "ready", building: false })).toBe(60_000);
+    expect(detailRefetchInterval({ status: "ready" })).toBe(60_000);
+  });
 });

@@ -61,7 +61,7 @@
     slackManifestQuery,
   } from "../lib/queries";
   import { beginRestart, endRestart } from "../lib/delivery.svelte";
-  import { WAKE_NOTE_LIVE, wakeSavedNote, watchWakeLive } from "../lib/slackWake";
+  import { WAKE_NOTE_LIVE, healthOnceBuilt, wakeSavedNote, watchWakeLive } from "../lib/slackWake";
 
   let {
     agentName,
@@ -143,7 +143,7 @@
     stopWakeWatch = watchWakeLive({
       baseline: queryClient.getQueryData<AgentDetail>(["agents", agentName])?.health?.checked_at ?? null,
       since,
-      read: async () => (await queryClient.fetchQuery(agentQuery(agentName))).health,
+      read: async () => healthOnceBuilt(await queryClient.fetchQuery(agentQuery(agentName))),
       onLive: () => {
         wakeNote = [WAKE_NOTE_LIVE, tail].filter(Boolean).join(" ");
         settle();

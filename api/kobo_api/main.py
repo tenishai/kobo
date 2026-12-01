@@ -2201,6 +2201,23 @@ def _conversation_activity(clients, config: Config, agent: str, since: float, mi
     return rows
 
 
+# Where a relayed message says who is asking (2026-12-01). The runtime shows the
+# agent a "(From <email>, in the room's chat.)" line above the person's words,
+# the same line a Slack message gets, and honours this key only on a task that
+# arrives under the room's own verified identity, so a colleague cannot claim it.
+ROOM_SENDER_KEY = "room_sender"
+
+
+def _stamp_room_sender(envelope: dict, request: Request) -> None:
+    """Put the signed-in person on a message the room relays for them, so a
+    rule that names people can be kept in the room's chat as it is in Slack and
+    the agent can say whose access it is answering about. Their verified
+    sign-in email only; a room with no sign-in sends nothing."""
+    email = (getattr(request.state, "iap_email", None) or "").strip().lower()
+    if email:
+        envelope.setdefault("metadata", {})[ROOM_SENDER_KEY] = {"email": email}
+
+
 def _caller_display(caller: str) -> str:
     """Strip a caller's namespace prefix ("agent:iris" -> "iris",
     "operator:sam@example.com" -> "sam@example.com") for terminal
@@ -3337,6 +3354,40 @@ def _probe_health_soon(app: FastAPI, kubectl, name: str) -> None:
     threading.Thread(target=run, name=f"health-{name}", daemon=True).start()
 
 
+# How old the stored word on an agent's build may be before its own page has
+# GitHub asked again (`_building`): one read per agent per twenty seconds at
+# most, and only while somebody has that agent's page open.
+BUILD_READ_MAX_AGE_S = 20.0
+
+# A workflow run that has not finished, in GitHub's words.
+_RUN_UNFINISHED = frozenset({"queued", "in_progress", "requested", "waiting", "pending"})
+
+
+def _read_build_soon(app: FastAPI, github, name: str, repo: str) -> None:
+    """Ask GitHub whether `repo`'s newest build is still running, on a thread,
+    once at a time per agent, and store the answer for the next poll. Off the
+    request for the same reason as `_probe_health_soon`."""
+    reading: set[str] = app.state.builds_reading
+    with app.state.builds_lock:
+        if name in reading:
+            return
+        reading.add(name)
+
+    def run() -> None:
+        try:
+            latest = github.latest_run(repo)
+            unfinished = bool(latest) and latest.get("status") in _RUN_UNFINISHED
+            app.state.builds[name] = (unfinished, time.monotonic())
+        except Exception:  # read as no, and asked again once that is stale
+            log.exception("build read for %s failed", name)
+            app.state.builds[name] = (False, time.monotonic())
+        finally:
+            with app.state.builds_lock:
+                reading.discard(name)
+
+    threading.Thread(target=run, name=f"build-{name}", daemon=True).start()
+
+
 def _record_save_pin(agent: Agent, cfg: Config) -> None:
     """After a save that may re-pin the agent's Dockerfile (an upload, a check,
     a teach note, Slack wiring), the row's fact follows the file: whatever the
@@ -3701,6 +3752,11 @@ def create_app(
     # (`_probe_health_soon`), so a burst of polls asks once.
     app.state.health_probing = set()
     app.state.health_probing_lock = threading.Lock()
+    # Whether each agent's newest build is still running (`_building`): name ->
+    # (unfinished, when read). Filled while an agent's page is open.
+    app.state.builds = {}
+    app.state.builds_reading = set()
+    app.state.builds_lock = threading.Lock()
     # The repository typeahead's cache (kobo_api.repo_search): one listing
     # for the whole room, so it lives on the app rather than being rebuilt
     # per request. None when the room has no GitHub client, which is the
@@ -7221,6 +7277,25 @@ def create_app(
             _probe_health_soon(app, clients.kubectl, agent.name)
         return verdict.body() if verdict is not None else None
 
+    def _building(agent: Agent) -> bool | None:
+        """Is a change to this agent still being built? Every change the room
+        makes for anybody (a permission a reviewer allowed, Slack, a skill, the
+        model) is a commit to the agent's repository, and where that commit
+        starts a build the agent keeps answering with what it had until the
+        build has rolled, minutes later. The page says so instead of Ready
+        (2026-12-01: an owner asked an agent about access granted half a minute
+        earlier and was told it had none). The repository's own newest run is
+        the fact, so it holds whoever made the change and on every replica.
+        The restart that follows is `health.rolling`. None means GitHub is
+        being asked for the first time and the page should ask again shortly."""
+        clients = app.state.clients
+        if agent.status != AgentStatus.READY or clients is None or clients.github is None or not agent.repo_full_name:
+            return False
+        known = app.state.builds.get(agent.name)
+        if known is None or time.monotonic() - known[1] > BUILD_READ_MAX_AGE_S:
+            _read_build_soon(app, clients.github, agent.name, agent.repo_full_name)
+        return known[0] if known is not None else None
+
     @app.get("/api/agents")
     def list_agents(request: Request, session: Session = Depends(get_session)) -> dict:  # noqa: B008
         cfg: Config = app.state.config
@@ -7368,6 +7443,7 @@ def create_app(
                 "has_avatar": has_picture(session, agent),
                 "avatar_version": agent.avatar_version,
                 "health": _fresh_health_body(agent, live),
+                "building": _building(agent),
                 "created_by": agent.created_by,
                 "group_name": agent.group_name,
                 "archetype": agent.archetype,
@@ -7500,6 +7576,7 @@ def create_app(
             # optional context_id parameter for a future caller that has a
             # real per-conversation id to pass.
             envelope = _build_task_envelope(converse_messages)
+            _stamp_room_sender(envelope, request)
             # Wall time of the relay itself (502 instrumentation): the
             # intermittent 502's cause is not established, and elapsed time is
             # the discriminating signal between a slow model chain and an
@@ -14130,6 +14207,7 @@ def create_app(
         for participant in targets:
             envelope = _build_task_envelope(transcript, context_id=str(thread.id))
             envelope["metadata"] = {"thread": thread.id}
+            _stamp_room_sender(envelope, request)
             try:
                 raw = clients.cabal.relay(participant.agent_name, envelope)
                 reply_text = _extract_relay_reply(raw)

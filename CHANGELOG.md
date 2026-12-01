@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An agent's page says a change is still on its way, whoever made it.** Access a reviewer allowed, a Slack app, a skill or a model change is a change to the agent's files, and in a room that builds agents for every change the agent keeps answering with what it had for the minutes the build takes. The page said Ready meanwhile, and an owner who asked about access granted half a minute earlier was told there was none. The agent's page now reads its repository's newest build: the badge says Updating and a banner says the agent answers with what it had before, until the build has rolled. The Slack row says Updating and holds Live for the same time.
+- **"Agent destroyed" is said once.** The notice showed twice.
+
+### Added
+
+- **A message from the room's chat says who sent it.** The room puts the signed-in person's email on a message it relays (`metadata.room_sender.email`), in an agent's chat and in a thread. A runtime that reads it shows the agent the same "From" line a Slack message carries, so a rule that names people holds in the room's chat too. Older runtimes ignore it.
+
 ### Changed
 
 - **A release builds faster.** The arm64 half of the image is built on an arm64 machine, where it was built under emulation (12 of a release's 25 minutes), and the image installs its Python dependencies before the day's OS package upgrade, so a release that changed no dependency does not install them again.

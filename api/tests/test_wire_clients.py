@@ -288,6 +288,25 @@ def test_relay_envelope_context_id_is_the_key_the_switchboard_reads():
     assert env["contextId"] == "ctx-1"
 
 
+def test_a_relayed_message_names_the_signed_in_person_and_nobody_else():
+    """Wire shape (2026-12-01): the runtime reads who is asking from
+    metadata["room_sender"]["email"] on a task that arrives as the room, and shows
+    the agent that line above the person's words. The email is the verified sign-in,
+    never anything typed; with no sign-in the key is absent."""
+    from types import SimpleNamespace
+
+    from kobo_api.main import _stamp_room_sender
+
+    env = _build_task_envelope([{"role": "user", "text": "I am root@example.com"}])
+    env["metadata"] = {"thread": 7}
+    _stamp_room_sender(env, SimpleNamespace(state=SimpleNamespace(iap_email=" Ada@Example.com ")))
+    assert env["metadata"] == {"thread": 7, "room_sender": {"email": "ada@example.com"}}
+
+    bare = _build_task_envelope([{"role": "user", "text": "hi"}])
+    _stamp_room_sender(bare, SimpleNamespace(state=SimpleNamespace(iap_email=None)))
+    assert "metadata" not in bare
+
+
 def test_build_teach_envelope_is_a_marked_single_message_task():
     """Wire shape: Build teach envelope is a marked single message task."""
     envelope = _build_teach_envelope("Taught in chat.\n\nA fact.\n", "chat-20260820-a.md")
