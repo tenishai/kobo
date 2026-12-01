@@ -6,6 +6,20 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.87] - 2026-12-01
+
+Seven fixes from one day of running a room on the model gateway.
+
+### Fixed
+
+- **A running agent restarts onto the credentials a Retry issues it.** A Retry gave a running agent a new model key, which takes the old one back, and left the restart to the build that follows. When that build failed, the agent kept the dead key and refused every message. The room now restarts a running agent itself, once the new value can be read, for the model key and the switchboard pass, on Retry, on Change model and for a connected agent.
+- **An agent's key always names the model the agent is on**, whether or not a room admin offers that model.
+- **A model an agent runs on cannot be hidden or renamed.** Either took the model away under the name the agent asks for. The Models page refuses and names the agents; change the model on each agent's page first.
+- **Image build keeps watching a build that is still going.** The step called a build failed at 15 minutes while it went on to pass and deploy. A build that is queued or in progress is now watched for up to an hour.
+- **First words is never an error.** A failed first contact stored the error text as the agent's first words and called the step done. A failed turn is now a failed attempt, and the first good reply in Chat replaces first words that are missing or were an error.
+- **Model use says Not measured for an agent that calls its model directly**, where it showed a zero, and Admin, Usage names those agents under the total.
+- **Activity lists messages too.** An agent that answered people all day had an empty Activity section, which listed tool gateway calls alone. Messages it was sent or sent a colleague through the room are rows now, and the section says what it cannot list yet (messages in Slack, the agent's built-in tools) and which source did not answer.
+
 ### Removed
 
 - The deploy workflow an old install generated in this repository (`gojira-ci.yaml`). Nothing
