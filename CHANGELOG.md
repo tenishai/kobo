@@ -6,6 +6,10 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A release builds faster.** The arm64 half of the image is built on an arm64 machine, where it was built under emulation (12 of a release's 25 minutes), and the image installs its Python dependencies before the day's OS package upgrade, so a release that changed no dependency does not install them again.
+
 ## [0.3.88] - 2026-12-01
 
 The tag v0.3.87 exists and published nothing: the image build stopped because the package now names a README the image did not carry. This release is the same changes, with the image carrying it.
