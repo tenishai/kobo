@@ -7927,18 +7927,14 @@ def create_app(
         # client on a room that isn't enabled, must both still take the
         # legacy direct path below, completely unchanged).
         if cabal_enabled(cfg) and clients.cabal is not None:
-            # Deliberately NOT stamping a contextId here (operator ruling
-            # 2026-08-26). The runtime already sets its colleague-hop context
-            # to `task.context_id or task.id`, so every hop within one turn
-            # shares the inbound task's id, which is the whole within-turn
-            # loop the issue #5 transcript showed. Stamping a derived
-            # per-conversation id would only add cross-TURN grouping, and it
-            # merges a whole conversation into one guard session: the guard
-            # counts repeats per session with a threshold of 3 over ten
-            # minutes, so a person sending the same short reply three times
-            # would have the third refused. `_build_task_envelope` keeps its
-            # optional context_id parameter for a future caller that has a
-            # real per-conversation id to pass.
+            # No per-conversation id here (operator ruling 2026-08-26): one
+            # key for a whole conversation merges it into one guard session,
+            # and the guard counts repeats per session with a threshold of 3
+            # over ten minutes, so a person sending the same short reply
+            # three times would have the third refused. The envelope's own
+            # id is its key instead (`_build_task_envelope`): one turn, one
+            # conversation, the same grouping the runtime gives every hop of
+            # a turn (`task.context_id or task.id`).
             envelope = _build_task_envelope(converse_messages)
             _stamp_room_sender(envelope, request)
             # Wall time of the relay itself (502 instrumentation): the

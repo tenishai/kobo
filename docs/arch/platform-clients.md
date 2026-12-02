@@ -1,7 +1,7 @@
 ---
 card: arch-card:kobo-platform-clients
 updated: 2026-12-02
-anchor: api/kobo_api/clients.py sha=d57b570c087e8aaddc1976321fd4f2f3f8c8a555
+anchor: api/kobo_api/clients.py sha=d243554b9ce0488f1095042d5c7a32f8358ac2c4
 anchor: api/tests/fakes.py sha=c11f5f11f037553b4592691c88040f68fd0558e4
 ---
 # platform-clients — one Protocol per outside system, one real impl, one fake
