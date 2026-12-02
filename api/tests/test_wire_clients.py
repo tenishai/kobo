@@ -289,6 +289,20 @@ def test_relay_envelope_context_id_is_the_key_the_switchboard_reads():
     assert env["contextId"] == "ctx-1"
 
 
+def test_a_relay_envelope_with_no_conversation_is_its_own_conversation():
+    """Wire shape: A relay envelope with no conversation is its own conversation.
+
+    Contract pin. The switchboard counts a task with no "contextId" against
+    its caller, and the room is one caller for every person and every note
+    it hands an agent: 40 such messages in an hour and the next chat is
+    refused for everyone. Each envelope is keyed by its own id instead, the
+    value the runtime already uses for a task with no context."""
+    first = _build_task_envelope([{"role": "user", "text": "hi"}])
+    second = _build_task_envelope([{"role": "user", "text": "hi"}])
+    assert first["contextId"] == first["id"]
+    assert first["contextId"] != second["contextId"]
+
+
 def test_a_relayed_message_names_the_signed_in_person_and_nobody_else():
     """Wire shape (2026-12-01): the runtime reads who is asking from
     metadata["room_sender"]["email"] on a task that arrives as the room, and shows

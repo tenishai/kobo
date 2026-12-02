@@ -2123,12 +2123,16 @@ def _build_task_envelope(
     turn) has no prior turns, so `history` comes back `[]`; the message
     itself lands entirely in `status.message`.
 
-    `context_id`, when given, is stamped onto the envelope as `contextId`
-    (colleague-loops arc, Task 3): the switchboard's loop guard groups hops
-    by contextId and is default-on, but without a caller-supplied id every
-    hop looks like a fresh conversation and the guard is inert. Absent when
-    not supplied, so the direct path and `HelloStep`'s first-contact turn
-    keep their exact envelope.
+    Every envelope carries a `contextId`. The switchboard counts what one
+    conversation sends against that key, and a task with no key is counted
+    against its CALLER instead: the room is one caller, so every person's
+    chat and every note the room hands an agent drew on one hourly allowance
+    and a few room starts in an hour had the switchboard refusing chat for
+    everyone. `context_id`, when given, is that key (a shared thread passes
+    its own id). When not given the key is the task's own id, which is what
+    the runtime already falls back to for a task with no context
+    (`task.context_id or task.id`), so the agent sees nothing new: one turn
+    is one conversation, and no two turns share a key.
     """
     *prior, current = messages
     envelope = {
@@ -2140,12 +2144,7 @@ def _build_task_envelope(
         },
         "history": [_to_a2a_message(message) for message in prior],
     }
-    # The switchboard's loop guard groups hops by contextId and is default-on;
-    # without a caller-supplied id every hop looks like a fresh conversation
-    # and the guard is inert. Absent when not supplied, so the direct path
-    # and first-contact keep their exact envelope.
-    if context_id is not None:
-        envelope["contextId"] = context_id
+    envelope["contextId"] = context_id if context_id is not None else envelope["id"]
     return envelope
 
 

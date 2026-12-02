@@ -6,6 +6,10 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Chat is no longer refused for everyone after the room restarts a few times in an hour.** The switchboard allows one caller 40 messages an hour when a message names no conversation, and the room is one caller: every person's chat, every Teach this, and the notes the room hands each agent when it starts all drew on that one allowance. Two or three room starts inside an hour spent it, and the next person to chat with any agent got "Delegation budget exhausted" until the hour ran out. Each message the room sends now names its own conversation, so nothing the room does counts against a shared allowance.
+
 ## [0.3.94] - 2026-12-02
 
 ### Added

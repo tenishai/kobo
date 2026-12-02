@@ -362,11 +362,10 @@ def test_chat_relay_envelope_matches_the_shared_builder_verbatim(
     relay actually receives against calling that same builder directly with
     the same messages.
 
-    The route deliberately does NOT stamp a contextId (operator ruling
-    2026-08-26): the runtime already shares one context across every hop of
-    a turn, and a derived per-conversation id would merge a whole
-    conversation into one guard session, refusing a third identical reply
-    within ten minutes.
+    The route passes no per-conversation id (operator ruling 2026-08-26): a
+    derived one would merge a whole conversation into one guard session,
+    refusing a third identical reply within ten minutes. The envelope's own
+    id is its key, so a turn never draws on the room's caller allowance.
     """
     import uuid
 
@@ -389,7 +388,7 @@ def test_chat_relay_envelope_matches_the_shared_builder_verbatim(
     client__api_agents.post(f"/api/agents/{AGENT_NAME}/chat", json={"messages": messages})
 
     expected_envelope = _build_task_envelope(messages)
-    assert "contextId" not in expected_envelope
+    assert expected_envelope["contextId"] == expected_envelope["id"]
     assert fake_cabal.relay_calls[0]["task_envelope"] == expected_envelope
 
 
