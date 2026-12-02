@@ -55,6 +55,7 @@ from kobo_api import (
     room_credentials,
     room_models,
     slack_relay,
+    spend_limits,
 )
 from kobo_api.admin_addons import addon_cards
 from kobo_api.agent_env import (
@@ -881,6 +882,18 @@ class AdminModelChange(BaseModel):
     id: str = Field(min_length=1, max_length=300)
     enabled: bool
     label: str | None = Field(default=None, max_length=200)
+
+
+class AdminSpendLimit(BaseModel):
+    """One monthly spend limit from the admin panel. `agent` None is the
+    room's limit, which every agent follows unless it has its own. For an
+    agent, `custom` False puts it back on the room's limit; True with
+    `limit` None is no limit for that agent."""
+
+    model_config = ConfigDict(extra="forbid")
+    agent: str | None = Field(default=None, max_length=120)
+    custom: bool = True
+    limit: float | None = None
 
 
 class AdminModelChanges(BaseModel):
@@ -4379,7 +4392,16 @@ def create_app(
         spend = model_spend.agent_spend(rows, agent.name)
         keyed = _keyed_agents()
         counted = bool(spend["total"]["calls"]) or keyed is None or agent.name in keyed
-        return JSONResponse({"measured": True, "counted": counted, "days": days, **spend})
+        # The agent's monthly limit, with what it has spent against it. Read
+        # only when there is one: a second look at the gateway, for the
+        # month and not the window the page asked for.
+        limit = spend_limits.limit_for(agent, spend_limits.room_limit(session))
+        month: dict = {"limit": limit}
+        if limit is not None:
+            today = datetime.now(UTC).date()
+            month["resets"] = spend_limits.next_reset(today)
+            month["month_spent"] = spend_limits.spent_this_month(app.state.clients.models_gateway, agent.name, today)
+        return JSONResponse({"measured": True, "counted": counted, "days": days, **spend, **month})
 
     @app.get("/api/admin/spend")
     def admin_spend(
@@ -4401,6 +4423,75 @@ def create_app(
         seen = {a["agent"] for a in spend["agents"]}
         uncounted = sorted(names - keyed - seen) if keyed is not None else []
         return JSONResponse({"measured": True, "days": days, **spend, "uncounted": uncounted})
+
+    def _spend_gateway():
+        """The model gateway for the spend limit routes, or None when the
+        room has none: nothing counts an agent's spend, so nothing can
+        limit it."""
+        gateway = getattr(app.state.clients, "models_gateway", None) if app.state.clients is not None else None
+        return gateway if model_providers.gateway_on(app.state.config) else None
+
+    @app.get("/api/admin/spend/limits")
+    def admin_spend_limits(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The Usage pane's spend limits: the room's monthly limit, and each
+        agent's limit, what it has spent since the first of the month, and
+        whether the model gateway holds that limit."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        gateway = _spend_gateway()
+        if gateway is None:
+            return JSONResponse({"measured": False})
+        try:
+            return JSONResponse(spend_limits.view(session, gateway, datetime.now(UTC).date()))
+        except ClientError as exc:
+            log.warning("spend limits read failed: %s", exc)
+            return JSONResponse({"error": "couldn't read model use just now. Try again."}, status_code=502)
+
+    @app.put("/api/admin/spend/limits")
+    def admin_put_spend_limit(
+        payload: AdminSpendLimit, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Set the room's monthly spend limit or one agent's. The room keeps
+        what was asked and then puts it on each key it covers; `failed`
+        names the agents whose key did not take it, and saving again
+        retries them."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        gateway = _spend_gateway()
+        if gateway is None:
+            return JSONResponse(
+                {"error": "this room has no model gateway, so nothing counts an agent's spend"}, status_code=409
+            )
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            if payload.agent is None:
+                event_id, wanted = spend_limits.set_room(session, payload.limit, actor=actor, request=request)
+            else:
+                agent = session.query(Agent).filter_by(name=payload.agent).one_or_none()
+                if agent is None:
+                    return JSONResponse({"error": f"there is no agent {payload.agent!r}"}, status_code=404)
+                event_id, wanted = spend_limits.set_agent(
+                    session, agent, custom=payload.custom, limit=payload.limit, actor=actor, request=request,
+                )
+        except spend_limits.BadLimit as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        # Committed before the gateway is asked: the calls below can be one
+        # per agent, and no database connection waits on them.
+        session.commit()
+        failed = spend_limits.apply(gateway, wanted, datetime.now(UTC).date())
+        if failed:
+            names = ", ".join(sorted(failed))
+            admin_store.mark_landed(
+                session, event_id, landed=admin_store.LANDED_FAILED,
+                detail=f"not on the model gateway for: {names}"[:300],
+            )
+        else:
+            admin_store.mark_landed(session, event_id, landed=admin_store.LANDED_APPLIED, detail="on the model gateway")
+        session.commit()
+        return JSONResponse({"failed": sorted(failed)})
 
     @app.get("/api/admin/people")
     def admin_people(request: Request) -> JSONResponse:
@@ -12205,6 +12296,7 @@ def create_app(
                 issued = model_providers.deliver_models_key(
                     clients, cfg, agent, models=model_providers.key_models(entries, rows, known, model_id),
                     acting_email=getattr(request.state, "iap_email", None) or agent.created_by,
+                    spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(session)),
                 )
                 how = model_providers.commit_gateway_model(
                     clients.github, clients.gojira, repo=agent.repo_full_name, gojira_app_id=agent.gojira_app_id,

@@ -56,13 +56,14 @@ import re
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 from sqlalchemy.orm import Session
 
-from kobo_api import admin_store, delivery, self_hosted
+from kobo_api import admin_store, delivery, self_hosted, spend_limits
 from kobo_api.clients import (
     ClientError,
     Clients,
@@ -536,21 +537,28 @@ def gateway_view(session: Session, config: Config, clients: Clients | None) -> G
 # --- the agent's key ---------------------------------------------------------
 
 
-def deliver_models_key(clients: Clients, config: Config, agent, *, models: list[str], acting_email: str | None) -> dict[str, dict[str, str]]:
+def deliver_models_key(
+    clients: Clients, config: Config, agent, *, models: list[str], acting_email: str | None,
+    spend_limit: float | None = None,
+) -> dict[str, dict[str, str]]:
     """Mint the agent's gateway key and deliver it into its namespace as the
     Secret `<agent>-models` under `MODELS_GATEWAY_KEY`, through the same lane
     the Slack values use: the secrets add-on when the room has one, else the
     direct Secret write. The earlier key under the same alias is revoked
-    first, so a re-wire never leaves two live keys. The key itself is never
-    logged and never appears in a raised message. Answers what was issued, as
-    `delivery.restart_onto` takes it: a running agent holds the revoked key
-    until it restarts, and the caller owes it that restart."""
+    first, so a re-wire never leaves two live keys. The new key carries the
+    agent's monthly `spend_limit` (`spend_limits.limit_for`; None is no
+    limit) and, when it replaces a key, what the agent already spent this
+    month, so a change of model is not a fresh month. The key itself is
+    never logged and never appears in a raised message. Answers what was
+    issued, as `delivery.restart_onto` takes it: a running agent holds the
+    revoked key until it restarts, and the caller owes it that restart."""
     gateway = clients.models_gateway
     if gateway is None:
         raise ClientError("the room holds no client for the model gateway")
     alias = key_alias(agent.name)
-    gateway.revoke_key(alias)
-    key = gateway.mint_key(agent.name, models, alias=alias)
+    replaced = gateway.revoke_key(alias)
+    spent = spend_limits.spent_this_month(gateway, agent.name, datetime.now(UTC).date()) if replaced else 0.0
+    key = gateway.mint_key(agent.name, models, alias=alias, max_budget=spend_limit, spent=spent)
     secret = models_secret_name(agent.name)
     if getattr(clients, "sero", None) is not None:
         # Local import: kobo_api.sero imports ClientError from clients, and

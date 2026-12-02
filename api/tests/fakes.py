@@ -3122,12 +3122,16 @@ class FakeModelsGateway:
         self._guard(f"delete model {model_id}")
         return self.models.pop(model_id, None) is not None
 
-    def mint_key(self, agent: str, models: list[str], *, alias: str) -> str:
+    def mint_key(self, agent: str, models: list[str], *, alias: str, max_budget: float | None = None,
+                 spent: float = 0.0) -> str:
         self.calls.append(f"mint_key:{alias}")
         self._guard(f"mint key for {agent}")
         self._minted += 1
         key = f"sk-fake-{agent}-{self._minted}"
-        self.keys.setdefault(alias, []).append({"key": key, "models": list(models)})
+        self.keys.setdefault(alias, []).append({
+            "key": key, "models": list(models), "id": f"hash-{self._minted}", "max_budget": max_budget,
+            "monthly": True, "spent": spent,
+        })
         return key
 
     def revoke_key(self, alias: str) -> bool:
@@ -3144,3 +3148,30 @@ class FakeModelsGateway:
         self.calls.append("key_aliases")
         self._guard("list key aliases")
         return set(self.keys)
+
+    def key_budgets(self) -> dict[str, dict]:
+        self.calls.append("key_budgets")
+        self._guard("list key limits")
+        return {alias: {"id": held[-1]["id"], "max_budget": held[-1]["max_budget"], "monthly": held[-1]["monthly"],
+                        "spend": held[-1]["spent"]}
+                for alias, held in self.keys.items() if held}
+
+    def set_key_spend(self, key_id: str, spend: float) -> None:
+        self.calls.append(f"set_key_spend:{key_id}")
+        self._guard("set a key's count of spend")
+        for held in self.keys.values():
+            for key in held:
+                if key["id"] == key_id:
+                    key["spent"] = spend
+                    return
+        raise ClientError("model gateway set a key's count of spend failed (404): no such key")
+
+    def set_key_budget(self, key_id: str, max_budget: float | None) -> None:
+        self.calls.append(f"set_key_budget:{key_id}")
+        self._guard("set a key's spend limit")
+        for held in self.keys.values():
+            for key in held:
+                if key["id"] == key_id:
+                    key["max_budget"], key["monthly"] = max_budget, True
+                    return
+        raise ClientError("model gateway set a key's spend limit failed (404): no such key")

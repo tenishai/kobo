@@ -41,6 +41,9 @@ SETTING_KEYS: dict[str, int] = {
     # The panel's own switches, as a person left them (the org key turns the
     # panel on; this is what is inside it).
     "panel.preferences": 1,
+    # The room's monthly spend limit for each agent's model calls
+    # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
+    "spend.limit": 1,
 }
 
 
@@ -66,6 +69,8 @@ def record(
     `kobo_api.audit.record` (issue #316): the sentence is built here from
     the before and after bodies, which go into the row's bounded detail."""
     agent_name = object_id.partition("/")[0] if object_type == "grant" and "/" in object_id else None
+    if object_type == "spend_limit" and object_id != "room":
+        agent_name = object_id
     return audit.record(
         session, request=request, actor=actor, action=action, target_kind=object_type, target_id=object_id,
         summary=summary(action, object_type, object_id, before, after), agent_name=agent_name,
@@ -166,6 +171,14 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
     if action == "directory.sweep":
         retired, failed = _count((body or {}).get("retired")), _count((body or {}).get("failed"))
         return f"Swept the directory: retired {retired}" + (f", {failed} refused" if failed else "")
+    if action == "spend_limit.set":
+        whose = "the room's" if object_id == "room" else f"{object_id}'s"
+        after = after or {}
+        if object_id != "room" and not after.get("custom"):
+            return f"Put {object_id} back on the room's monthly spend limit"
+        if after.get("limit") is None:
+            return f"Took {whose} monthly spend limit off"
+        return f"Set {whose} monthly spend limit to ${float(after['limit']):,.2f}"
     if action == "setting.put":
         return "Saved panel preferences" if object_id == "panel.preferences" else f"Saved setting {object_id}"
     if action == "mcp.revoke":
@@ -185,10 +198,13 @@ def get_setting(session: Session, key: str) -> dict[str, Any] | None:
     return None if row is None else dict(row.value)
 
 
-def put_setting(session: Session, key: str, value: dict[str, Any], *, actor: str) -> AdminSetting:
+def put_setting(
+    session: Session, key: str, value: dict[str, Any], *, actor: str, recorded: bool = True
+) -> AdminSetting:
     """Write one setting and its audit event on the caller's session. The
     version increments so two admins saving at once are visible as two
-    events, not one silent overwrite."""
+    events, not one silent overwrite. `recorded=False` is for a caller that
+    records its own event for the change, in words of its own."""
     if key not in SETTING_KEYS:
         raise UnknownSettingKey(key)
     now = datetime.now(UTC).replace(tzinfo=None)
@@ -206,10 +222,11 @@ def put_setting(session: Session, key: str, value: dict[str, Any], *, actor: str
         row.version += 1
         row.updated_at = now
         row.updated_by = actor
-    record(
-        session, actor=actor, action="setting.put", object_type="setting", object_id=key,
-        before=before, after=dict(value), landed=LANDED_APPLIED, landed_detail="stored",
-    )
+    if recorded:
+        record(
+            session, actor=actor, action="setting.put", object_type="setting", object_id=key,
+            before=before, after=dict(value), landed=LANDED_APPLIED, landed_detail="stored",
+        )
     return row
 
 

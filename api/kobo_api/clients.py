@@ -5658,10 +5658,15 @@ class ModelsGatewayClient(Protocol):
         when the gateway had no such model (already gone)."""
         ...
 
-    def mint_key(self, agent: str, models: list[str], *, alias: str) -> str:
+    def mint_key(
+        self, agent: str, models: list[str], *, alias: str, max_budget: float | None = None, spent: float = 0.0
+    ) -> str:
         """A key for `agent` that may call `models` and nothing else, filed
         under `alias` so a revoke can name it without holding it. Returns
-        the key; the caller delivers it and forgets it."""
+        the key; the caller delivers it and forgets it. The gateway counts
+        what the key spends by calendar month, starting from `spent` (what
+        the key it replaces had spent this month), and refuses its calls
+        once that reaches `max_budget` dollars; None is no limit."""
         ...
 
     def revoke_key(self, alias: str) -> bool:
@@ -5680,6 +5685,31 @@ class ModelsGatewayClient(Protocol):
         """The alias of every key the gateway holds right now. Only the
         aliases: no key value is read into the room by this."""
         ...
+
+    def key_budgets(self) -> dict[str, dict]:
+        """The limit the gateway holds for each key, by alias: `id` (the
+        gateway's own name for the key, not the key), `max_budget` in
+        dollars or None, `monthly`, whether its count starts over each
+        month, and `spend`, the count itself. No key value is read into the
+        room by this."""
+        ...
+
+    def set_key_spend(self, key_id: str, spend: float) -> None:
+        """Lower the gateway's count of what a key has spent to `spend`. A
+        key minted before the room set monthly limits has counted since its
+        mint; this puts it at the month so far before a limit lands on it."""
+        ...
+
+    def set_key_budget(self, key_id: str, max_budget: float | None) -> None:
+        """Set or clear the monthly limit on the key the gateway calls
+        `key_id` (from `key_budgets`). The key itself does not change, so
+        the agent holding it needs no restart."""
+        ...
+
+
+# How long a key's count of spend runs before the gateway starts it over: a
+# calendar month, from the first (LiteLLM's `budget_duration`).
+KEY_BUDGET_WINDOW = "1mo"
 
 
 class HttpxModelsGatewayClient:
@@ -5747,12 +5777,18 @@ class HttpxModelsGatewayClient:
             raise
         return True
 
-    def mint_key(self, agent: str, models: list[str], *, alias: str) -> str:
-        resp = self._call(
-            "POST", "/key/generate",
-            json={"key_alias": alias, "models": list(models), "metadata": {"agent": agent, "minted_by": "kobo"}},
-            what=f"mint key for {agent}",
-        )
+    def mint_key(
+        self, agent: str, models: list[str], *, alias: str, max_budget: float | None = None, spent: float = 0.0
+    ) -> str:
+        body: dict = {
+            "key_alias": alias, "models": list(models), "metadata": {"agent": agent, "minted_by": "kobo"},
+            "budget_duration": KEY_BUDGET_WINDOW,
+        }
+        if max_budget is not None:
+            body["max_budget"] = max_budget
+        if spent > 0:
+            body["spend"] = spent
+        resp = self._call("POST", "/key/generate", json=body, what=f"mint key for {agent}")
         key = resp.json().get("key")
         if not key:
             raise ClientError(f"model gateway mint key for {agent} returned no key")
@@ -5786,23 +5822,44 @@ class HttpxModelsGatewayClient:
                 break
         return rows
 
-    def key_aliases(self) -> set[str]:
-        aliases: set[str] = set()
+    def _keys(self, what: str) -> list[dict]:
+        keys: list[dict] = []
         # The same guard as above: a hundred keys a page, fifty pages.
         for page in range(1, 51):
-            resp = self._call(
-                "GET", f"/key/list?page={page}&size=100&return_full_object=true", what="list key aliases",
-            )
+            resp = self._call("GET", f"/key/list?page={page}&size=100&return_full_object=true", what=what)
             body = resp.json()
             if not isinstance(body, dict):
                 break
-            for entry in body.get("keys") or []:
-                alias = entry.get("key_alias") if isinstance(entry, dict) else None
-                if alias:
-                    aliases.add(str(alias))
+            keys.extend(entry for entry in body.get("keys") or [] if isinstance(entry, dict) and entry.get("key_alias"))
             if page >= int(body.get("total_pages") or 1):
                 break
-        return aliases
+        return keys
+
+    def key_aliases(self) -> set[str]:
+        return {str(entry["key_alias"]) for entry in self._keys("list key aliases")}
+
+    def key_budgets(self) -> dict[str, dict]:
+        # `token` is the gateway's hash of the key, which is how it names a
+        # key in its own store; the key cannot be had back from it.
+        return {
+            str(entry["key_alias"]): {
+                "id": str(entry.get("token") or ""),
+                "max_budget": entry.get("max_budget"),
+                "monthly": entry.get("budget_duration") == KEY_BUDGET_WINDOW,
+                "spend": float(entry.get("spend") or 0),
+            }
+            for entry in self._keys("list key limits")
+        }
+
+    def set_key_spend(self, key_id: str, spend: float) -> None:
+        self._call("POST", f"/key/{key_id}/reset_spend", json={"reset_to": spend}, what="set a key's count of spend")
+
+    def set_key_budget(self, key_id: str, max_budget: float | None) -> None:
+        self._call(
+            "POST", "/key/update",
+            json={"key": key_id, "max_budget": max_budget, "budget_duration": KEY_BUDGET_WINDOW},
+            what="set a key's spend limit",
+        )
 
 
 def models_gateway_master_key_reader(config: Config, kubectl: KubectlClient) -> Callable[[], str]:

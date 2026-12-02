@@ -5519,6 +5519,91 @@ def test_spend_reads_the_gateways_days_by_agent_and_says_when_nothing_is_metered
     assert off.get("/api/admin/spend", headers=off_headers).json() == {"measured": False, "days": 30}
 
 
+def test_a_spend_limit_is_kept_by_the_room_and_held_by_the_agents_key(tmp_path):
+    """Wire shape: an admin sets a monthly limit for the room or for one
+    agent; the room keeps it and puts it on the agent's gateway key, which
+    is what stops the calls. The panel reads back whether the gateway holds
+    it, a key that did not take it is named, a new key is minted with the
+    limit and with what the agent already spent this month, a key from
+    before monthly limits is put at the month so far before its first limit
+    lands, and the agent's own page shows its limit beside that spend."""
+    today = datetime.now(UTC).date()
+    clio = {"metadata": {"key_alias": f"agent:{AGENT_NAME}"}}
+    gateway = FakeModelsGateway(activity=[
+        {"date": today.isoformat(), "breakdown": {"api_keys": {"h1": {**clio, "metrics": _metered(12.5, 40)}}, "models": {}}},
+    ])
+    client, headers, session_factory = _models_room(tmp_path, gateway=gateway)
+    _seed_agent__api_model_change(session_factory)
+    with session_factory() as session:
+        session.add(Agent(name="direct", persona="helpful-generalist", model_id=OLD_MODEL,
+                          status=AgentStatus.READY, created_by="ops@example.com", repo_full_name="acme/agent-direct"))
+        session.commit()
+    gateway.mint_key(AGENT_NAME, [], alias=f"agent:{AGENT_NAME}")
+    held = lambda: gateway.keys[f"agent:{AGENT_NAME}"][-1]["max_budget"]
+    line = lambda name: next(a for a in client.get("/api/admin/spend/limits", headers=headers).json()["agents"] if a["agent"] == name)
+    put = lambda **body: client.put("/api/admin/spend/limits", headers=headers, json=body)
+
+    # Nothing set: no limit anywhere, and an agent with no key says so.
+    view = client.get("/api/admin/spend/limits", headers=headers).json()
+    assert (view["measured"], view["room"]) == (True, None) and view["resets"] > today.isoformat()
+    assert line(AGENT_NAME) == {"agent": AGENT_NAME, "custom": False, "limit": None, "spent": 12.5, "keyed": True, "on_gateway": True}
+    assert line("direct") == {"agent": "direct", "custom": False, "limit": None, "spent": 0.0, "keyed": False, "on_gateway": None}
+    assert client.get(f"/api/agents/{AGENT_NAME}/spend", headers=headers).json()["limit"] is None
+
+    # The room's limit reaches every key that follows it. This key is from
+    # before monthly limits and has counted since its mint: it starts the
+    # month at what the agent spent this month, not at everything it ever spent.
+    gateway.keys[f"agent:{AGENT_NAME}"][-1].update(monthly=False, spent=300.0)
+    assert put(limit=50).json() == {"failed": []}
+    assert held() == 50.0 and line(AGENT_NAME)["limit"] == 50.0 and line(AGENT_NAME)["on_gateway"] is True
+    assert gateway.keys[f"agent:{AGENT_NAME}"][-1]["spent"] == 12.5
+    assert gateway.calls.count("set_key_spend:hash-1") == 1
+    mine = client.get(f"/api/agents/{AGENT_NAME}/spend", headers=headers).json()
+    assert (mine["limit"], mine["month_spent"], mine["resets"]) == (50.0, 12.5, view["resets"])
+
+    # An agent's own limit wins over the room's: an amount, no limit at all,
+    # then back on the room's.
+    assert put(agent=AGENT_NAME, limit=20).json() == {"failed": []} and held() == 20.0
+    assert put(limit=75).json() == {"failed": []} and held() == 20.0
+    assert put(agent=AGENT_NAME, custom=True, limit=None).json() == {"failed": []} and held() is None
+    assert line(AGENT_NAME)["custom"] is True and line(AGENT_NAME)["limit"] is None
+    assert put(agent=AGENT_NAME, custom=False).json() == {"failed": []} and held() == 75.0
+
+    # A key that does not take the limit is named, shown, and retried by
+    # saving again.
+    gateway.fails = True
+    assert put(agent=AGENT_NAME, limit=5).json() == {"failed": [AGENT_NAME]}
+    gateway.fails = False
+    assert held() == 75.0 and line(AGENT_NAME)["limit"] == 5.0 and line(AGENT_NAME)["on_gateway"] is False
+    assert put(agent=AGENT_NAME, limit=5).json() == {"failed": []} and held() == 5.0
+
+    # A key that replaces this one carries the limit and the month so far.
+    with session_factory() as session:
+        agent = session.query(Agent).filter_by(name=AGENT_NAME).one()
+        clients = client.app.state.clients
+        model_providers.deliver_models_key(
+            clients, client.app.state.config, agent, models=[], acting_email=None,
+            spend_limit=5.0,
+        )
+        summaries = [r.summary for r in session.query(AuditLog).filter(AuditLog.action == "spend_limit.set").order_by(AuditLog.id)]
+        landed = [r.landed for r in session.query(AuditLog).filter(AuditLog.action == "spend_limit.set").order_by(AuditLog.id)]
+    [minted] = gateway.keys[f"agent:{AGENT_NAME}"]
+    assert (minted["max_budget"], minted["spent"]) == (5.0, 12.5)
+    assert summaries[:5] == [
+        "Set the room's monthly spend limit to $50.00", f"Set {AGENT_NAME}'s monthly spend limit to $20.00",
+        "Set the room's monthly spend limit to $75.00", f"Took {AGENT_NAME}'s monthly spend limit off",
+        f"Put {AGENT_NAME} back on the room's monthly spend limit",
+    ]
+    assert landed == ["applied"] * 5 + ["failed", "applied"]
+
+    assert put(limit=0).status_code == 422 and put(limit=-3).status_code == 422
+    assert put(agent="nobody", limit=5).status_code == 404
+
+    off, off_headers, _ = _models_room(tmp_path / "off", gateway=None, models_gateway_url="")
+    assert off.get("/api/admin/spend/limits", headers=off_headers).json() == {"measured": False}
+    assert off.put("/api/admin/spend/limits", headers=off_headers, json={"limit": 5}).status_code == 409
+
+
 def test_the_guardrails_list_says_where_each_rule_came_from(tmp_path, monkeypatch):
     """Wire shape (the Guardrails panel and the room's assistant tools read it, issue #524):
     each rule carries its source; a rule proposed from the persona keeps that source when a

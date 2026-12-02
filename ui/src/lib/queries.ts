@@ -173,6 +173,9 @@ import {
   fetchAdminAddons,
   fetchAgentSpend,
   fetchRoomSpend,
+  fetchSpendLimits,
+  putSpendLimit,
+  type SpendLimitChange,
   type AuditAgentsFilters,
   type AuditFilters,
   fetchAdminAudit,
@@ -907,6 +910,26 @@ export function roomSpendQuery(days: number) {
     queryFn: () => fetchRoomSpend(days),
     staleTime: 60_000,
   });
+}
+
+/** Monthly spend limits. Key: ["admin", "spend", "limits"]. A save reads
+ * them again, and the agent pages too: each shows its own limit. */
+export function spendLimitsQuery() {
+  return queryOptions({
+    queryKey: ["admin", "spend", "limits"] as const,
+    queryFn: fetchSpendLimits,
+    staleTime: 60_000,
+  });
+}
+
+export function putSpendLimitMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (change: SpendLimitChange) => putSpendLimit(change),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "spend", "limits"] });
+      queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
+  };
 }
 
 /** What a directory sweep would retire (issue #274). Read only while the
