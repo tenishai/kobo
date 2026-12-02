@@ -45,7 +45,14 @@ from typing import TYPE_CHECKING, NamedTuple
 import httpx
 import yaml
 
-from kobo_api import audit, delivery, gateway_lane, github_access, spend_limits
+from kobo_api import (
+    audit,
+    delivery,
+    gateway_lane,
+    github_access,
+    room_notes,
+    spend_limits,
+)
 from kobo_api.avatars import (
     PLACEHOLDER,
     cache_portrait,
@@ -799,12 +806,13 @@ def _render_self_md(agent: Agent) -> str:
     composer._self_md`) -- so a redelivery after capability distills is
     byte-for-byte what a fresh compose would produce. Same throwaway-
     placeholder posture as `_render_colleagues_md` for every `BundleSpec`
-    field `_self_md` never reads."""
+    field `_self_md` never reads. `skills` is read for whether there are
+    any, which the row's own list of names answers."""
     spec = BundleSpec(
         name=agent.name,
         persona_body="",
         model_id=agent.model_id,
-        skills=[],
+        skills=list(agent.skills or []),
         runtime_image="",
         vertex_project="",
         vertex_location="",
@@ -812,6 +820,7 @@ def _render_self_md(agent: Agent) -> str:
         group=agent.group_name,
         purpose_tags=decode_tags(agent.purpose_tags),
         capability=agent.capability,
+        repo=agent.repo_full_name,
     )
     return _self_md(spec)
 
@@ -1008,6 +1017,8 @@ class RepoStep:
             # field docstring).
             memory_replica_bucket=config.memory_replica_bucket,
             liminal_url=config.liminal_url,
+            # The repository this step is about to create, named in self.md.
+            repo=repo,
             # Archetype marker (team-guide spec 2026-09-14, Task 2b): the
             # row's own create-time recipe, threaded so the composer can
             # SUPPRESS the two sidecars above for a kiosk. The org
@@ -3458,6 +3469,19 @@ class HelloStep:
             log.warning(
                 "capability generation/card commit crashed unexpectedly for "
                 "agent %s",
+                agent.name,
+                exc_info=True,
+            )
+
+        try:
+            # What the agent holds and how the room works (`kobo_api.
+            # room_notes`), so its first conversation already knows its own
+            # repository and its access. The worker's pass keeps both true
+            # from here on, and sends them if this misses.
+            room_notes.deliver(ctx.clients, ctx.config, agent, room_notes.revokes(ctx.session, agent.name))
+        except Exception:
+            log.warning(
+                "the room notes could not be delivered to agent %s at first contact",
                 agent.name,
                 exc_info=True,
             )

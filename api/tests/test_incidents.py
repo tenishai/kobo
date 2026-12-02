@@ -1634,6 +1634,29 @@ def test_self_md_teaches_skills_are_procedures(tmp_path):
     assert "say which step and ask for that capability" in text
 
 
+def test_self_md_names_the_agents_own_repository(tmp_path):
+    """Production bug: Self md names the agents own repository.
+
+    2026-12-02: asked to list the commits in "your own repository", an agent
+    holding Read on it guessed a repository name and reported a failure. The
+    self-card names the repository, at birth and in the copy redelivered
+    live, which also keeps the `skills.load` sentence the birth copy has."""
+    from dataclasses import replace
+
+    from kobo_api.models import Agent
+    from kobo_api.steps import _render_self_md
+
+    dest = tmp_path / "out"
+    compose(replace(_make_spec(name="kestrel"), repo="example-org/agent-kestrel"), dest)
+    text = (dest / "bundle" / "knowledge" / "self.md").read_text()
+    assert "Your own repository on GitHub is `example-org/agent-kestrel`" in text
+    assert text.count("\n## ") == 0, "one heading: the runtime keeps self.md as a single entry"
+    live = _render_self_md(Agent(name="kestrel", persona="p", model_id="m", skills=["triage"], team="shared",
+                                 repo_full_name="example-org/agent-kestrel"))
+    assert "Your own repository on GitHub is `example-org/agent-kestrel`" in live
+    assert "`skills.load(name)` reads one in full" in live
+
+
 def test_refresh_agent_card_repairs_an_old_placeholder_card(tmp_path):
     """Production bug: Refresh agent card repairs an old placeholder card.
 
@@ -2733,8 +2756,10 @@ def test_hello_step_retries_the_relay_path_too_and_succeeds(
     # retries (two failures then a success); the capability-distill self.md
     # refresh tail (Task 6) fires one further, distinct relay call right
     # after, over this same `clients.cabal` -- not itself a hello attempt,
-    # so it is not counted against HELLO_RETRY_ATTEMPTS.
-    assert len(flaky_cabal.relay_calls) == HELLO_RETRY_ATTEMPTS + 1 == 4
+    # so it is not counted against HELLO_RETRY_ATTEMPTS. The last is the
+    # room note every agent is handed at first contact (`kobo_api.room_notes`).
+    assert len(flaky_cabal.relay_calls) == HELLO_RETRY_ATTEMPTS + 2 == 5
+    assert flaky_cabal.relay_calls[-1]["task_envelope"]["metadata"]["filename"] == "room.md"
     assert sleep_calls == [HELLO_RETRY_BACKOFF_S, HELLO_RETRY_BACKOFF_S]
 
 

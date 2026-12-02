@@ -16,6 +16,8 @@ Either way the note is written as a file in the agent's repository, dated and at
 
 An agent's memory is the set of notes you have taught it and the files you have uploaded for it under **Harness, Memory**. Memory is per agent and stays with it. Nothing an agent hears is kept unless someone teaches it or approves it.
 
+**What the room tells it.** An agent the room built also knows where it lives. The room writes two notes into its memory and keeps them true. One says which repository is the agent's own, what it holds at each vendor, how more is asked for and what changed lately; the room rewrites it when a permission is approved, revoked or runs out, within a few minutes. The other is how the room works, in short. So you can ask your agent "what can you reach?" or "how do I give you a secret?" and it answers from the room's own notes, and points you to the section of this guide that says more. A connected agent is not sent them.
+
 ## Learnings
 
 Once a day the room asks each agent what it picked up from its conversations. The agent proposes a handful of one-line statements, each attributed to the person who said it where it can be. Nothing is kept until you decide.

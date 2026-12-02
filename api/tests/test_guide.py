@@ -70,6 +70,23 @@ def test_every_section_the_guide_cross_references_exists():
         assert quoted in titles, quoted
 
 
+def test_the_room_note_agents_are_given_follows_the_guide_and_stays_small():
+    """What every agent is told about the room (`kobo_api.room_notes`) is the
+    guide in short: the same house rules, every section it sends an owner to
+    exists, nothing sits above the first heading (the runtime keeps a note
+    one `##` heading at a time and drops what comes before), and it stays
+    small enough that it never crowds an agent's own skills out of recall."""
+    from kobo_api.room_notes import ROOM_MD_PATH, room_md
+
+    text = room_md()
+    assert "—" not in text
+    assert not re.search(r"\b(kubernetes|kubectl|pods?|yaml|namespace)\b", text, re.IGNORECASE)
+    assert text.startswith("## ") and len(ROOM_MD_PATH.read_bytes()) < 8000
+    titles = {s.title for s in load_guide()}
+    cited = re.findall(r'The guide\'s section is "([^"]+)"', text)
+    assert cited and set(cited) <= titles, set(cited) - titles
+
+
 def test_loader_refuses_a_file_that_breaks_the_rules(tmp_path):
     (tmp_path / "01-good.md").write_text("# Good\n\nBody.\n", encoding="utf-8")
     (tmp_path / "02-bad.md").write_text("No heading first\n", encoding="utf-8")

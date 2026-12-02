@@ -77,10 +77,14 @@ def places(bab: BabClient, actor: str) -> dict[str, str]:
     connection (an agent's repository set) reads as the connection. The service
     being unable to list is not a reason to show nothing: the id stands in."""
     try:
-        vendors = {v["vendor"]: v for v in bab.vendors(actor)}
-        integrations = bab.integrations(actor)
+        return place_words(bab.vendors(actor), bab.integrations(actor))
     except ClientError:
         return {}
+
+
+def place_words(vendor_rows: list[dict], integrations: list[dict]) -> dict[str, str]:
+    """`places`, from rows a caller has already read."""
+    vendors = {v["vendor"]: v for v in vendor_rows}
     out: dict[str, str] = {}
     for row in integrations:
         vendor = row.get("vendor") or ""
