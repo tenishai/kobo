@@ -6,6 +6,16 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.94] - 2026-12-02
+
+### Added
+
+- **An agent knows the room it lives in and the access it holds.** An agent asked to work in "its own repository" had to guess the name, and an owner with a question about the room had to find a room admin. The room now tells each agent it built three things and keeps them true. Its "who you are" note names its own repository. An access note, written from the permission service, says what it holds at each place, when anything expires, how more is asked for, and its last changes. A room note covers how the room works in nine short sections (who can do what, the agent page, persona and skills and rules, teaching, secrets, Slack, colleagues, what to say when something is not working), so an owner can ask their agent. The notes are in the agent's memory, not its repository: the room sends them at first contact, right after an approval or a revoke, and on a pass every five minutes for everything else, such as a permission that ran out. An agent made before this release gets them within minutes of the upgrade. A connected agent is not sent them.
+
+### Changed
+
+- **The audit row for a revoke names the permission that was taken back.** It used to carry only the grant's number.
+
 ## [0.3.93] - 2026-12-02
 
 ### Added
