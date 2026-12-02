@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-switchboard
-updated: 2026-12-01
+updated: 2026-12-02
 anchor: api/kobo_api/pairs.py sha=eb157b8c569a630f78696023dd53dc00c532e634
-anchor: api/kobo_api/clients.py sha=ea153184bddb5c8e111c64c472a94afc58f370f1
+anchor: api/kobo_api/clients.py sha=d57b570c087e8aaddc1976321fd4f2f3f8c8a555
 ---
 # switchboard — kobo ↔ cabal: directory, relay, colleague passes, dispatch policy
 

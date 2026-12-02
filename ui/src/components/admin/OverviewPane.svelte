@@ -13,6 +13,7 @@
     Stack,
     UserGear,
     Users,
+    UsersThree,
   } from "phosphor-svelte";
   import { formatHash } from "../../lib/router.svelte";
   import {
@@ -21,6 +22,7 @@
     accessSummaryQuery,
     adminAddonsQuery,
     adminConnectionsQuery,
+    adminGroupsQuery,
     adminIntegrationsQuery,
     adminRolesQuery,
     groupRequestsQuery,
@@ -33,6 +35,7 @@
   const connections = createQuery(() => (adminConnectionsQuery()));
   const roles = createQuery(() => (adminRolesQuery()));
   const requests = createQuery(() => (groupRequestsQuery(true)));
+  const groups = createQuery(() => (adminGroupsQuery()));
   const spend = createQuery(() => (roomSpendQuery(30)));
   // 404 when Access is off for the room; the row then says so instead of a number.
   const access = createQuery(() => (accessRequestsQuery("pending")));
@@ -63,6 +66,7 @@
     review: { text: "Permission requests waiting for a decision.", icon: SealCheck },
     roles: { text: "What each role may do in the room.", icon: UserGear },
     people: { text: "Who runs the room, and group requests.", icon: Users },
+    groups: { text: "The groups in the menus, and the directory groups behind them.", icon: UsersThree },
     audit: { text: "Who changed what, and whether it landed.", icon: ClockCounterClockwise },
   };
   const rows = $derived.by((): Row[] => {
@@ -78,6 +82,8 @@
     const waiting = (access.data ?? []).length;
     const out = (leases.data ?? []).length;
     const holding = summary.data?.agents_with_access ?? 0;
+    const listed = (groups.data?.groups ?? []).length;
+    const unplaced = (groups.data?.unplaced ?? []).length;
     return [
       {
         pane: "services",
@@ -124,6 +130,12 @@
         name: "People",
         note: requests.isPending ? "…" : pending ? `${plural(pending, "group request")} waiting` : "nothing waiting",
         warn: pending > 0,
+      },
+      {
+        pane: "groups",
+        name: "Groups",
+        note: groups.isPending ? "…" : groups.isError ? "could not be read" : unplaced ? `${plural(listed, "group")}, ${unplaced} waiting for a group` : plural(listed, "group"),
+        warn: unplaced > 0,
       },
       { pane: "audit", name: "Audit", note: "Open the log" },
     ];

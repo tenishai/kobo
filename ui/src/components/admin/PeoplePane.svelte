@@ -84,7 +84,7 @@
         {/each}
       </tbody>
     </table></div>
-    <p class="panel__note">Press Added once the group exists in the org config; the requester is told.</p>
+    <p class="panel__note">Press Added once the group is on the Groups page; the requester is told.</p>
   {/if}
 </section>
 

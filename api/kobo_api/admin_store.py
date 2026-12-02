@@ -44,6 +44,9 @@ SETTING_KEYS: dict[str, int] = {
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
+    # The room's group list once it reads its groups from the directory
+    # (`kobo_api.group_book`, which owns the shape and every write).
+    "room.groups": 1,
 }
 
 
@@ -179,6 +182,27 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
         if after.get("limit") is None:
             return f"Took {whose} monthly spend limit off"
         return f"Set {whose} monthly spend limit to ${float(after['limit']):,.2f}"
+    if object_type == "groups":
+        body = body or {}
+        if action == "groups.read":
+            parts = [f"{len(body.get(key) or [])} {word}" for key, word in
+                     (("added", "new"), ("back", "assigned again"), ("gone", "no longer assigned")) if body.get(key)]
+            start = "Started the room's groups from the directory" if body.get("started") else "Read the room's groups from the directory"
+            return start + (": " + ", ".join(parts) if parts else "")
+        if action == "groups.rule":
+            rule = body.get("rule")
+            if not rule:
+                return "Turned off the rule that places new directory groups"
+            return f"Set the rule that places new directory groups (part {rule.get('part')}, split on \"{rule.get('separator')}\")"
+        if action == "groups.place":
+            return f"Moved {object_id} into {body['group']}" if body.get("group") else f"Took {object_id} out of every group"
+        if action == "groups.edit":
+            name = (after or {}).get("name") or object_id
+            if name != object_id:
+                return f"Renamed group {object_id} to {name}"
+            if (before or {}).get("hidden") != (after or {}).get("hidden"):
+                return f"{'Hid' if (after or {}).get('hidden') else 'Showed'} group {object_id} in the group menus"
+            return f"Moved group {object_id} to the {(after or {}).get('kind')} section"
     if action == "setting.put":
         return "Saved panel preferences" if object_id == "panel.preferences" else f"Saved setting {object_id}"
     if action == "mcp.revoke":

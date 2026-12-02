@@ -50,6 +50,7 @@ from kobo_api import (
     gateway_lane,
     gateway_prs,
     github_access,
+    group_book,
     model_providers,
     model_spend,
     room_credentials,
@@ -153,7 +154,13 @@ from kobo_api.composer import (
     COLLEAGUE_MODES,
     effective_colleague_mode,
 )
-from kobo_api.config import SHARED_GROUP, Config, ModelChoice, vertex_location_for
+from kobo_api.config import (
+    SHARED_GROUP,
+    Config,
+    GroupChoice,
+    ModelChoice,
+    vertex_location_for,
+)
 from kobo_api.connect_scan import NAME_TAKEN, Finding, ScanReport, scan_repo
 from kobo_api.db import init_db, make_engine, make_session_factory
 from kobo_api.destroy import DESTROY_STEP_LABELS, run_destroy
@@ -289,6 +296,9 @@ from kobo_api.personas import (
 )
 from kobo_api.personas import (
     read_index as personas_read_index,
+)
+from kobo_api.personas import (
+    refile_team as personas_refile_team,
 )
 from kobo_api.provisioner import (
     STEP_LABELS,
@@ -897,6 +907,43 @@ class AdminSpendLimit(BaseModel):
     agent: str | None = Field(default=None, max_length=120)
     custom: bool = True
     limit: float | None = None
+
+
+class AdminGroupRule(BaseModel):
+    """How a directory group that has just arrived finds its room group:
+    split its name on `separator`, take part number `part`."""
+
+    model_config = ConfigDict(extra="forbid")
+    separator: str = Field(min_length=1, max_length=3)
+    part: int = Field(ge=1, le=10)
+
+
+class AdminGroupRuleChange(BaseModel):
+    """`rule` None turns the rule off: new directory groups wait unplaced."""
+
+    model_config = ConfigDict(extra="forbid")
+    rule: AdminGroupRule | None = None
+
+
+class AdminGroupEdit(BaseModel):
+    """One change to a room group from the Groups page. Only what is sent
+    changes. `new_name` that another group already has folds this group
+    into that one."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=120)
+    new_name: str | None = Field(default=None, max_length=120)
+    kind: str | None = Field(default=None, max_length=40)
+    hidden: bool | None = None
+
+
+class AdminGroupPlacement(BaseModel):
+    """Roll one directory group into a room group (made if it is new);
+    `group` None takes it out of every group."""
+
+    model_config = ConfigDict(extra="forbid")
+    directory_group: str = Field(max_length=255)
+    group: str | None = Field(default=None, max_length=120)
 
 
 class AdminModelChanges(BaseModel):
@@ -2009,10 +2056,12 @@ def _group_choice_block(
     a gate that answered differently in the two places would be a way in
     through whichever one was weaker.
     """
-    if not cfg.groups:
+    groups = _room_groups(app)
+    if not groups:
         return None
 
-    configured_group_names = {g.name for g in cfg.groups}
+    # A hidden group is out of the menus, so it is not a choice here either.
+    configured_group_names = {g.name for g in groups if not g.hidden}
     if group_name is None:
         return JSONResponse({"error": "pick a group for this agent"}, status_code=422)
     # SHARED_GROUP (shared-group + group-requests wave) is always a valid
@@ -2042,6 +2091,13 @@ def _group_choice_block(
             )
 
     return None
+
+
+def _room_groups(app: FastAPI) -> list[GroupChoice]:
+    """The room's groups: the list it keeps once it reads them from the
+    directory (`kobo_api.group_book`), the org config's until then."""
+    book = getattr(app.state, "group_book", None)
+    return book.current() if book is not None else list(app.state.config.groups)
 
 
 def _room_may_commit_to_repo(app: FastAPI, repo: str) -> bool:
@@ -3241,6 +3297,9 @@ async def _room_lifespan(app: FastAPI):
             # something other than the room rewrote (a gateway restart
             # re-applying its grants file, 2026-11-04).
             tasks.append(asyncio.create_task(gateway_lane.heal_loop(app)))
+            # The directory groups assigned to the room's app, read shortly
+            # after start and every ten minutes (`kobo_api.group_book`).
+            tasks.append(asyncio.create_task(group_book.read_loop(app)))
         # Parked connected agents: asks the platform once a minute whether
         # their setup pull request has been merged, and resumes them.
             tasks.append(asyncio.create_task(waiting_sweep_loop(app)))
@@ -3807,6 +3866,13 @@ def create_app(
         ) if config.bundle_registry else None
     )
     app.state.session_factory = session_factory
+    # The room's groups once it reads them from the directory: every reader of
+    # the list goes through this, and the resolver answers from it, so an edit
+    # on the Groups page is the next answer on every replica.
+    app.state.group_book = group_book.GroupBook(session_factory, lambda: app.state.config.groups)
+    follow = getattr(getattr(clients, "groups", None), "follow", None)
+    if follow is not None:
+        follow(app.state.group_book.inverted)
     # Every pipeline thread this process started, inline or from the queue,
     # so `drain_pipelines` waits for all of them at shutdown (issue #202).
     app.state.pipeline_threads = []
@@ -4093,8 +4159,9 @@ def create_app(
     @app.get("/api/catalog/groups")
     def catalog_groups(request: Request) -> dict:
         cfg: Config = app.state.config
-        engineering = [g for g in cfg.groups if g.kind == "engineering"]
-        non_engineering = [g for g in cfg.groups if g.kind == "non-engineering"]
+        shown = [g for g in _room_groups(app) if not g.hidden]
+        engineering = [g for g in shown if g.kind == "engineering"]
+        non_engineering = [g for g in shown if g.kind == "non-engineering"]
         open_all = _any_group_open(request, cfg)
         own = set(_caller_groups(app, request) or [])
         return {
@@ -4506,6 +4573,106 @@ def create_app(
             admin_store.mark_landed(session, event_id, landed=admin_store.LANDED_APPLIED, detail="on the model gateway")
         session.commit()
         return JSONResponse({"failed": sorted(failed)})
+
+    # --- Groups (the room's own list, `kobo_api.group_book`) ----------------
+
+    def _groups_view(session: Session) -> dict:
+        can_read = getattr(app.state.clients, "app_groups", None) is not None
+        return group_book.view(session, app.state.config, can_read=can_read)
+
+    def _group_change(request: Request, session: Session, change: Callable[[str], object]) -> JSONResponse:
+        """One edit from the Groups page: gate, make it, answer the page as
+        it now stands. `change` gets the acting person and returns what the
+        edit function returned."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        try:
+            done = change(getattr(request.state, "iap_email", None) or "operator")
+        except group_book.BadGroupEdit as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        session.commit()
+        app.state.group_book.forget()
+        note = _group_renamed(session, request, done) if isinstance(done, dict) and done.get("renamed") else None
+        return JSONResponse({**_groups_view(session), **({"note": note} if note else {})})
+
+    def _group_renamed(session: Session, request: Request, done: dict) -> str | None:
+        """What a rename moves outside the room's own store: the personas
+        filed under the old name, and the teams the permission service
+        knows. The rename has landed by now; what did not follow is said."""
+        cfg: Config = app.state.config
+        clients: Clients | None = app.state.clients
+        missed = []
+        if clients is not None and clients.storage is not None and cfg.personas_bucket:
+            try:
+                if personas_refile_team(clients.storage, bucket=cfg.personas_bucket, old=done["was"], new=done["name"]):
+                    ingest_indexes(session.get_bind(), clients.storage, configured_catalogs(cfg))
+                    app.state.catalog_loaded_at = time.monotonic()
+            except (ClientError, PersonaError) as exc:
+                log.warning("personas did not follow group %s to %s: %s", done["was"], done["name"], exc)
+                missed.append("its personas")
+        if done.get("agents"):
+            # Agents that share a group may call each other, so folding one
+            # group into another changes who may call whom, as a move does.
+            _sync_dispatch_pairs(session)
+            try:
+                _bab_push_quietly(session, request)
+            except ClientError as exc:
+                log.warning("permission service did not take the renamed group %s: %s", done["name"], exc)
+                missed.append("its agents' team in the permission service")
+        if not missed:
+            return None
+        return f"Renamed. Still under the old name: {' and '.join(missed)}. Rename it back and again to retry."
+
+    @app.get("/api/admin/groups")
+    def admin_groups(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The Groups page: every room group with the directory groups that
+        roll into it, the ones waiting for a place, and the rule."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        return JSONResponse(_groups_view(session))
+
+    @app.post("/api/admin/groups/read")
+    def admin_groups_read(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Read the directory now instead of at the next ten minute beat."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        if getattr(app.state.clients, "app_groups", None) is None:
+            return JSONResponse(
+                {"error": "this room does not sign people in through its directory, so it has no app to read groups from"},
+                status_code=409,
+            )
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        if group_book.read_once(app, actor=actor, request=request) is None:
+            return JSONResponse({"error": "the directory did not answer just now. Try again."}, status_code=502)
+        return JSONResponse(_groups_view(session))
+
+    @app.put("/api/admin/groups/rule")
+    def admin_groups_rule(
+        payload: AdminGroupRuleChange, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        rule = None if payload.rule is None else payload.rule.model_dump()
+        return _group_change(request, session, lambda actor: group_book.set_rule(session, rule, actor=actor, request=request))
+
+    @app.put("/api/admin/groups/group")
+    def admin_groups_edit(
+        payload: AdminGroupEdit, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        return _group_change(request, session, lambda actor: group_book.edit(
+            session, payload.name, config=app.state.config, actor=actor, request=request,
+            new_name=payload.new_name, kind=payload.kind, hidden=payload.hidden,
+        ))
+
+    @app.put("/api/admin/groups/placement")
+    def admin_groups_place(
+        payload: AdminGroupPlacement, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        return _group_change(request, session, lambda actor: group_book.place(
+            session, payload.directory_group, payload.group, config=app.state.config, actor=actor, request=request,
+        ))
 
     @app.get("/api/admin/people")
     def admin_people(request: Request) -> JSONResponse:
@@ -5365,6 +5532,7 @@ def create_app(
         merged, org = load_org_config(local, clients.github)
         app.state.config = merged
         app.state.org = org
+        app.state.group_book.forget()
         # The model gateway client is built at boot from the org's URL; a reload that brings
         # the URL builds it now and fills the gateway, so no restart stands between
         # "connected" and "models offered" (the first dev connect needed one, 2026-11-02).
@@ -5459,7 +5627,8 @@ def create_app(
             {
                 "roles": [admin_store.role_dict(r) for r in admin_store.list_roles(session)],
                 "catalogue": admin_roles_catalogue.catalogue(
-                    app.state.config, integrations, models=room_models.known_entries(session, app.state.config)),
+                    app.state.config, integrations, models=room_models.known_entries(session, app.state.config),
+                    groups=[g.name for g in _room_groups(app)]),
             }
         )
 
@@ -12676,7 +12845,7 @@ def create_app(
                     {"error": "only a room operator can move an agent between groups"},
                     status_code=403,
                 )
-            known = {SHARED_GROUP, *(g.name for g in cfg.groups)}
+            known = {SHARED_GROUP, *(g.name for g in _room_groups(app))}
             wanted = payload.group.strip()
             if wanted not in known:
                 return JSONResponse(

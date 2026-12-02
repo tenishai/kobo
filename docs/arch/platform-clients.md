@@ -1,7 +1,7 @@
 ---
 card: arch-card:kobo-platform-clients
-updated: 2026-12-01
-anchor: api/kobo_api/clients.py sha=ea153184bddb5c8e111c64c472a94afc58f370f1
+updated: 2026-12-02
+anchor: api/kobo_api/clients.py sha=d57b570c087e8aaddc1976321fd4f2f3f8c8a555
 anchor: api/tests/fakes.py sha=c11f5f11f037553b4592691c88040f68fd0558e4
 ---
 # platform-clients — one Protocol per outside system, one real impl, one fake
@@ -19,6 +19,7 @@ WHAT / SEAM: api/kobo_api/clients.py. The outside systems in the table below are
 | storage | `StorageClient` | `HttpxStorageClient` (GCS JSON API), or `DirectoryStorageClient` (`<storage_root>/<bucket>/<key>`, sidecar `<key>.meta.json`, containment-checked; `storage_backend: directory`, #208) | `FakeStorage` |
 | cabal | (concrete) `CabalClient` | same | `FakeCabal` — see switchboard.md |
 | groups / people_search | `GroupResolver` / `OktaPeopleSearch` (groups.py) | `OktaGroupResolver` / `OktaPeopleSearch` | `FakePeopleSearch`; resolvers are ad hoc per test file |
+| app_groups | `OktaAppGroups` (groups.py; no Protocol, one `names()` call) | `OktaAppGroups`, built by `_app_groups_source` only when sign-in is on, the directory read token is set and the sign-in issuer's host is `okta_domain` | a stub with `names()` in the test |
 | sero | `SeroClient` (sero.py) | `HttpxSeroClient` | `FakeSero` |
 | models_gateway | `ModelsGatewayClient` | `HttpxModelsGatewayClient` (LiteLLM admin API: `/health/readiness`, `/model/info`, `/model/new`, `/model/delete`, `/key/generate` (monthly window, `max_budget`, `spend`), `/key/update` and `/key/{id}/reset_spend` for spend limits, `/key/delete` by `key_aliases`, `/user/daily/activity` for per-agent model use (#556); bearer = the master key read on first use from the Secret `models_gateway_master_key_secret` names through `KubectlClient.secret_literals`, `models_gateway_master_key_reader`) | `FakeModelsGateway` (`models` by the room's id, `keys` by alias, `up=False` for not ready, `fails=True` to refuse every write) |
 OPS / FLOW: `Clients.real(config)` is called once per process in `main.build_default_app`; tests build `Clients(...)` from fakes and pass it to `create_app`. `CommandRunner.run()` raises `ClientError` on non-zero exit; callers that tolerate one failure catch it and inspect `.stderr` (e.g. `_gh_returned_404`). GitHub auth: a GitHub App installation token (`installation_token_provider`, github_app.py) passed as `GH_TOKEN` in the subprocess env when the App is configured, else the ambient `gh auth` session. Vertex/GCS tokens come from `CachedGcloudToken` (metadata server, then `gcloud` CLI fallback).

@@ -40,16 +40,23 @@ ADMIN_PERMISSIONS: list[dict[str, str]] = [
 BUILTIN_IDS = ("admin", "operator", "member", "reader")
 
 
-def catalogue(config: Config, integrations: list[AdminIntegration], models: list[ModelChoice] | None = None) -> dict[str, Any]:
+def catalogue(
+    config: Config, integrations: list[AdminIntegration], models: list[ModelChoice] | None = None,
+    groups: list[str] | None = None,
+) -> dict[str, Any]:
     """Everything the role editor offers: the two permission lists, the
     room's models (`models`: every model the room knows, from
     `room_models.known_entries`, kobo#405; the org list when not given),
-    its groups, and the connected integrations a ceiling can name."""
+    its groups (`groups`: the room's own list when it keeps one, the org
+    list when not given), and the connected integrations a ceiling can name."""
     return {
         "capabilities": CAPABILITIES,
         "admin": ADMIN_PERMISSIONS,
         "models": [{"id": m.id, "label": m.label} for m in (models if models is not None else config.models)],
-        "groups": sorted({g.name for g in config.groups} | set(config.admin_groups) | set(config.reader_groups)),
+        "groups": sorted(
+            set(groups if groups is not None else [g.name for g in config.groups])
+            | set(config.admin_groups) | set(config.reader_groups)
+        ),
         "connectors": [{"id": i.id, "name": i.name, "base_access": i.base_access} for i in integrations],
     }
 

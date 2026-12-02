@@ -5,6 +5,7 @@
   import AgentConnectionsPane from "../components/admin/AgentConnectionsPane.svelte";
   import AuditPane from "../components/admin/AuditPane.svelte";
   import ConnectionsPane from "../components/admin/ConnectionsPane.svelte";
+  import GroupsPane from "../components/admin/GroupsPane.svelte";
   import IntegrationsPane from "../components/admin/IntegrationsPane.svelte";
   import ModelsPane from "../components/admin/ModelsPane.svelte";
   import OverviewPane from "../components/admin/OverviewPane.svelte";
@@ -25,6 +26,7 @@
     Stack,
     UserGear,
     Users,
+    UsersThree,
   } from "phosphor-svelte";
 
   const PANE_ICONS: Record<string, typeof Stack> = {
@@ -37,6 +39,7 @@
     review: SealCheck,
     roles: UserGear,
     people: Users,
+    groups: UsersThree,
     audit: ClockCounterClockwise,
   };
   import { formatHash, route } from "../lib/router.svelte";
@@ -58,6 +61,7 @@
     { id: "review", label: "Review" },
     { id: "roles", label: "Roles" },
     { id: "people", label: "People" },
+    { id: "groups", label: "Groups" },
     { id: "audit", label: "Audit" },
   ];
 
@@ -176,6 +180,8 @@
       <RolesPane {item} />
     {:else if pane === "people"}
       <PeoplePane />
+    {:else if pane === "groups"}
+      <GroupsPane />
     {:else}
       <AuditPane />
     {/if}

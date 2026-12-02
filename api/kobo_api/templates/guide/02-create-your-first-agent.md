@@ -24,7 +24,7 @@ Who can see and use this agent. The menu opens with **Your groups**, the ones yo
 
 The room's other groups follow, each listed once, so you can see what exists. They are greyed out: you create an agent in a group you are in. The groups you are in also show under your email in the bottom left corner of the room.
 
-If your group is not listed, choose **My group is not listed**, type its name, and press **Request it**. An operator adds it, and you create the agent once it is there.
+If your group is not listed, choose **My group is not listed**, type its name, and press **Request it**. An admin adds it, and you create the agent once it is there.
 
 ## 4. Model
 

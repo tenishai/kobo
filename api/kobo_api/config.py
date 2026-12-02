@@ -82,6 +82,9 @@ class GroupChoice(BaseModel):
     # a real group from claiming that NAME; `_kind_must_be_a_known_dropdown_
     # section` below is the same posture applied to this field instead.
     kind: str = "engineering"
+    # Kept out of the menus a person picks a group from. Its members keep
+    # everything membership gives them, and its agents stay where they are.
+    hidden: bool = False
 
     @field_validator("kind")
     @classmethod
