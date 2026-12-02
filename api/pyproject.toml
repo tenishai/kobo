@@ -32,6 +32,7 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http",
     "opentelemetry-instrumentation-fastapi",
     "PyJWT[crypto]",
+    "cryptography",  # sealed columns (kobo_api.sealed); PyJWT[crypto] brings the same one
     # POST /oauth/token (Task 4) is form-encoded per RFC 6749 -- FastAPI's
     # Form(...) parameters need this even for plain urlencoded bodies (not
     # just multipart/form-data), on the FastAPI/Starlette versions pinned

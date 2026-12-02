@@ -20,6 +20,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
 from kobo_api.kinds import KIND_COMPOSED
+from kobo_api.sealed import SealedText
 
 
 class Base(DeclarativeBase):
@@ -930,9 +931,12 @@ class SlackRelayApp(Base):
     agent_name: Mapped[str] = mapped_column(String(63), unique=True, nullable=False)
     app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     client_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    client_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
-    signing_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
-    relay_secret: Mapped[str] = mapped_column(Text, nullable=False)
+    # Sealed with the room's key when it has one (`kobo_api.sealed`): the
+    # signing secret is read on every event Slack sends, so it has to live
+    # here, and plain it would be anyone's who can read the database.
+    client_secret: Mapped[str | None] = mapped_column(SealedText, nullable=True)
+    signing_secret: Mapped[str | None] = mapped_column(SealedText, nullable=True)
+    relay_secret: Mapped[str] = mapped_column(SealedText, nullable=False)
     oauth_state: Mapped[str | None] = mapped_column(String(64), nullable=True)
     oauth_state_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     workspace_name: Mapped[str | None] = mapped_column(String(200), nullable=True)

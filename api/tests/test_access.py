@@ -5657,6 +5657,29 @@ def test_ask_review_hold_revoke_and_the_topology_push(tmp_path, fake_storage):
     assert agents == [{"name": "ledger", "team": "shared", "namespace": "ledger", "service_account": "agent-ledger"}]
 
 
+def test_the_permission_service_files_an_agent_under_its_group(tmp_path, fake_storage):
+    """Gate (authorization): The permission service files an agent under its group.
+
+    The group is what an operator sets and the room gates on. The card's `team`
+    is a label its owner types, so it never decides where an agent is filed, and
+    a move tells the permission service at once, not at the next boot."""
+    from kobo_api.config import GroupChoice
+
+    bab = FakeBab()
+    c, h = _room(tmp_path, fake_storage, bab=bab,
+                 groups=[GroupChoice(name="sre", okta_group="okta-sre")])
+
+    moved = c.patch("/api/agents/ledger/metadata", json={"group": "sre", "team": "anything"}, headers=h)
+    assert moved.status_code == 200, moved.text
+    actor, agents = bab.topologies[-1]
+    assert actor == "ops@example.com"
+    assert [(a["name"], a["team"]) for a in agents] == [("ledger", "sre")]
+
+    back = c.patch("/api/agents/ledger/metadata", json={"group": "shared"}, headers=h)
+    assert back.status_code == 200, back.text
+    assert [(a["name"], a["team"]) for a in bab.topologies[-1][1]] == [("ledger", "shared")]
+
+
 def test_access_is_off_without_bab(tmp_path, fake_storage):
     """Gate (authorization): Access is off without bab."""
     c, h = _room(tmp_path, fake_storage, bab=None)
