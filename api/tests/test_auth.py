@@ -1778,6 +1778,51 @@ def relay_forwards(monkeypatch):
     return calls
 
 
+def test_a_slack_apps_secrets_are_sealed_in_the_database(tmp_path, relay_forwards, monkeypatch):
+    """Gate (secrets): with the room's key set, the database holds none of a Slack
+    app's three secrets in a readable form, and the room still reads them: a
+    signed event passes and reaches the agent with the relay secret. Rows from
+    before the key are sealed at boot. A room whose key is gone or changed
+    refuses to start, and the way back writes the rows plain again."""
+    from sqlalchemy import text
+
+    from kobo_api import sealed
+
+    client = _relay_room(tmp_path)  # written with no key: three plain values
+    engine = create_engine(f"sqlite:///{tmp_path}/kobo.db")
+
+    def stored() -> list[str]:
+        with engine.connect() as conn:
+            return list(conn.execute(text(
+                "SELECT client_secret, signing_secret, relay_secret FROM slack_relay_apps")).one())
+
+    plain = ["fake-client-secret", SIGNING_SECRET, RELAY_SECRET]
+    sealed.seal_stored(engine)
+    assert stored() == plain, "a room with no key keeps working as it did"
+
+    monkeypatch.setenv(sealed.KEY_ENV, "k" * 48)
+    sealed.seal_stored(engine)
+    held = stored()
+    assert all(v.startswith(sealed.PREFIX) for v in held)
+    assert not any(secret in value for secret in plain for value in held)
+
+    body = _event()
+    assert client.post(f"/slack/relay/{RELAY_ID}", content=body, headers=_signed(body)).status_code == 200
+    assert relay_forwards[-1].headers["X-Kobo-Relay-Secret"] == RELAY_SECRET
+
+    monkeypatch.setenv(sealed.KEY_ENV, "another-key-" * 4)
+    with pytest.raises(sealed.SealError, match="not KOBO_ROOM_KEY"):
+        sealed.seal_stored(engine)
+    monkeypatch.delenv(sealed.KEY_ENV)
+    with pytest.raises(sealed.SealError, match="is not set"):
+        sealed.seal_stored(engine)
+    assert stored() == held, "a refused boot changes nothing"
+
+    monkeypatch.setenv(sealed.KEY_ENV, "k" * 48)
+    assert sealed.open_stored(engine) == 3
+    assert stored() == plain
+
+
 @pytest.mark.parametrize(
     ("relay_id", "headers", "status"),
     [

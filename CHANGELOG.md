@@ -13,6 +13,8 @@ All notable changes to kobo are documented here. The format follows
 ### Changed
 
 - **A group menu opens with the groups you are in.** The Group menu on the create form and on "connect a repository" has a "Your groups" section first, then the room's other groups, each listed once. A group you could not create in is still shown and is greyed out, with a line saying why, where before it could be picked and the room refused it after the form was sent. `GET /api/catalog/groups` says for each group whether the caller is in it (`member`) and whether the create gate would allow it (`deployable`), from the same check the gate runs. A persona's Group menu shows an operator their own groups first.
+- **A Slack app's secrets can be sealed in the room's database.** The room keeps three secrets for each agent's Slack app in its own database, because it reads them on every event Slack sends. They were stored plain, so a copy of the database or a backup held them. Set `KOBO_ROOM_KEY` and the room seals them, the ones already stored included, at its next start. A room without the key works as before and says at each start how many secrets sit plain. `docs/operating.md` has the three things to know before setting it.
+- **The permission service files an agent under its group.** The room used to send the card's team, a label the owner types, so nearly every agent was filed under `shared` whatever its group was. It now sends the group an operator set, and a move between groups is sent at once. Nobody's access changes: every team has the same ceiling on a connection.
 - **The room shows the groups you are in under your email.** In the bottom left corner, small, and listed in full in the account menu.
 
 ### Security

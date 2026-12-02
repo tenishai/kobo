@@ -326,12 +326,16 @@ def actor_for(email: str | None) -> str:
 
 def topology_agent(agent) -> dict:
     """One agent as bab's topology names it: the team it belongs to and the pod
-    identity that is it. Every agent runs as `agent-<name>` in namespace
-    `<name>`, a connected one included: its wiring puts it on the room's
-    account (ruling 2026-11-16). Until then this named a connected agent's
-    identity as the bare name, an account no connected agent ran as."""
+    identity that is it. The team is the agent's group, the one an operator
+    files it under and the room gates on. Until 2026-12-02 this sent the card's
+    `team`, a label the owner types for the skills catalog, so bab filed nearly
+    every agent under `shared` whatever its group was. Every agent runs as
+    `agent-<name>` in namespace `<name>`, a connected one included: its wiring
+    puts it on the room's account (ruling 2026-11-16). Until then this named a
+    connected agent's identity as the bare name, an account no connected agent
+    ran as."""
     return {
-        "name": agent.name, "team": agent.team or "shared",
+        "name": agent.name, "team": agent.group_name or "shared",
         "namespace": agent.name, "service_account": f"agent-{agent.name}",
     }
 

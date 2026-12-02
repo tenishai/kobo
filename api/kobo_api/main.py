@@ -321,6 +321,7 @@ from kobo_api.roles import (
 )
 from kobo_api.runtime import commit_runtime_image, validate_runtime_image
 from kobo_api.runtime_truth import backfill_built_runtime, record_built_runtime
+from kobo_api.sealed import seal_stored
 from kobo_api.search import (
     CATALOG_TTL_S,
     catalog_index_metadata,
@@ -12718,6 +12719,8 @@ def create_app(
             session.commit()
             if moved:
                 _sync_dispatch_pairs(session)
+                # The permission service files an agent under its group too.
+                _bab_push_quietly(session, request)
             return JSONResponse(
                 {
                     "team": team,
@@ -12756,6 +12759,7 @@ def create_app(
         _sync_directory_best_effort(app.state.clients, app.state.config, agent)
         if moved:
             _sync_dispatch_pairs(session)
+            _bab_push_quietly(session, request)
         return JSONResponse(
             {
                 "team": team,
@@ -14813,6 +14817,11 @@ def build_default_app() -> FastAPI:
     config.workdir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(config.db_url)
     init_db(engine)
+    # The secrets the room stores sealed (a Slack app's, today). With the
+    # room's key set, the plain ones from before are sealed here. Sealed ones
+    # the key cannot open stop the boot: the room would start and then fail
+    # every Slack event.
+    seal_stored(engine)
     session_factory = make_session_factory(engine)
     # Startup sweep, before any request is served: an agent left in
     # PENDING/PROVISIONING by a prior process's death (killed mid-provision,

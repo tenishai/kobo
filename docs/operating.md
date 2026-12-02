@@ -82,6 +82,20 @@ other's pair when it finds one. The nightly learnings sweep is claimed by a Post
 lock, so exactly one replica sweeps per round and the other logs that it skipped; the catalog
 rebuild takes one too.
 
+**The room's key.** An agent's Slack app has three secrets the room keeps in its own database,
+because it reads them on every event Slack sends. Set `KOBO_ROOM_KEY` (at least 32 random
+characters, `openssl rand -base64 48`, the same value on every pod) and the room seals them: a
+copy of the database, a dump or a backup then holds nothing usable without the key. The first
+start with the key seals the rows already there. Without the key the room works as before and
+says at every start how many secrets sit plain. Three things to know:
+
+- A pod that finds sealed rows and no key, or another key, does not start, and its log says which.
+- On the roll that first sets the key, pods of the older release cannot read a sealed row, so a
+  Slack event that lands on one waits for Slack's own retry.
+- Before a downgrade to a release from before the key, or to change the key, write the rows back
+  plain: `kubectl exec deploy/kobo -- python -m kobo_api.sealed open`, then unset or change the
+  key and roll.
+
 Roll with `maxSurge: 1`, `maxUnavailable: 0` (a `RollingUpdate` strategy, not `Recreate`), so a
 new pod is ready before an old one goes away. Give the container a `preStop` hook that sleeps
 for a few seconds before shutdown — the load balancer needs that long to stop sending the pod
