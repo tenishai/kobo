@@ -53,6 +53,7 @@ from kobo_api.mcp.jwt import ACCESS_TTL_S, mint, verify
 from kobo_api.mcp.refresh_tokens import consume, create_family
 from kobo_api.mcp.server import _KoboTokenVerifier
 from kobo_api.models import Base, MCPRefreshToken
+from kobo_api.sign_in import OidcProvider, _safe_next
 from tests.fakes import FakeAgent, FakeCloud, FakeGitHub, FakeGojira, FakeKubectl
 
 # --- from test_iap.py ---
@@ -1693,12 +1694,8 @@ def test_a_room_with_mcp_on_and_no_signing_key_is_not_booted():
 
 def test_auth_regime_names_each_accidental_opening():
     """Gate (authentication): Auth regime names each accidental opening."""
-    line, problems = Config().auth_regime(resolver_configured=False)
-    assert "NO perimeter" in line
-    assert any("allow_unauthenticated" in p for p in problems)
-
-    _, none = Config(allow_unauthenticated=True).auth_regime(resolver_configured=False)
-    assert none == []
+    line, none = Config(allow_unauthenticated=True).auth_regime(resolver_configured=False)
+    assert "NO perimeter" in line and none == []
 
     aud = "/projects/1/global/backendServices/2"
     _, open_admins = Config(iap_audience=aud).auth_regime(resolver_configured=False)
@@ -2137,3 +2134,347 @@ def test_relay_refuses_a_click_or_a_command_it_cannot_trust(tmp_path, relay_forw
 
     assert (response.status_code, response.content) == (status, b"")
     assert relay_forwards == []
+
+
+# --- the room's own sign-in (kobo_api.sign_in) -------------------------------
+
+ROOM_URL = "https://room.example.com"
+PROVIDER_ISSUER = "https://id.example.com"
+SIGN_IN_CLIENT_ID = "room-client"
+
+
+class _OpenIdProvider:
+    """A whole OpenID Connect provider behind one transport: the discovery
+    document, a real RSA key set, the token endpoint and userinfo. `claims`
+    overrides what the next ID token says; `userinfo` is what that endpoint
+    answers (None = the provider has none)."""
+
+    def __init__(self):
+        self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self._jwk = {**jwt.algorithms.RSAAlgorithm.to_jwk(self._key.public_key(), as_dict=True), "kid": "p1"}
+        self.claims: dict = {}
+        self.userinfo: dict | None = None
+        self.asked: dict = {}
+        self.token_forms: list[dict] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={
+                "issuer": PROVIDER_ISSUER,
+                "authorization_endpoint": f"{PROVIDER_ISSUER}/authorize",
+                "token_endpoint": f"{PROVIDER_ISSUER}/token",
+                "jwks_uri": f"{PROVIDER_ISSUER}/keys",
+                **({"userinfo_endpoint": f"{PROVIDER_ISSUER}/userinfo"} if self.userinfo is not None else {}),
+                "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+            })
+        if path == "/keys":
+            return httpx.Response(200, json={"keys": [self._jwk]})
+        if path == "/token":
+            form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+            self.token_forms.append(form)
+            # PKCE is real: the verifier must hash to the challenge the room sent.
+            challenge = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest())
+            if challenge.rstrip(b"=").decode() != self.asked.get("code_challenge"):
+                return httpx.Response(400, json={"error": "invalid_grant"})
+            now = int(time.time())
+            claims = {
+                "iss": PROVIDER_ISSUER, "aud": SIGN_IN_CLIENT_ID, "sub": "00u1", "iat": now, "exp": now + 300,
+                "nonce": self.asked.get("nonce"), "email": "Person@Example.com", "email_verified": True,
+                **self.claims,
+            }
+            claims = {k: v for k, v in claims.items() if v is not None}
+            id_token = jwt.encode(claims, self._key, algorithm="RS256", headers={"kid": "p1"})
+            return httpx.Response(200, json={"id_token": id_token, "access_token": "at-1"})
+        if path == "/userinfo":
+            assert request.headers["authorization"] == "Bearer at-1"
+            return httpx.Response(200, json=self.userinfo)
+        return httpx.Response(404)
+
+
+@pytest.fixture
+def sign_in_config(config, monkeypatch):
+    monkeypatch.setenv("KOBO_SESSION_KEY", base64.b64encode(b"k" * 32).decode())
+    monkeypatch.setenv("KOBO_SIGN_IN_CLIENT_SECRET", "provider-secret")
+    return Config.model_validate({
+        **config.model_dump(),
+        "sign_in": {"issuer": PROVIDER_ISSUER, "client_id": SIGN_IN_CLIENT_ID, "room_url": ROOM_URL},
+        "operators": ["boss@example.com"],
+    })
+
+
+def _signed_in_room(session_factory, cfg, *, directory=None, iap_fetcher=None):
+    app = create_app(session_factory, config=cfg, iap_jwks_fetcher=iap_fetcher)
+    provider = _OpenIdProvider()
+    app.state.sign_in_provider = OidcProvider(
+        issuer=PROVIDER_ISSUER, client_id=SIGN_IN_CLIENT_ID, client_secret_env="KOBO_SIGN_IN_CLIENT_SECRET",
+        transport=httpx.MockTransport(provider.handler),
+    )
+    if directory is not None:
+        from types import SimpleNamespace
+
+        app.state.clients = SimpleNamespace(groups=directory)
+
+    @app.get("/probe")
+    def probe(request: Request) -> dict:
+        return {"email": getattr(request.state, "iap_email", None)}
+
+    @app.post("/probe")
+    def change(request: Request) -> dict:
+        return {"email": getattr(request.state, "iap_email", None)}
+
+    return TestClient(app, base_url=ROOM_URL, follow_redirects=False), provider
+
+
+def _sign_in(client, provider, *, next_path="/", state=None, headers=None):
+    """Walk the whole flow as a browser does; returns the callback's response."""
+    started = client.get("/auth/login", params={"next": next_path}, headers=headers)
+    assert started.status_code == 302 and started.headers["location"].startswith(f"{PROVIDER_ISSUER}/authorize?")
+    asked = {k: v[0] for k, v in parse_qs(urlparse(started.headers["location"]).query).items()}
+    assert asked["redirect_uri"] == f"{ROOM_URL}/auth/callback" and asked["code_challenge_method"] == "S256"
+    provider.asked = asked
+    return client.get(
+        "/auth/callback", params={"code": "code-1", "state": state or asked["state"]}, headers=headers
+    )
+
+
+def test_a_room_with_its_own_sign_in_lets_in_only_a_session(session_factory, sign_in_config):
+    """Gate (authentication): with `sign_in` configured and no identity proxy,
+    the session cookie is the whole perimeter. Without one an API call is a
+    401 that names the sign-in page and a page load is sent there; the roots
+    with their own authentication stay exempt; a finished sign-in is the
+    person every gate then sees; signing out ends it."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+
+    refused = client.get("/api/whoami")
+    assert refused.status_code == 401 and refused.json()["sign_in"] == "/auth/login"
+    assert client.post("/probe").status_code == 401
+    page = client.get("/agents/x?tab=1")
+    assert page.status_code == 302 and page.headers["location"] == "/auth/login?next=%2Fagents%2Fx%3Ftab%3D1"
+    assert client.get("/api/healthz").status_code == 200
+
+    done = _sign_in(client, provider, next_path="/#/agents/x")
+    assert done.status_code == 302 and done.headers["location"] == "/#/agents/x"
+    cookie = done.headers["set-cookie"]
+    assert "__Host-kobo-session=" in cookie and "HttpOnly" in cookie and "Secure" in cookie
+    assert "SameSite=lax" in cookie and f"Max-Age={7 * 86400}" in cookie
+    assert provider.token_forms[0]["client_secret"] == "provider-secret"
+
+    me = client.get("/api/whoami").json()
+    assert (me["email"], me["operator"], me["logout_url"]) == ("person@example.com", False, "/auth/logout")
+    # The gates read the same perimeter: a signed-in stranger is not an admin.
+    assert client.get("/api/group-requests").status_code == 403
+
+    out = client.get("/auth/logout")
+    assert out.status_code == 200 and "signed out" in out.text
+    assert client.get("/api/whoami").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "cookie",
+    [
+        "not-a-token",
+        # A session another key signed, an expired one, and a token of the
+        # sign-in's other type (the pending one) under the right key.
+        lambda: mint("session", "boss@example.com", "kobo-room", 600, key=b"x" * 32),
+        lambda: mint("session", "boss@example.com", "kobo-room", -5, key=b"k" * 32),
+        lambda: mint("sign-in", "boss@example.com", "kobo-room", 600, key=b"k" * 32),
+        lambda: mint("session", "boss@example.com", "another-room", 600, key=b"k" * 32),
+    ],
+)
+def test_a_session_cookie_the_room_did_not_sign_is_no_session(session_factory, sign_in_config, cookie):
+    """Gate (authentication): the cookie names the person every gate trusts,
+    so only one this room signed, as a session, still in date, counts."""
+    client, _ = _signed_in_room(session_factory, sign_in_config)
+    client.cookies.set("__Host-kobo-session", cookie if isinstance(cookie, str) else cookie())
+
+    assert client.get("/probe").status_code == 302
+    assert client.get("/api/whoami").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("claims", "userinfo", "state", "status"),
+    [
+        ({}, None, "someone-elses-state", 400),
+        ({"nonce": "another-browsers"}, None, None, 502),
+        ({"aud": "another-client"}, None, None, 502),
+        ({"iss": "https://elsewhere.example.com"}, None, None, 502),
+        ({"exp": 1}, None, None, 502),
+        ({"email_verified": False}, None, None, 403),
+        ({"email": None, "email_verified": None}, None, None, 403),
+        # A thin ID token: the address comes from userinfo, for the same person only.
+        ({"email": None, "email_verified": None}, {"sub": "00u1", "email": "p@example.com", "email_verified": True}, None, 302),
+        ({"email": None, "email_verified": None}, {"sub": "00u2", "email": "p@example.com", "email_verified": True}, None, 502),
+        # Half an answer in the ID token: the pair comes from userinfo, whole.
+        ({"email_verified": None}, {"sub": "00u1", "email": "p@example.com", "email_verified": True}, None, 302),
+        ({"email_verified": None}, {"sub": "00u1", "email_verified": True}, None, 403),
+        ({"email": None, "email_verified": None}, {"sub": "00u1", "email": "p@example.com", "email_verified": False}, None, 403),
+    ],
+)
+def test_the_sign_in_callback_refuses_what_it_cannot_verify(
+    session_factory, sign_in_config, claims, userinfo, state, status
+):
+    """Gate (authentication): the callback signs a person in only for the
+    request this browser started (state, nonce), a token the provider signed
+    for this room and in date, and an address the provider has verified."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    provider.claims, provider.userinfo = claims, userinfo
+
+    done = _sign_in(client, provider, state=state)
+
+    assert done.status_code == status
+    me = client.get("/api/whoami")
+    assert (me.status_code == 200) == (status == 302)
+    if status == 302:
+        assert me.json()["email"] == "p@example.com"
+
+
+def test_a_callback_nobody_started_signs_nobody_in(session_factory, sign_in_config):
+    """Gate (authentication): a callback without this browser's pending
+    cookie is refused before the provider is asked anything."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+
+    done = client.get("/auth/callback", params={"code": "code-1", "state": "s"})
+
+    assert done.status_code == 400 and provider.token_forms == []
+
+
+@pytest.mark.parametrize(
+    ("value", "lands"),
+    [
+        ("/agents/x?tab=1#top", "/agents/x?tab=1#top"),
+        ("https://elsewhere.example.com/", "/"),
+        ("//elsewhere.example.com", "/"),
+        ("/\\elsewhere.example.com", "/"),
+        ("agents", "/"),
+        ("/auth/logout", "/"),
+        ("/auth/../auth/login", "/"),
+        ("", "/"),
+    ],
+)
+def test_sign_in_sends_a_person_only_to_a_path_inside_the_room(value, lands):
+    """Gate (authentication): `next` is never a way out of the room."""
+    assert _safe_next(value) == lands
+
+
+def test_a_change_must_come_from_the_rooms_own_origin(session_factory, sign_in_config):
+    """Gate (authentication): the session is a cookie, so a request that
+    changes something is refused when a page on another origin sent it, a
+    sibling under the same parent domain included."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    _sign_in(client, provider)
+
+    assert client.post("/probe", headers={"origin": "https://other.example.com"}).status_code == 403
+    assert client.post("/probe", headers={"referer": "https://evil.example.net/page"}).status_code == 403
+    assert client.post("/probe", headers={"origin": ROOM_URL}).status_code == 200
+    assert client.post("/probe").status_code == 200
+    assert client.get("/probe", headers={"origin": "https://other.example.com"}).status_code == 200
+
+
+@pytest.mark.parametrize(("answer", "status"), [(True, 200), (None, 200), (False, 401)])
+def test_the_directory_ends_the_session_of_a_person_who_is_gone(session_factory, sign_in_config, answer, status):
+    """Gate (authentication): a session lasts days, so the directory is asked
+    as it is used. Gone ends it at once; a directory that cannot say changes
+    nothing."""
+    directory = _Directory(True)
+    client, provider = _signed_in_room(session_factory, sign_in_config, directory=directory)
+    assert _sign_in(client, provider).status_code == 302
+
+    directory.answer = answer
+    response = client.post("/probe")
+
+    assert response.status_code == status
+    if answer is False:
+        assert "__Host-kobo-session=" in response.headers["set-cookie"]
+        directory.answer = True
+        assert _sign_in(client, provider).status_code == 302
+
+
+def test_a_person_the_directory_no_longer_has_cannot_sign_in(session_factory, sign_in_config):
+    """Gate (authentication): the provider vouching is not enough when the
+    room's directory says the person is gone."""
+    client, provider = _signed_in_room(session_factory, sign_in_config, directory=_Directory(False))
+
+    assert _sign_in(client, provider).status_code == 403
+    assert client.get("/api/whoami").status_code == 401
+
+
+def test_behind_a_proxy_the_proxy_gates_and_the_session_names_the_person(session_factory, sign_in_config):
+    """Gate (authentication): with both layers a request needs both. The
+    proxy's assertion alone is not a sign-in, a session alone never reaches
+    the room, and the person is the one the room's own session names."""
+    private_key, jwk = _generate_jwk()
+    cfg = sign_in_config.model_copy(update={"iap_audience": AUDIENCE})
+    client, provider = _signed_in_room(
+        session_factory, cfg, iap_fetcher=_counting_fetcher({"keys": [jwk]})
+    )
+    proxied = {ASSERTION_HEADER: _sign(private_key, email="google-name@example.com")}
+
+    assert client.get("/auth/login").status_code == 401
+    only_proxy = client.get("/api/whoami", headers=proxied)
+    assert only_proxy.status_code == 401 and only_proxy.json()["sign_in"] == "/auth/login"
+
+    assert _sign_in(client, provider, headers=proxied).status_code == 302
+    assert client.get("/probe").status_code == 401
+    assert client.get("/probe", headers=proxied).json() == {"email": "person@example.com"}
+
+
+def test_a_room_with_no_sign_in_boots_only_when_someone_said_so():
+    """Gate (authentication): an open room trusts every caller, so it is a
+    choice a person states, never a setting left out; and a sign-in without
+    its secret or its session key does not boot either."""
+    assert "no sign-in" in Config().open_room_problem({})
+    assert Config().open_room_problem({"KOBO_ALLOW_UNAUTHENTICATED": "0"}) is not None
+    assert Config().open_room_problem({"KOBO_ALLOW_UNAUTHENTICATED": "1"}) is None
+    assert Config(allow_unauthenticated=True).open_room_problem({}) is None
+    assert Config(iap_audience="/projects/1/global/backendServices/2").open_room_problem({}) is None
+
+    block = {"issuer": PROVIDER_ISSUER, "client_id": SIGN_IN_CLIENT_ID, "room_url": ROOM_URL}
+    room = Config(sign_in=block)
+    assert room.perimeter and room.open_room_problem({}) is None
+    assert "KOBO_SIGN_IN_CLIENT_SECRET" in room.sign_in_problem({"KOBO_SESSION_KEY": "x"})
+    assert "KOBO_SESSION_KEY" in room.sign_in_problem({"KOBO_SIGN_IN_CLIENT_SECRET": "x"})
+    assert room.sign_in_problem({"KOBO_SIGN_IN_CLIENT_SECRET": "x", "KOBO_SESSION_KEY": "x"}) is None
+    assert Config().sign_in_problem({}) is None
+
+    for broken in (
+        {**block, "client_id": ""},
+        {**block, "room_url": ""},
+        {**block, "issuer": "http://id.example.com"},
+        {**block, "room_url": "http://room.example.com"},
+        {**block, "issuer": ""},
+        {**block, "session_days": 0},
+        {**block, "sesion_days": 7},
+    ):
+        with pytest.raises(ValidationError):
+            Config(sign_in=broken)
+    assert Config(sign_in={**block, "room_url": "http://localhost:8100"}).perimeter
+
+
+def test_the_mcp_sign_in_can_use_the_orgs_own_provider(session_factory__mcp_oauth, fake_google):
+    """Gate (authentication): with `mcp.oauth_issuer` the MCP sign-in goes to
+    the org's own provider, which is the org gate, so no Workspace domain is
+    compared; the room's own sign-in counts as the perimeter the MCP server
+    needs; and Google's rule is untouched without it."""
+    mcp = {"oauth_client_id": CLIENT_ID, "issuer_base_url": ISSUER_BASE_URL, "oauth_issuer": PROVIDER_ISSUER}
+    with pytest.raises(ValidationError):
+        Config(mcp=mcp)
+    with pytest.raises(ValidationError):
+        Config(mcp={**mcp, "oauth_issuer": ""}, iap_audience="aud")
+    cfg = Config(mcp=mcp, sign_in={"issuer": PROVIDER_ISSUER, "client_id": CLIENT_ID, "room_url": ISSUER_BASE_URL})
+
+    app = _make_app(config__mcp_oauth=cfg, session_factory__mcp_oauth=session_factory__mcp_oauth, google=fake_google)
+    client = TestClient(app, follow_redirects=False)
+    _, challenge = _pkce_pair()
+    started = client.get("/oauth/authorize", params={
+        "response_type": "code", "client_id": CLIENT_ID, "redirect_uri": "http://localhost:3334/cb",
+        "code_challenge": challenge, "code_challenge_method": "S256", "state": "s",
+    })
+    assert started.status_code == 302
+    asked = fake_google.auth_url_calls[-1]
+    assert asked["redirect_uri"] == f"{ISSUER_BASE_URL}/oauth/callback"
+
+    # No `hd` claim: the org's own provider does not issue one.
+    fake_google.set_claims("c", {"email": "person@example.com", "email_verified": True})
+    done = client.get("/oauth/callback", params={"code": "c", "state": asked["state_jwt"]})
+    assert done.status_code == 302 and "code=" in done.headers["location"]

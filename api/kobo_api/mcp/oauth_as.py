@@ -10,7 +10,10 @@ narrative this module implements.
 1. `GET /oauth/authorize` -- validates `client_id`/`redirect_uri`/PKCE,
    mints a short-lived `state` JWT carrying the client's own
    `redirect_uri`, PKCE `code_challenge`, and opaque `state` param, then
-   302s to Google.
+   302s to Google, or to the org's own OpenID Connect provider when
+   `config.mcp.oauth_issuer` names one (`kobo_api.sign_in.OidcProvider`;
+   its callback is `/oauth/callback`, and there is no `hd` to check: the
+   provider's own application is the org gate).
 2. `GET /oauth/google/callback` -- verifies the `state` JWT, exchanges
    the Google `code` via the injectable `GoogleIdentity` seam, hard-
    checks the verified ID token's `hd` claim against
@@ -132,6 +135,7 @@ from kobo_api.mcp.refresh_tokens import (
     redeem_code,
     revoke_family,
 )
+from kobo_api.sign_in import OidcError, OidcProvider, provider_for
 
 log = logging.getLogger(__name__)
 
@@ -223,6 +227,8 @@ class GoogleIdentityError(RuntimeError):
     module."""
 
 
+_GOOGLE_CALLBACK = "/oauth/google/callback"
+_PROVIDER_CALLBACK = "/oauth/callback"
 _GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
 _GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 _GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
@@ -303,11 +309,37 @@ class _GoogleOIDC:
         return claims
 
 
+class _ProviderOIDC:
+    """`GoogleIdentity` over any OpenID Connect provider, for a room whose
+    `mcp.oauth_issuer` names one (the seam keeps its first provider's name).
+    The provider object is the room sign-in's own (`kobo_api.sign_in`), so
+    discovery, the key set and the ID token checks are one piece of code."""
+
+    def __init__(self, provider: OidcProvider):
+        self._provider = provider
+
+    def auth_url(self, *, state_jwt: str, redirect_uri: str) -> str:
+        try:
+            return self._provider.auth_url(state=state_jwt, redirect_uri=redirect_uri)
+        except OidcError as exc:
+            raise GoogleIdentityError(str(exc)) from exc
+
+    def exchange_and_verify(self, *, code: str, redirect_uri: str) -> dict:
+        try:
+            return self._provider.exchange(code=code, redirect_uri=redirect_uri)
+        except OidcError as exc:
+            raise GoogleIdentityError(str(exc)) from exc
+
+
 def _google_identity(request: Request) -> GoogleIdentity:
     existing = getattr(request.app.state, "mcp_google", None)
     if existing is not None:
         return existing
     cfg: Config = request.app.state.config
+    if cfg.mcp.oauth_issuer:
+        return _ProviderOIDC(
+            provider_for(cfg.mcp.oauth_issuer, cfg.mcp.oauth_client_id, cfg.mcp.oauth_client_secret_env)
+        )
     return _GoogleOIDC(cfg.mcp)
 
 
@@ -322,7 +354,9 @@ def _google_redirect_uri(request: Request, cfg: Config) -> str:
         base = cfg.mcp.issuer_base_url.rstrip("/")
     else:
         base = str(request.base_url).rstrip("/")
-    return f"{base}/oauth/google/callback"
+    # A provider of the org's own is registered with the plain address; the
+    # Google one keeps the address every existing Google client lists.
+    return f"{base}{_PROVIDER_CALLBACK if cfg.mcp.oauth_issuer else _GOOGLE_CALLBACK}"
 
 
 # --- Well-known documents ---------------------------------------------------
@@ -413,14 +447,26 @@ def authorize(
 
     google = _google_identity(request)
     google_redirect = _google_redirect_uri(request, cfg)
-    location = google.auth_url(state_jwt=state_jwt, redirect_uri=google_redirect)
+    try:
+        location = google.auth_url(state_jwt=state_jwt, redirect_uri=google_redirect)
+    except GoogleIdentityError as exc:
+        # Only a provider read from its discovery document can fail here.
+        log.warning("mcp oauth: the sign-in provider could not be reached: %s", exc)
+        return JSONResponse(
+            {
+                "error": "server_error",
+                "error_description": "the sign-in provider could not be reached",
+            },
+            status_code=502,
+        )
     return RedirectResponse(location, status_code=302)
 
 
 # --- GET /oauth/google/callback ----------------------------------------------
 
 
-@router.get("/oauth/google/callback")
+@router.get(_GOOGLE_CALLBACK)
+@router.get(_PROVIDER_CALLBACK)
 def google_callback(request: Request, code: str = "", state: str = "") -> Response:
     cfg: Config = request.app.state.config
 
@@ -449,7 +495,9 @@ def google_callback(request: Request, code: str = "", state: str = "") -> Respon
             status_code=502,
         )
 
-    if id_claims.get("hd") != cfg.mcp.workspace_domain:
+    # The Workspace check is Google's org gate. A provider of the org's own
+    # signs in nobody but the org's people, so there is no domain to compare.
+    if not cfg.mcp.oauth_issuer and id_claims.get("hd") != cfg.mcp.workspace_domain:
         return JSONResponse(
             {
                 "error": "forbidden",

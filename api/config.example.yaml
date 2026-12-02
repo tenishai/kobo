@@ -10,8 +10,11 @@
 # its own place below, values are unchanged:
 #   ui_dist              -> set to /srv/ui, where the image's build stage
 #                            copies the built UI (see "ui_dist" below).
+#   sign_in              -> the room's own sign-in through your identity
+#                            provider (see "sign_in"); works on any cloud.
 #   iap_audience         -> set when an identity-aware proxy sits in front
 #                            of the deployed container (see "iap_audience").
+#                            One of the two is required for the room to boot.
 #   github_app_id
 #   github_app_installation_id
 #   github_app_private_key_path
@@ -229,12 +232,44 @@ ui_dist: null
 # The audience string your identity proxy signs its assertions for. When
 # set, every request (API and UI alike) must carry a verified
 # `x-goog-iap-jwt-assertion` header naming this audience, or the app answers
-# 401 before the request reaches any route. Empty (the default) disables
-# verification entirely — the unauthenticated local dev setup.
+# 401 before the request reaches any route. Empty (the default) means no
+# proxy is checked. It can be set together with sign_in below: the proxy is
+# then the outer gate and the room's own session says who the person is.
 iap_audience: ""
-# An empty iap_audience is the unauthenticated dev shape. Say so on purpose,
-# or the room logs an ERROR at every boot (a typo in iap_audience used to
-# turn authentication off silently; unknown keys are now refused as well).
+
+# The room's own sign-in, through any OpenID Connect provider (Okta, Entra
+# ID, Google, Cognito, Keycloak). Nothing here depends on a cloud. Empty
+# `issuer` (the default) leaves it off.
+#
+# In the provider, create a web application with the authorization code
+# grant, the scopes `openid email`, and the sign-in redirect address
+# `<room_url>/auth/callback`; assign the people who may use the room.
+#   issuer             the provider's issuer address, exactly as its
+#                      /.well-known/openid-configuration document states it
+#   client_id          the application's client id
+#   room_url           the https address people open the room at
+#   session_days       how long a sign-in lasts before the person is sent
+#                      to the provider again (1 to 30)
+#   provider           the name the sign-in pages show ("Okta")
+#   client_secret_env  ENV VAR NAME holding the application's client secret
+#   session_key_env    ENV VAR NAME holding the key the room signs sessions
+#                      with: base64 of 32 or more random bytes
+#                      (`openssl rand -base64 48`), the same on every replica
+# NEVER put either secret's value in this or any tracked file. The room
+# refuses to boot when sign_in is set and either variable is empty.
+sign_in:
+  issuer: ""
+  client_id: ""
+  room_url: ""
+  session_days: 7
+  provider: your organization
+  client_secret_env: KOBO_SIGN_IN_CLIENT_SECRET
+  session_key_env: KOBO_SESSION_KEY
+
+# A room with neither sign_in nor iap_audience trusts every caller with
+# everything, so it refuses to boot unless that is said on purpose: set this
+# to true (or KOBO_ALLOW_UNAUTHENTICATED=1 in the environment) for a room on
+# your own laptop. Never on a room other people can reach.
 allow_unauthenticated: false
 
 # GitHub App identity kobo authenticates as when deployed, instead of
@@ -262,10 +297,17 @@ mcp:
   # Required with oauth_client_id: the https base URL this room is reached at,
   # echoed as the OAuth issuer and used to build Google's callback URL.
   issuer_base_url: ""
-  # An MCP server on a room with no IAP in front of it would make every
-  # Workspace member an owner of every agent; the room refuses that pair
-  # unless this is true (a local dev room).
+  # An MCP server on a room with no sign-in of its own (sign_in) and no IAP
+  # in front of it would make every Workspace member an owner of every agent;
+  # the room refuses that pair unless this is true (a local dev room).
   allow_without_iap: false
   oauth_client_secret_env: KOBO_MCP_GOOGLE_CLIENT_SECRET
   workspace_domain: ""
+  # Empty (the default): assistants sign in with Google and workspace_domain
+  # above is the org gate. Set to an OpenID Connect issuer (the same one as
+  # sign_in.issuer, usually) and assistants sign in there instead: then
+  # oauth_client_id and oauth_client_secret_env are that provider's
+  # application, workspace_domain is not needed, and the application's
+  # sign-in redirect address is `<issuer_base_url>/oauth/callback`.
+  oauth_issuer: ""
   jwt_key_env: KOBO_MCP_JWT_KEY
