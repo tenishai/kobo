@@ -188,6 +188,8 @@ import {
   putAdminModels,
   type AdminModelChange,
   type AdminModelsView,
+  fetchAdminGroups,
+  type AdminGroups,
   fetchAdminPeople,
   fetchAdminRoles,
   fetchAdminRoom,
@@ -859,6 +861,28 @@ export function adminPeopleQuery() {
     queryFn: fetchAdminPeople,
     staleTime: 60_000,
   });
+}
+
+export function adminGroupsQuery() {
+  return queryOptions({
+    queryKey: ["admin", "groups"] as const,
+    queryFn: fetchAdminGroups,
+    staleTime: 30_000,
+  });
+}
+
+/** Every change on the Groups page answers with the page as it now stands,
+ * so the answer is the new page; the group menus and the role editor read
+ * the same list and are asked again. */
+export function adminGroupsMutation<T>(queryClient: QueryClient, send: (change: T) => Promise<AdminGroups>) {
+  return {
+    mutationFn: send,
+    onSuccess: (view: AdminGroups) => {
+      queryClient.setQueryData(["admin", "groups"], view);
+      queryClient.invalidateQueries({ queryKey: ["catalog", "groups"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "roles"] });
+    },
+  };
 }
 
 export function adminAuditQuery(filters: AuditFilters, cursor: string | null = null) {

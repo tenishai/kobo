@@ -168,6 +168,16 @@ class OktaGroupResolver:
         # only this one reads that as an answer rather than a failure.
         self._standing: dict[str, tuple[float, bool]] = {}
         self._standing_failed_until: dict[str, float] = {}
+        # Set by `follow`: the room's own group list when it keeps one
+        # (`kobo_api.group_book`), read on every answer so an admin's edit
+        # is the next answer and never waits for a restart.
+        self._live: Callable[[], dict[str, str] | None] | None = None
+
+    def follow(self, source: Callable[[], dict[str, str] | None]) -> None:
+        """Answer from `source` (directory group name -> room group name)
+        whenever it has a mapping; None from it means the room keeps no list
+        of its own and the mapping this was built with stands."""
+        self._live = source
 
     def still_here(self, email: str) -> bool | None:
         """Whether the directory still has this person as someone who may
@@ -226,9 +236,12 @@ class OktaGroupResolver:
         # regional Okta groups that all back the same CONFIG name must
         # yield that CONFIG name exactly once -- order-of-first-sight over
         # the response's own order.
+        universe = self._live() if self._live is not None else None
+        if universe is None:
+            universe = self._universe
         config_names: list[str] = []
         for okta_name in raw:
-            config_name = self._universe.get(okta_name)
+            config_name = universe.get(okta_name)
             if config_name is not None and config_name not in config_names:
                 config_names.append(config_name)
         return config_names
@@ -310,6 +323,66 @@ class OktaGroupResolver:
         # happens in groups_for -- this cache deliberately holds RAW names
         # so raw_groups_for and groups_for share one fetch and one TTL.
         return list(dict.fromkeys(okta_names_seen))
+
+
+class OktaAppGroups:
+    """The directory groups assigned to one app in Okta: the room's own
+    sign-in app, when the room signs people in through the same directory it
+    reads groups from. Those groups are who may sign in at all, so they are
+    the room's group list (`kobo_api.group_book`).
+
+        GET https://{domain}/api/v1/apps/{app id}/groups?expand=group
+
+    One read, every page of it. `None` means the directory could not say
+    (unreachable, refused, a reply that is not the list): the caller keeps
+    what it had. A read that stops part way is `None` too, never the pages
+    it got, because a short list would read as groups taken away."""
+
+    _MAX_PAGES = 50
+
+    def __init__(self, domain: str, token: str, app_id: str, *, client: httpx.Client | None = None):
+        self._domain = domain
+        self._token = token
+        self._app_id = app_id
+        self._client = client or httpx.Client(timeout=httpx.Timeout(20.0, connect=10.0))
+
+    def names(self) -> list[str] | None:
+        url: str | None = f"https://{self._domain}/api/v1/apps/{quote(self._app_id, safe='')}/groups"
+        params: dict[str, str | int] | None = {"limit": 200, "expand": "group"}
+        seen: list[str] = []
+        for _ in range(self._MAX_PAGES):
+            try:
+                resp = self._client.get(url, params=params, headers={"Authorization": f"SSWS {self._token}"})
+            except httpx.HTTPError as exc:
+                log.warning("app group listing request failed: %r", exc)
+                return None
+            if resp.status_code != 200:
+                log.warning("app group listing failed (%s): %s", resp.status_code, resp.text[:200])
+                return None
+            try:
+                rows = resp.json()
+            except ValueError as exc:
+                log.warning("malformed app group listing: %r", exc)
+                return None
+            if not isinstance(rows, list):
+                log.warning("app group listing wasn't a list (got %s)", type(rows).__name__)
+                return None
+            for row in rows:
+                group = (row.get("_embedded") or {}).get("group") if isinstance(row, dict) else None
+                profile = group.get("profile") if isinstance(group, dict) else None
+                name = profile.get("name") if isinstance(profile, dict) else None
+                if not (isinstance(name, str) and name):
+                    # A row with no name read as "not assigned" would take a
+                    # group away from the people in it.
+                    log.warning("app group listing held a row with no group name")
+                    return None
+                seen.append(name)
+            # The next page's address carries its own cursor and limit.
+            url, params = (resp.links.get("next") or {}).get("url"), None
+            if not url:
+                return list(dict.fromkeys(seen))
+        log.warning("app group listing did not end after %d pages", self._MAX_PAGES)
+        return None
 
 
 class OktaPeopleSearch:

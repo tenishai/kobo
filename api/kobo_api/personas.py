@@ -764,6 +764,19 @@ def set_persona_team(
     raise PersonaError(f"no persona with id {persona_id!r}")
 
 
+def refile_team(storage: StorageClient, *, bucket: str, prefix: str = "", old: str, new: str) -> int:
+    """Re-file every index entry under team `old` to `new` (a room group was
+    renamed), in one write of the index. Returns how many moved; nothing is
+    written when none did."""
+    index = _read_index(storage, bucket, prefix)
+    moved = [entry for entry in index if entry.get("team") == old]
+    for entry in moved:
+        entry["team"] = new
+    if moved:
+        _write_index(storage, bucket, prefix, index)
+    return len(moved)
+
+
 def create_persona(
     storage: StorageClient,
     *,

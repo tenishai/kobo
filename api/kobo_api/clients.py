@@ -35,12 +35,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, TypedDict, runtime_checkable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from kobo_api.config import Config, GroupChoice
-from kobo_api.groups import GroupResolver, OktaGroupResolver, OktaPeopleSearch
+from kobo_api.groups import (
+    GroupResolver,
+    OktaAppGroups,
+    OktaGroupResolver,
+    OktaPeopleSearch,
+)
 from kobo_api.timefmt import rfc3339
 
 if TYPE_CHECKING:
@@ -5597,6 +5602,21 @@ def installation_token_provider(config: Config) -> InstallationTokenProvider | N
     return None
 
 
+def _app_groups_source(config: Config, token: str) -> OktaAppGroups | None:
+    """The reader of the groups assigned to the room's sign-in app, or None.
+
+    Only when the sign-in's issuer is the directory the room already reads
+    (same host as `okta_domain`): there the sign-in's client id is the app's
+    id, and the groups assigned to it are exactly who may sign in. Any other
+    sign-in provider knows nothing of this directory's groups, and the list
+    stays where the config has it."""
+    if not (token and config.okta_domain and config.sign_in_enabled and config.sign_in.client_id):
+        return None
+    if (urlsplit(config.sign_in.issuer).hostname or "").lower() != config.okta_domain.lower():
+        return None
+    return OktaAppGroups(config.okta_domain, token, config.sign_in.client_id)
+
+
 def _universe_from_groups(groups: list[GroupChoice]) -> dict[str, list[str]]:
     """`config.groups` (a LIST, so nothing stops two entries sharing a
     `name` -- a config typo, or two org-config layers each contributing
@@ -5945,6 +5965,11 @@ class Clients:
     # live search failure -- fail-soft, `{"people": [], "unavailable":
     # true}`, never a 5xx.
     people_search: OktaPeopleSearch | None = None
+    # The groups assigned to the room's own sign-in app, when the room signs
+    # people in through the same directory it reads groups from
+    # (`_app_groups_source`). Those are the room's group list from then on
+    # (kobo_api.group_book); None leaves the list where the config has it.
+    app_groups: OktaAppGroups | None = None
     # None whenever the secrets platform's machine lane isn't configured
     # (`Config.sero_enabled` false -- the same "absent = feature off"
     # convention as cabal above). Set, it REPLACES the direct
@@ -6054,6 +6079,7 @@ class Clients:
             )
             if os.environ.get("OKTA_API_TOKEN") and config.okta_domain
             else None,
+            app_groups=_app_groups_source(config, os.environ.get("OKTA_API_TOKEN", "")),
             # All three coordinates or nothing (`Config.sero_enabled`),
             # same gate shape as cabal above. The client's credential is
             # this workload's own identity, minted per call from the

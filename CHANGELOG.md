@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A room's groups come from its identity provider, and an admin keeps them on a Groups page.** In a room that signs people in itself and holds a directory read token for the same provider, the group list is no longer the one typed into the org config. The room reads the groups assigned to its sign-in app (every ten minutes, and on **Read again**) and keeps its own list in the database, filled the first time from the org config so nothing moves on the day it is turned on. Admin, Groups shows each group in the room with the directory groups behind it, its agents and whether it is an admins' group. An admin renames a group (agents, personas, roles, dispatch pairs and the permission service follow; a name that exists folds the two together), moves a directory group to another group, picks its section of the menus, or takes it out of the menus. Many directory groups can sit behind one room group. A rule places newly assigned directory groups by one part of their name, or leaves them waiting on the page. The create form, connect a repository, the move-group route, the roles catalogue and group membership all read this list.
+
+### Changed
+
+- **A group with no directory group assigned behind it leaves the group menus.** Its agents stay filed where they are and an operator can still move them. A directory group that is no longer assigned to the app stops counting towards membership and keeps its place, so assigning it again puts it back.
+- **A listing of the app's groups that fails or stops part way changes nothing.** The room keeps what it had rather than marking groups gone on half an answer.
+
 ## [0.3.92] - 2026-12-02
 
 ### Added

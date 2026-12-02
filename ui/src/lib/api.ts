@@ -1753,6 +1753,59 @@ export async function fetchAdminPeople(): Promise<AdminPeople> {
   return parse<AdminPeople>(res);
 }
 
+/** One directory group as the Groups page shows it. `gone` is one that is
+ * no longer assigned to the room's app: it keeps its place and counts for
+ * nobody until it is assigned again. */
+export type DirectoryGroup = { name: string; gone: boolean };
+
+export type RoomGroup = {
+  name: string;
+  kind: "engineering" | "non-engineering";
+  hidden: boolean;
+  agents: number;
+  // The org config names the room's admins by this group, so it keeps its name.
+  admins: boolean;
+  directory: DirectoryGroup[];
+};
+
+/** How a newly assigned directory group finds its group: its name split on
+ * `separator`, part number `part`. */
+export type GroupRule = { separator: string; part: number };
+
+/** The admin Groups page. `kept` false is a room whose list is still the org
+ * config's; `can_read` false is one with no app in the directory to read.
+ * `note` rides on the answer to a rename that something did not follow. */
+export type AdminGroups = {
+  kept: boolean;
+  can_read: boolean;
+  read_at: string | null;
+  rule: GroupRule | null;
+  groups: RoomGroup[];
+  unplaced: DirectoryGroup[];
+  note?: string;
+};
+
+export type GroupEdit = { name: string; new_name?: string; kind?: RoomGroup["kind"]; hidden?: boolean };
+
+async function sendGroups(path: string, method: "POST" | "PUT", body?: unknown): Promise<AdminGroups> {
+  const res = await fetch(`/api/admin/groups${path}`, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return parse<AdminGroups>(res);
+}
+
+export async function fetchAdminGroups(): Promise<AdminGroups> {
+  return parse<AdminGroups>(await fetch("/api/admin/groups"));
+}
+
+export const readAdminGroups = (): Promise<AdminGroups> => sendGroups("/read", "POST");
+export const putGroupRule = (rule: GroupRule | null): Promise<AdminGroups> => sendGroups("/rule", "PUT", { rule });
+export const putGroupEdit = (edit: GroupEdit): Promise<AdminGroups> => sendGroups("/group", "PUT", edit);
+export const putGroupPlacement = (directory_group: string, group: string | null): Promise<AdminGroups> =>
+  sendGroups("/placement", "PUT", { directory_group, group });
+
 /** One row of the room's audit log (issue #316): who did what to which
  * target, in one sentence, with where the request came from and how far
  * the action has landed where it projects. */

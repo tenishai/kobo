@@ -7655,3 +7655,126 @@ def test_a_lane_new_to_a_release_reaches_an_agent_that_already_held_the_permissi
 
     pushes = len(github.pushes)
     assert gateway_lane._heal_ready_agents(c.app) == [] and len(github.pushes) == pushes
+
+
+# --- the room's groups, read from the directory (2026-12-02) ---
+
+
+def _groups_room(tmp_path, fake_storage, *, assigned):
+    """A room whose two config groups are `platform` (two directory groups,
+    and the room's admins) and `data` (one), with a directory that says who
+    is in what and `assigned`, a list the test changes, as the groups
+    assigned to the room's app. Returns the client, a header maker and the
+    session factory."""
+    from kobo_api.clients import _universe_from_groups
+    from kobo_api.groups import OktaGroupResolver
+
+    members = {"pat@example.com": ["corp_us_platform_all"], "sam@example.com": ["corp_in_platform_all"],
+               "dee@example.com": ["corp_us_data_all"], "ola@example.com": ["corp_us_support_all"]}
+
+    def directory(request: httpx.Request) -> httpx.Response:
+        email = request.url.path.split("/")[4].replace("%40", "@")
+        return httpx.Response(200, json=[{"profile": {"name": name}} for name in members.get(email, [])])
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{tmp_path}/kobo.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    config = Config(
+        workdir=tmp_path / "work", iap_audience=WHOAMI_AUDIENCE, operators=["ops@example.com"], admin_panel=True,
+        personas_bucket=PERSONAS_BUCKET, admin_groups=["platform"],
+        groups=[GroupChoice(name="platform", okta_groups=["corp_us_platform_all", "corp_in_platform_all"]),
+                GroupChoice(name="data", okta_group="corp_us_data_all")],
+    )
+    resolver = OktaGroupResolver("directory.example.com", "fake-token", _universe_from_groups(config.groups),
+                                 client=httpx.Client(transport=httpx.MockTransport(directory)), ttl_s=0)
+    private_key, jwk = _generate_jwk__api_org_status()
+    clients = Clients(github=FakeGitHub(), gojira=FakeGojira(), cloud=FakeCloud(), agent=FakeAgent(), kubectl=FakeKubectl(),
+                      storage=fake_storage, groups=resolver, app_groups=SimpleNamespace(names=lambda: assigned[0]))
+    app = create_app(session_factory, config=config, clients=clients, iap_jwks_fetcher=_fetcher__api_org_status(jwk))
+    app.state.group_book._ttl_s = 0
+    return TestClient(app), (lambda email: {ASSERTION_HEADER: _sign_whoami(private_key, email=email)}), session_factory
+
+
+def test_the_rooms_groups_follow_the_directory_groups_assigned_to_its_app(tmp_path, fake_storage):
+    """Gate (visibility): once the room reads the groups assigned to its app,
+    those are its groups. A directory group no longer assigned stops counting
+    toward membership and a room group with nothing behind it leaves the
+    menu; a new one waits unplaced until the rule or a person places it; a
+    read that fails or finds nothing changes nothing; a hidden group leaves
+    the menu and keeps its members; and a rename moves the agents and roles
+    filed under the old name."""
+    from kobo_api import group_book
+    from kobo_api.models import AdminRole
+
+    assigned = [None]
+    c, as_, session_factory = _groups_room(tmp_path, fake_storage, assigned=assigned)
+    ops = as_("ops@example.com")
+    menu = lambda email: [g["name"] for g in c.get("/api/catalog/groups", headers=as_(email)).json()["groups"]]
+    mine = lambda email: [g["name"] for g in c.get("/api/catalog/groups", headers=as_(email)).json()["groups"]
+                          if g["member"] and g["name"] != SHARED_GROUP]
+    page = lambda: c.get("/api/admin/groups", headers=ops).json()
+    with session_factory() as s:
+        s.add(Agent(name="ledger", persona="helpful-generalist", model_id="m", status=AgentStatus.READY, group_name="data"))
+        role = admin_store.put_role(s, name="Data people", description="", groups=["data"], spec={}, actor="ops@example.com")
+        s.commit()
+        role_id = role.id
+
+    # The directory cannot say, then says nothing is assigned: the config's list stands.
+    assert group_book.read_once(c.app) is None
+    assigned[0] = []
+    assert group_book.read_once(c.app) == {}
+    assert menu("ops@example.com") == [SHARED_GROUP, "data", "platform"] and page()["kept"] is True
+    assert mine("sam@example.com") == ["platform"] and mine("dee@example.com") == ["data"]
+
+    # One platform group is no longer assigned, and one new group is.
+    assigned[0] = ["corp_us_platform_all", "corp_us_data_all", "corp_us_support_all"]
+    assert group_book.read_once(c.app) == {"added": ["corp_us_support_all"], "gone": ["corp_in_platform_all"]}
+    assert mine("sam@example.com") == [] and mine("pat@example.com") == ["platform"]
+    assert [d["name"] for d in page()["unplaced"]] == ["corp_us_support_all"] and "support" not in menu("ops@example.com")
+    assigned[0] = None
+    assert group_book.read_once(c.app) is None and mine("pat@example.com") == ["platform"]
+
+    # The rule places what is waiting; a person can hide the group it made.
+    put = lambda path, **body: c.put(f"/api/admin/groups/{path}", headers=ops, json=body)
+    assert put("rule", rule={"separator": "_", "part": 3}).status_code == 200
+    assert "support" in menu("ops@example.com") and mine("ola@example.com") == ["support"]
+    assert put("group", name="support", hidden=True).status_code == 200
+    assert "support" not in menu("ops@example.com")
+    assert c.get("/api/admin/groups", headers=as_("ola@example.com")).status_code == 403
+
+    # A rename carries the agent and the role; the admins' group keeps its name and its last directory group.
+    renamed = put("group", name="data", new_name="analytics")
+    assert renamed.status_code == 200 and "note" not in renamed.json()
+    assert mine("dee@example.com") == ["analytics"]
+    with session_factory() as s:
+        assert s.query(Agent).filter_by(name="ledger").one().group_name == "analytics"
+        assert [g.group_name for g in s.get(AdminRole, role_id).groups] == ["analytics"]
+    assert put("group", name="platform", new_name="core").status_code == 422
+    assert put("placement", directory_group="corp_us_platform_all", group="analytics").status_code == 422
+    assert put("placement", directory_group="corp_us_support_all", group="analytics").status_code == 200
+    assert mine("ola@example.com") == ["analytics"] and "support" not in [g["name"] for g in page()["groups"]]
+
+
+def test_a_listing_of_the_apps_groups_that_stops_part_way_is_no_answer():
+    """Gate (visibility): the groups assigned to the room's app are read to
+    the last page or not at all. A page that fails, or a row with no name,
+    is no answer, never a shorter list that would take groups away."""
+    from kobo_api.groups import OktaAppGroups
+
+    row = lambda name: {"id": "x", "_embedded": {"group": {"profile": {"name": name}}}}
+    second = [httpx.Response(200, json=[row("corp_us_data_all")])]
+
+    def directory(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "SSWS fake-token" and request.url.path == "/api/v1/apps/app-1/groups"
+        if "after" in request.url.params:
+            return second[0]
+        return httpx.Response(200, json=[row("corp_us_platform_all")],
+                              headers={"link": '<https://directory.example.com/api/v1/apps/app-1/groups?after=p2&limit=200>; rel="next"'})
+
+    source = OktaAppGroups("directory.example.com", "fake-token", "app-1", client=httpx.Client(transport=httpx.MockTransport(directory)))
+    assert source.names() == ["corp_us_platform_all", "corp_us_data_all"]
+    second[0] = httpx.Response(429, json={"errorCode": "E0000047"})
+    assert source.names() is None
+    second[0] = httpx.Response(200, json=[{"id": "x"}])
+    assert source.names() is None
