@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.92] - 2026-12-02
+
 ### Added
 
 - **A room can sign people in itself, on any cloud.** A `sign_in` block in the room's config points at the org's identity provider over OpenID Connect (Okta, Entra ID, Google, Cognito, Keycloak), and the room no longer needs an identity proxy in front of it to know who is there. People sign in on the provider's page and stay signed in for `session_days` (7 unless set), the directory is asked about each person about once an hour as they work, and **Log out** in the account menu ends the session. A proxy can stay in front as an outer gate: with both set a request needs both, and the room's own session says who the person is. `mcp.oauth_issuer` moves the assistants' sign-in to the same provider in place of Google. Setup is in `docs/operating.md` under "The room's own sign-in".
@@ -14,7 +16,6 @@ All notable changes to kobo are documented here. The format follows
 ### Changed
 
 - **A group menu opens with the groups you are in.** The Group menu on the create form and on "connect a repository" has a "Your groups" section first, then the room's other groups, each listed once. A group you could not create in is still shown and is greyed out, with a line saying why, where before it could be picked and the room refused it after the form was sent. `GET /api/catalog/groups` says for each group whether the caller is in it (`member`) and whether the create gate would allow it (`deployable`), from the same check the gate runs. A persona's Group menu shows an operator their own groups first.
-- **A Slack app's secrets can be sealed in the room's database.** The room keeps three secrets for each agent's Slack app in its own database, because it reads them on every event Slack sends. They were stored plain, so a copy of the database or a backup held them. Set `KOBO_ROOM_KEY` and the room seals them, the ones already stored included, at its next start. A room without the key works as before and says at each start how many secrets sit plain. `docs/operating.md` has the three things to know before setting it.
 - **The permission service files an agent under its group.** The room used to send the card's team, a label the owner types, so nearly every agent was filed under `shared` whatever its group was. It now sends the group an operator set, and a move between groups is sent at once. Nobody's access changes: every team has the same ceiling on a connection.
 - **The room shows the groups you are in under your email.** In the bottom left corner, small, and listed in full in the account menu.
 
@@ -25,6 +26,7 @@ All notable changes to kobo are documented here. The format follows
 - **A Google address that is not verified is refused at sign-in.** The Workspace domain was checked; whether Google had confirmed the address was not.
 - **An agent in Slack is woken only by its own workspace.** Slack's signature proves a post came from Slack, and the room checked nothing else. It kept the workspace an app was installed in and never read it. A message, button press or slash command that Slack marks as coming from another workspace, or from a person of another company in a shared channel, is now answered and goes no further. A post Slack does not mark that way passes as before.
 - **A room with its MCP server on does not boot without the signing key.** It fell back to a random key of its own, with a warning in the log, which signed everyone out at each restart. A room run open on a laptop (`mcp.allow_without_iap: true`) still may.
+- **A Slack app's secrets can be sealed in the room's database.** The room keeps three secrets for each agent's Slack app in its own database, because it reads them on every event Slack sends. They were stored plain, so a copy of the database or a backup held them. Set `KOBO_ROOM_KEY` and the room seals them, the ones already stored included, at its next start. A room without the key works as before and says at each start how many secrets sit plain. `docs/operating.md` has the three things to know before setting it.
 
 ## [0.3.91] - 2026-12-01
 
