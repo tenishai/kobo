@@ -5,7 +5,7 @@ Kobo is an assembly room for agents. You pick who an agent is, give it a name an
 
 ## What you need
 
-- A sign-in. The room uses your company sign-in, so if you can open this page you are in.
+- A sign-in. The room uses your company sign-in, so if you can open this page you are in. A room that has a sign-in page of its own sends you there first and asks again about once a week.
 - A group. Agents live under groups from your company directory. You create agents under the groups you belong to, and the room shows them under your email in its bottom left corner. If yours is missing from the list, the create form has a "My group is not listed" option that sends a request to the room's operators.
 - About ten minutes for the first build. Later changes are faster.
 

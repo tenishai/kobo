@@ -6,7 +6,8 @@ Issues and pull requests are welcome.
 
 - API (Python 3.12): `cd api && uv sync --locked --extra dev --python 3.12`, the same
   install the README Quickstart and CI use, then copy `api/config.example.yaml` to
-  `api/config.local.yaml` and fill it in. Run it with `make -C api run` (serves on `:8100`).
+  `api/config.local.yaml` and fill it in; set `allow_unauthenticated: true` there for a room on
+  your own laptop, or it refuses to start. Run it with `make -C api run` (serves on `:8100`).
   `make -C api install` still builds a plain pip venv if you prefer one; `uv` is the
   canonical setup (decided 2026-10-18).
 - UI (Node): `make -C ui install`, then `make -C ui dev` (serves on `:5173`, proxying to the API).

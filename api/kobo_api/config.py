@@ -129,6 +129,14 @@ class MCPConfig(BaseModel):
     # Empty (the default) means the MCP server is off -- see
     # `Config.mcp_enabled` below, the one place that truthiness is read.
     oauth_client_id: str = ""
+    # The OpenID Connect provider MCP sign-ins go through, as its issuer
+    # address (for Okta, "https://acme.okta.com"). Empty (the default) keeps
+    # Google, which is what every room ran before this field existed. With an
+    # issuer set, `oauth_client_id` and the secret below are that provider's,
+    # the provider itself is the org gate (it only knows the org's own
+    # people), and `workspace_domain` is not read. Usually the same provider
+    # and application as the room's own `sign_in` block.
+    oauth_issuer: str = ""
     # Env var name (never the secret value itself) holding the OAuth client
     # secret. NEVER put a real secret in this or any tracked file.
     oauth_client_secret_env: str = "KOBO_MCP_GOOGLE_CLIENT_SECRET"
@@ -170,6 +178,38 @@ class MCPConfig(BaseModel):
     # #198). Construction refuses that pair unless this is set on purpose
     # (a local dev room, say); see `_mcp_requires_iap_unless_allowed`.
     allow_without_iap: bool = False
+
+
+class SignInConfig(BaseModel):
+    """The room's own sign-in through an OpenID Connect provider (Okta, Entra
+    ID, Cognito, Google, anything that publishes a discovery document). With
+    `issuer` and `client_id` set the room signs people in itself and keeps a
+    session cookie, so it needs no cloud's identity proxy in front of it; a
+    proxy can still sit in front as an outer layer (`iap_audience`). See
+    `kobo_api.sign_in` for the flow and docs/operating.md for the setup."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The provider's issuer address, exactly as its discovery document names
+    # it (for Okta, "https://acme.okta.com"; for an Okta custom authorization
+    # server, "https://acme.okta.com/oauth2/default").
+    issuer: str = ""
+    # The application the room is registered as with the provider.
+    client_id: str = ""
+    # Env var name (never the secret value itself) holding that application's
+    # client secret. NEVER put a real secret in this or any tracked file.
+    client_secret_env: str = "KOBO_SIGN_IN_CLIENT_SECRET"
+    # Env var name holding the key session cookies are signed with: base64,
+    # 32 bytes or more. Every replica needs the same one.
+    session_key_env: str = "KOBO_SESSION_KEY"
+    # The room's own address as a browser sees it ("https://kobo.example.org").
+    # The provider sends people back to `<room_url>/auth/callback`, and a
+    # request that changes something must come from this origin.
+    room_url: str = ""
+    # How long a sign-in lasts, in days, before the provider is asked again.
+    session_days: int = Field(default=7, ge=1, le=30)
+    # What the sign-in pages call the provider ("Sign in with Okta").
+    provider: str = "your organization"
 
 
 class SkillsFrontmatterConfig(BaseModel):
@@ -237,6 +277,20 @@ class CloudAccount(BaseModel):
     @property
     def integration_id(self) -> str:
         return self.integration or self.name
+
+
+# Says a room with no sign-in is open on purpose, for a laptop run that has no
+# config file to say it in (`Config.open_room_problem`).
+ALLOW_UNAUTHENTICATED_ENV = "KOBO_ALLOW_UNAUTHENTICATED"
+
+
+def _is_https_or_local(url: str) -> bool:
+    """https, or plain http to this machine: a laptop room has no certificate
+    and nobody else can reach its address."""
+    parsed = urlparse(url)
+    if parsed.scheme == "https":
+        return bool(parsed.hostname)
+    return parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
 
 
 class Config(BaseModel):
@@ -529,15 +583,16 @@ class Config(BaseModel):
     # (Task 2) — when non-empty, every request (API and UI alike) must carry
     # a verified `x-goog-iap-jwt-assertion` header naming this audience, or
     # the app answers 401 before the request reaches any route. Empty (the
-    # default) disables verification entirely, matching today's unauthenticated
-    # local dev setup.
+    # default) means no proxy assertion is checked. With `sign_in` set as
+    # well, the proxy is the outer layer and the room's own sign-in says who
+    # the person is.
     iap_audience: str = ""
-    # Empty `iap_audience` runs the room with no authentication at all: every
-    # gate's "trusts its perimeter only when it has one" arm allows, and
-    # `created_by` is never recorded. That is the local dev shape and most of
-    # the test suite, so it stays possible; this switch says it is on purpose.
-    # A room that boots open WITHOUT it logs an ERROR at startup (issue #198,
-    # `auth_regime` below), so the unauthenticated state is never silent.
+    # With no `sign_in` and no `iap_audience` the room has no authentication
+    # at all: every gate's "trusts its perimeter only when it has one" arm
+    # allows, and `created_by` is never recorded. That is the laptop shape
+    # and most of the test suite, so it stays possible; this switch says it
+    # is on purpose. A room that would boot open WITHOUT it does not boot
+    # (`open_room_problem` below).
     allow_unauthenticated: bool = False
     # GitHub App identity kobo authenticates as when deployed (Task 3),
     # instead of borrowing the operator's ambient `gh auth` session
@@ -676,6 +731,10 @@ class Config(BaseModel):
     # `cabal_url`/`skills_bucket` above. See `mcp_enabled` and
     # `_mcp_requires_a_workspace_domain_when_enabled` below.
     mcp: MCPConfig = Field(default_factory=MCPConfig)
+    # The room's own sign-in through an OpenID Connect provider; an empty
+    # `sign_in.issuer` (the default) means the room signs nobody in itself.
+    # See `sign_in_enabled`, `perimeter` and `_sign_in_is_complete` below.
+    sign_in: SignInConfig = Field(default_factory=SignInConfig)
     # Optional vocabularies for the marketplace frontmatter gate (hardening
     # wave, Task 1) -- kobo_api.marketplace._validate_skill_frontmatter reads
     # allowed_profiles and allowed_tags. Empty lists (the default) add no
@@ -690,6 +749,19 @@ class Config(BaseModel):
         is the switch, same "presence is the switch" posture as
         `cabal_url`/`skills_bucket` above."""
         return bool(self.mcp.oauth_client_id)
+
+    @property
+    def sign_in_enabled(self) -> bool:
+        """Whether the room signs people in itself (`kobo_api.sign_in`)."""
+        return bool(self.sign_in.issuer)
+
+    @property
+    def perimeter(self) -> bool:
+        """Whether anything stands between a caller and the room: an identity
+        proxy's assertion (`iap_audience`), the room's own sign-in, or both.
+        Every gate that "trusts its perimeter only when it has one" reads
+        this, never one of the two settings on its own."""
+        return bool(self.iap_audience) or self.sign_in_enabled
 
     @property
     def sero_enabled(self) -> bool:
@@ -847,7 +919,9 @@ class Config(BaseModel):
         to accept a sign-in from any Google account, not just the org's
         own, is a config mistake, not a valid state.
         """
-        if self.mcp.oauth_client_id and not self.mcp.workspace_domain:
+        # With a provider of the org's own (`mcp.oauth_issuer`), the provider
+        # is the org gate: it signs in nobody but the org's people.
+        if self.mcp.oauth_client_id and not self.mcp.workspace_domain and not self.mcp.oauth_issuer:
             raise ValueError(
                 "mcp.oauth_client_id is set but mcp.workspace_domain is "
                 "empty; the domain check is the org gate on the MCP path"
@@ -856,20 +930,46 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _mcp_requires_iap_unless_allowed(self) -> Config:
-        """An enabled MCP server on a room with no IAP in front of it (issue
-        #198): the MCP lane verifies a Workspace sign-in, but every gate the
-        tools then call treats "no perimeter" as trusted, so each Workspace
-        member becomes an owner of every agent. Refused at construction
-        unless `mcp.allow_without_iap` says a person chose it (local dev)."""
+        """An enabled MCP server on a room with no perimeter (issue #198):
+        the MCP lane verifies a sign-in, but every gate the tools then call
+        treats "no perimeter" as trusted, so each person who signs in becomes
+        an owner of every agent. Refused at construction unless
+        `mcp.allow_without_iap` says a person chose it (local dev)."""
         # Only once the MCP block is otherwise complete, so a missing domain or
         # issuer is reported by its own validator first.
-        complete = self.mcp.oauth_client_id and self.mcp.workspace_domain and self.mcp.issuer_base_url
-        if complete and not self.iap_audience and not self.mcp.allow_without_iap:
+        gated = self.mcp.workspace_domain or self.mcp.oauth_issuer
+        complete = self.mcp.oauth_client_id and gated and self.mcp.issuer_base_url
+        if complete and not self.perimeter and not self.mcp.allow_without_iap:
             raise ValueError(
-                "mcp.oauth_client_id is set but iap_audience is empty: every Workspace "
-                "member who signs in would own every agent. Put the room behind IAP, or "
+                "mcp.oauth_client_id is set but the room has no sign-in of its own "
+                "(sign_in) and no identity proxy (iap_audience): everyone who signs in "
+                "to the MCP server would own every agent. Configure one of the two, or "
                 "set mcp.allow_without_iap: true to run it open on purpose"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _sign_in_is_complete(self) -> Config:
+        """A room that names a sign-in provider names all of it. Half a block
+        is a mistake whose quiet reading would be "no sign-in", which is the
+        open room, so it stops construction instead."""
+        block = self.sign_in
+        if block.client_id and not block.issuer:
+            raise ValueError("sign_in.client_id is set but sign_in.issuer is empty")
+        for name, value in (("sign_in.issuer", block.issuer), ("mcp.oauth_issuer", self.mcp.oauth_issuer)):
+            if value and not _is_https_or_local(value):
+                raise ValueError(f"{name} must be https://")
+        if not block.issuer:
+            return self
+        if not block.client_id:
+            raise ValueError("sign_in.issuer is set but sign_in.client_id is empty")
+        if not block.room_url:
+            raise ValueError(
+                "sign_in.issuer is set but sign_in.room_url is empty; the provider sends "
+                "people back to <room_url>/auth/callback"
+            )
+        if not _is_https_or_local(block.room_url):
+            raise ValueError("sign_in.room_url must be https://")
         return self
 
     def mcp_key_problem(self, environ: Mapping[str, str]) -> str | None:
@@ -890,6 +990,39 @@ class Config(BaseModel):
             "every restart. Set it to a base64 key of 32 bytes or more"
         )
 
+    def sign_in_problem(self, environ: Mapping[str, str]) -> str | None:
+        """Why this room must not boot with its own sign-in on, or None: the
+        client secret or the session key is not in the environment. Without
+        the first nobody can sign in; without the second each replica would
+        sign cookies with a random key of its own."""
+        if not self.sign_in_enabled:
+            return None
+        for env_name, what in (
+            (self.sign_in.client_secret_env, "the provider's client secret"),
+            (self.sign_in.session_key_env, "the session key (base64, 32 bytes or more)"),
+        ):
+            if not environ.get(env_name):
+                return f"sign_in is configured but {env_name} is not set: it holds {what}"
+        return None
+
+    def open_room_problem(self, environ: Mapping[str, str]) -> str | None:
+        """Why this room must not boot at all, or None: nothing signs anyone
+        in and nobody said that is on purpose. An open room trusts every
+        caller with everything, so it is a choice a person states
+        (`allow_unauthenticated: true`, or `KOBO_ALLOW_UNAUTHENTICATED=1` for
+        a laptop run with no config file), never the result of a setting
+        left out."""
+        if self.perimeter or self.allow_unauthenticated:
+            return None
+        if environ.get(ALLOW_UNAUTHENTICATED_ENV, "").strip().lower() in ("1", "true", "yes"):
+            return None
+        return (
+            "this room has no sign-in: neither sign_in nor iap_audience is set, so every "
+            "caller would be trusted with everything. Configure one of them. To run it "
+            f"open on purpose, on a laptop, set {ALLOW_UNAUTHENTICATED_ENV}=1 or "
+            "allow_unauthenticated: true"
+        )
+
     def auth_regime(self, *, resolver_configured: bool) -> tuple[str, list[str]]:
         """One line saying who this room lets in, and the list of ERRORs a
         boot should log about it (issue #198). The line is for every boot;
@@ -900,24 +1033,23 @@ class Config(BaseModel):
         `OKTA_API_TOKEN` env var, neither of which this object can see alone.
         """
         problems: list[str] = []
-        if not self.iap_audience:
-            line = "auth: NO perimeter (iap_audience empty): every caller is trusted"
-            if not self.allow_unauthenticated:
-                problems.append(
-                    "the room runs with no authentication (iap_audience is empty) and "
-                    "allow_unauthenticated is not set; if this is a dev room say so with "
-                    "allow_unauthenticated: true, otherwise set iap_audience"
-                )
+        if not self.perimeter:
+            line = "auth: NO perimeter (no sign_in, no iap_audience): every caller is trusted"
         else:
+            layers = [
+                name
+                for name, on in (("own sign-in", self.sign_in_enabled), ("IAP audience", self.iap_audience))
+                if on
+            ]
             admins = len(self.operators) + len(self.admin_groups)
             line = (
-                f"auth: IAP audience set; {len(self.operators)} operator email(s), "
+                f"auth: {' behind '.join(layers)}; {len(self.operators)} operator email(s), "
                 f"{len(self.admin_groups)} admin group(s), {len(self.groups)} group(s), "
                 f"group resolver {'on' if resolver_configured else 'OFF'}"
             )
             if admins == 0:
                 problems.append(
-                    "iap_audience is set but operators and admin_groups are both empty: "
+                    "people sign in but operators and admin_groups are both empty: "
                     "every signed-in user may destroy any agent"
                 )
         if self.groups and not resolver_configured:

@@ -333,6 +333,8 @@ from kobo_api.search import (
 from kobo_api.search import search as catalog_search
 from kobo_api.search import teams as catalog_teams_query
 from kobo_api.sero import acting_email_refusal
+from kobo_api.sign_in import LOGOUT_PATH, SessionMiddleware
+from kobo_api.sign_in import router as sign_in_router
 from kobo_api.skills import (
     SkillsError,
     add_catalog_skill,
@@ -1942,7 +1944,7 @@ def _any_group_open(request: Request, cfg: Config) -> bool:
     any group. Everyone else creates only in a group they belong to
     (`_caller_groups`). The create gate and the groups menu both read these
     two, so the menu never offers a group the gate would refuse."""
-    return not cfg.iap_audience or _is_admin(request)
+    return not cfg.perimeter or _is_admin(request)
 
 
 def _caller_groups(app: FastAPI, request: Request) -> list[str] | None:
@@ -2499,7 +2501,7 @@ def _slack_operator_block(request: Request, config: Config) -> JSONResponse | No
     """
     if not config.slack_operators:
         return None
-    if not config.iap_audience:
+    if not config.perimeter:
         return None
     email = (getattr(request.state, "iap_email", None) or "").lower()
     if email in {e.lower() for e in config.slack_operators}:
@@ -2580,7 +2582,7 @@ def _persona_visible_teams(request: Request) -> list[str] | None:
     alone, never wider. Built-ins always pass (`search.search` adds them).
     """
     cfg: Config = request.app.state.config
-    if not cfg.iap_audience:
+    if not cfg.perimeter:
         return None
     if _is_admin(request):
         return None
@@ -2607,7 +2609,7 @@ def _connected_read_block(agent: Agent, request: Request) -> JSONResponse | None
     cfg: Config = request.app.state.config
     if not cfg.operators and not cfg.admin_groups:
         return None
-    if not cfg.iap_audience:
+    if not cfg.perimeter:
         return None
     if _is_admin(request):
         return None
@@ -2630,7 +2632,7 @@ def _operator_block(request: Request, config: Config) -> JSONResponse | None:
     """
     if not config.operators and not config.admin_groups:
         return None
-    if not config.iap_audience:
+    if not config.perimeter:
         return None
     if _is_admin(request):
         return None
@@ -2665,7 +2667,7 @@ def _admin_operator_block(request: Request, config: Config) -> JSONResponse | No
     """
     if not config.operators and not config.admin_groups:
         return None
-    if not config.iap_audience:
+    if not config.perimeter:
         return None
     if _is_admin(request):
         return None
@@ -2691,7 +2693,7 @@ def _convert_operator_block(request: Request, config: Config) -> JSONResponse | 
     """
     if not config.operators and not config.admin_groups:
         return None
-    if not config.iap_audience:
+    if not config.perimeter:
         return None
     if _is_admin(request):
         return None
@@ -2755,7 +2757,7 @@ def _owner_or_operator_or_403(
     is aimed at.
     """
     cfg: Config = request.app.state.config
-    if not cfg.iap_audience:
+    if not cfg.perimeter:
         return None
     email = (getattr(request.state, "iap_email", None) or "").lower()
     # `_is_admin` (above) folds in group-based operator status alongside the
@@ -2830,7 +2832,7 @@ def _sees_every_agent(request: Request) -> bool:
     mutation gate still answers by owner/operator."""
     cfg: Config = request.app.state.config
     clients: Clients | None = request.app.state.clients
-    if not cfg.iap_audience:
+    if not cfg.perimeter:
         return True
     if _is_admin(request) or _is_reader(request):
         return True
@@ -3877,7 +3879,8 @@ def create_app(
     )
 
     # Identity-proxy assertion verification (deployability plan, Task 2):
-    # active only when `config.iap_audience` is non-empty — registered here,
+    # active only when `config.iap_audience` is non-empty (the room's own
+    # sign-in, just below, is the other perimeter) — registered here,
     # explicitly before the built-UI mount at the bottom of this function, so
     # it's clear at a glance that it covers the whole app (every `/api/*`
     # route above AND the UI's static/SPA paths below), not just the API.
@@ -3886,6 +3889,15 @@ def create_app(
     # public keys over the network; tests inject one backed by a
     # locally-generated keypair so the verify path runs against real
     # cryptography instead of a mock. See kobo_api.iap for the full contract.
+    # The room's own sign-in (kobo_api.sign_in), when `sign_in` is configured.
+    # Added BEFORE the proxy check below on purpose: Starlette runs the
+    # last-added middleware first, so with both configured the proxy's
+    # assertion is checked first and the session inside it says who the
+    # person is. Either one alone is a whole perimeter.
+    if config.sign_in_enabled:
+        app.add_middleware(SessionMiddleware, config=config)
+        app.include_router(sign_in_router)
+
     if config.iap_audience:
         app.add_middleware(
             IapMiddleware,
@@ -3930,8 +3942,9 @@ def create_app(
     # --- Whoami (access-control Task A1, groups made real in Task B2) -------
     #
     # Every authorization decision stays server-side off the VERIFIED
-    # assertion email (`request.state.iap_email`, set only by IapMiddleware
-    # once it has actually checked a signature) — this route just makes that
+    # email (`request.state.iap_email`, set only by IapMiddleware once it
+    # has checked the proxy's signature, or by the room's own
+    # SessionMiddleware once it has checked its session) — this route just makes that
     # already-authoritative state visible so the UI can render it, never the
     # other way around. `groups` is the caller's CONFIGURED group membership
     # (`kobo_api.groups.GroupResolver.groups_for`) when a resolver is wired
@@ -3980,7 +3993,7 @@ def create_app(
             # panel is on and the caller is an admin; Log out shows when the
             # deployment names a sign-out path.
             "admin_panel": bool(app.state.config.admin_panel),
-            "logout_url": app.state.config.logout_url,
+            "logout_url": LOGOUT_PATH if app.state.config.sign_in_enabled else app.state.config.logout_url,
             # Whether the room's runtime reads guardrails (issue #524): the
             # persona builder then calls a persona's rules what they become,
             # each new agent's starter guardrails.
@@ -9244,11 +9257,11 @@ def create_app(
         # independently-computed reads that could drift apart across a
         # midnight rollover.
         on_date = datetime.now(UTC).date().isoformat()
-        # request.state.iap_email is only ever set by IapMiddleware (active
-        # only when config.iap_audience is non-empty), and even then only
-        # when the verified assertion actually carried an email claim —
-        # getattr's default covers both "IAP disabled entirely" and "IAP on,
-        # claim absent", so the attribution line below is simply omitted
+        # request.state.iap_email is only ever set by the perimeter
+        # (IapMiddleware or the room's own SessionMiddleware), and by the
+        # proxy only when the verified assertion actually carried an email
+        # claim — getattr's default covers both "no perimeter at all" and
+        # "IAP on, claim absent", so the attribution line below is simply omitted
         # rather than raising or faking a placeholder identity.
         taught_by = getattr(request.state, "iap_email", None)
 
@@ -12658,7 +12671,7 @@ def create_app(
             # `_owner_or_operator_or_403` documents: a room with no perimeter
             # has no operator to name, and locking the move behind one would
             # close it for local rooms and this test suite alike.
-            if cfg.iap_audience and not _is_admin(request):
+            if cfg.perimeter and not _is_admin(request):
                 return JSONResponse(
                     {"error": "only a room operator can move an agent between groups"},
                     status_code=403,
@@ -14164,7 +14177,7 @@ def create_app(
         suite) could never read back a thread it just created.
         """
         cfg: Config = request.app.state.config
-        if not cfg.iap_audience:
+        if not cfg.perimeter:
             return None
         email = (getattr(request.state, "iap_email", None) or "").lower()
         if email and thread.initiator_email and email == thread.initiator_email.lower():
@@ -14808,11 +14821,18 @@ def build_default_app() -> FastAPI:
         runner=CommandRunner(), token_provider=provider.token if provider else None
     )
     config, org = load_org_config(local_config, github)
-    # Refused here, before anything is served: an MCP server that would sign
-    # with a key nobody set (see `Config.mcp_key_problem`).
-    key_problem = config.mcp_key_problem(os.environ)
-    if key_problem:
-        raise RuntimeError(key_problem)
+    # Refused here, before anything is served: a room nothing signs anyone in
+    # to with nobody having said that is on purpose, a sign-in missing its
+    # secret or its session key, and an MCP server that would sign with a key
+    # nobody set. Here and never in `create_app`: the test suite builds open
+    # rooms by the hundred and says so by calling it directly.
+    for problem in (
+        config.open_room_problem(os.environ),
+        config.sign_in_problem(os.environ),
+        config.mcp_key_problem(os.environ),
+    ):
+        if problem:
+            raise RuntimeError(problem)
 
     config.workdir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(config.db_url)

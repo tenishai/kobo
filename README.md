@@ -59,8 +59,11 @@ fetches Python 3.12 for you).
 ```
 git clone https://github.com/tenishai/kobo && cd kobo
 cd api && uv sync --locked --extra dev --python 3.12
-uv run uvicorn --factory kobo_api.main:build_default_app --port 8100
+KOBO_ALLOW_UNAUTHENTICATED=1 uv run uvicorn --factory kobo_api.main:build_default_app --port 8100
 ```
+
+`KOBO_ALLOW_UNAUTHENTICATED=1` says this room has no sign-in on purpose. Without it, and with
+no sign-in configured, the room refuses to start. Use it on your own laptop only.
 
 In a second terminal:
 

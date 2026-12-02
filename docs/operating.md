@@ -5,7 +5,8 @@ rewrites at runtime, handing secrets to a secrets platform, and org wiring. The 
 Quickstart covers the laptop case.
 
 **API (dev)**: `make -C api install`, copy `api/config.example.yaml` to `api/config.local.yaml`
-and fill it in, then `make -C api run` (serves on `:8100`). The dev API is unauthenticated and
+and fill it in (with `allow_unauthenticated: true`, or the room refuses to start), then
+`make -C api run` (serves on `:8100`). The dev API is unauthenticated and
 CORS-open — localhost only. **UI (dev)**: `make -C ui install` then `make -C ui dev` (`:5173`,
 proxying to the API).
 
@@ -211,9 +212,46 @@ once, add-on URLs still need a restart.
 **Config is strict**: `Config` and its `mcp:` block refuse unknown keys, so a typo stops the room
 at boot rather than turning a switch off quietly (`iap_audiance: x` used to run the room with no
 authentication). Every boot logs one line naming the auth regime and an ERROR for each accidental
-opening: no IAP without `allow_unauthenticated: true`, IAP with no operators and no admin groups,
-or groups with no directory resolver. An MCP server on a room with no IAP is refused unless
+opening: people sign in but there are no operators and no admin groups, or groups with no
+directory resolver. An MCP server on a room with no sign-in and no IAP is refused unless
 `mcp.allow_without_iap: true`.
+
+**A room with no sign-in does not boot**: with neither `sign_in` nor `iap_audience` set, every
+caller would be trusted with everything, so the room refuses to start and says why. A room on a
+laptop says it is open on purpose with `allow_unauthenticated: true` or
+`KOBO_ALLOW_UNAUTHENTICATED=1`. Both sign-in settings are read from the room's own config file,
+never from `org.yaml`, so a config repo that cannot be read at boot does not cause the refusal.
+Upgrading a room that ran open without saying so: add one of the two before the new image rolls.
+
+**The room's own sign-in** (`sign_in` in the config): people sign in through the org's identity
+provider over OpenID Connect, on any cloud, with no identity proxy needed. In the provider, create
+a web application: authorization code grant, scopes `openid email`, sign-in redirect address
+`<room_url>/auth/callback`, assigned to the people who may use the room. Put its issuer and client
+id in `sign_in`, its client secret in `KOBO_SIGN_IN_CLIENT_SECRET`, and a session key (base64 of
+32 or more random bytes, the same on every replica) in `KOBO_SESSION_KEY`; the room does not boot
+with `sign_in` set and either one empty. What then happens:
+
+- A page load with no session goes to `/auth/login`, on to the provider, and back to where the
+  person was going. An API call with no session is a 401 that names `/auth/login`, and the UI
+  sends the browser there.
+- The provider must say the address is verified (`email_verified`). When its ID token carries no
+  address, as Okta's org authorization server issues it, the room reads it from the provider's
+  userinfo endpoint. The address is the person the room's gates and groups then see, so it has to
+  be the one the directory knows them by.
+- A sign-in lasts `sign_in.session_days` (7 unless set, 30 at most), in a cookie only the room
+  reads. The room keeps no session table: changing `KOBO_SESSION_KEY` signs everyone out.
+- About once an hour, as a session is used, the room asks the directory whether the person is
+  still there (the same lookup the MCP refresh uses). Gone ends the session at once; a directory
+  that cannot answer changes nothing; a room with no directory wired asks nobody.
+- A request that changes something is refused unless it comes from the room's own address.
+- **Log out** ends the room's session. The provider's own session is left alone.
+- `/api/healthz`, `/metrics`, `/mcp`, `/oauth`, `/.well-known` and the two `/slack` roots carry
+  their own authentication or none, exactly as behind a proxy.
+
+With `iap_audience` set as well, the proxy is the outer gate and the session is who the person is:
+a request needs both, and a caller that passes the proxy with a service identity and no session
+gets the 401 on `/api/*`. To put assistants on the same provider, set `mcp.oauth_issuer`; the
+application then also needs the redirect address `<mcp.issuer_base_url>/oauth/callback`.
 
 **Admin panel and the tool gateway**: `admin_panel: true` in `org.yaml` turns on `#/admin` for
 the room's admins (404 while off, 403 for anyone else). Connecting an integration needs
