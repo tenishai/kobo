@@ -6,6 +6,10 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Monthly spend limits for agents.** Admin, Usage has a second table under the usage one: a room limit in dollars a month for every agent, and an agent's own limit where an admin sets one (an amount, or no limit for that agent). The limit is held by the agent's model gateway key, and the gateway stops the key's calls once the month's estimated cost reaches it; every count starts over on the first of the month. The room keeps what was asked, writes it to each key it covers and shows whether the gateway holds it, so a limit that did not land reads **Not in force yet** and saving again retries it. A new key (a changed model, a re-wire) is minted with the limit and with what the agent already spent this month, and a key from before this release is put at the month so far the first time a limit lands on it. The agent's Model use panel shows its limit beside the month's spend. Needs the room's model gateway; a room without one, and an agent that calls its model directly, has nothing a limit can stop, and the page says so. Migration `a8d0f2b4c6e8` adds two columns to `agents`.
+
 ### Changed
 
 - **A group menu opens with the groups you are in.** The Group menu on the create form and on "connect a repository" has a "Your groups" section first, then the room's other groups, each listed once. A group you could not create in is still shown and is greyed out, with a line saying why, where before it could be picked and the room refused it after the form was sent. `GET /api/catalog/groups` says for each group whether the caller is in it (`member`) and whether the create gate would allow it (`deployable`), from the same check the gate runs. A persona's Group menu shows an operator their own groups first.

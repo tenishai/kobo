@@ -2,11 +2,12 @@
   // The room's model use, one row per agent, most expensive first, as the
   // model gateway metered it (issue #556). Read-only. The cost is the
   // gateway's estimate from its price list, and the page says so; the cloud
-  // bill is the bill.
+  // bill is the bill. Under it, the monthly spend limits (SpendLimits).
   import { createQuery } from "@tanstack/svelte-query";
   import { formatCost, formatCount } from "../../lib/api";
   import { formatHash } from "../../lib/router.svelte";
   import { roomSpendQuery } from "../../lib/queries";
+  import SpendLimits from "./SpendLimits.svelte";
 
   let days = $state(30);
   const spend = createQuery(() => (roomSpendQuery(days)));
@@ -92,6 +93,7 @@
       {spend.data.uncounted.length === 1 ? "This agent calls its model" : "These agents call their models"} directly, so nothing is counted for {spend.data.uncounted.length === 1 ? "it" : "them"}. Change the model on the agent's page and its calls are counted from then on.
     </p>
   {/if}
+  <SpendLimits />
 </section>
 
 <style>

@@ -1882,6 +1882,11 @@ export type AgentSpend =
       total: SpendTotals;
       daily: ({ date: string } & SpendTotals)[];
       models: ({ model: string } & SpendTotals)[];
+      /** The agent's monthly spend limit in US dollars, null for none. With
+       * a limit come the month's spend so far and the day the count starts over. */
+      limit: number | null;
+      month_spent?: number;
+      resets?: string;
     };
 
 /** The room's model use, one line per agent. `removed` marks an agent the
@@ -1906,6 +1911,45 @@ export async function fetchAgentSpend(name: string, days: number): Promise<Agent
 export async function fetchRoomSpend(days: number): Promise<RoomSpend> {
   const res = await fetch(`/api/admin/spend?days=${days}`);
   return parse<RoomSpend>(res);
+}
+
+/** One agent on the spend limits table. `custom` is a limit of its own
+ * (`limit: null` with it means no limit at all); otherwise `limit` is the
+ * room's. `keyed: false` is an agent that calls its model directly, so
+ * nothing can stop it. `on_gateway: false` is a limit the model gateway
+ * does not hold yet; saving again retries it. */
+export type SpendLimitLine = {
+  agent: string;
+  custom: boolean;
+  limit: number | null;
+  spent: number;
+  keyed: boolean | null;
+  on_gateway: boolean | null;
+};
+
+/** Monthly spend limits. `room` covers every agent without a limit of its
+ * own; `resets` is the day every count starts over. */
+export type SpendLimits =
+  | { measured: false }
+  | { measured: true; room: number | null; resets: string; agents: SpendLimitLine[] };
+
+export async function fetchSpendLimits(): Promise<SpendLimits> {
+  const res = await fetch("/api/admin/spend/limits");
+  return parse<SpendLimits>(res);
+}
+
+/** `agent: null` sets the room's limit. For an agent, `custom: false` puts
+ * it back on the room's limit and `custom: true` with `limit: null` takes
+ * its limit off. `failed` names agents whose key did not take the limit. */
+export type SpendLimitChange = { agent: string | null; custom?: boolean; limit: number | null };
+
+export async function putSpendLimit(change: SpendLimitChange): Promise<{ failed: string[] }> {
+  const res = await fetch("/api/admin/spend/limits", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parse<{ failed: string[] }>(res);
 }
 
 /** "$1.23", or "under $0.01" for an amount that would print as zero. */

@@ -2,7 +2,7 @@
 card: arch-card:kobo-provisioning
 updated: 2026-12-01
 anchor: api/kobo_api/provisioner.py sha=a7178b41ccb5a594aa1e60133b7c5ee079b8b931
-anchor: api/kobo_api/steps.py sha=33db5e0f320bcedd5ca88562a5375b05a04d6f31
+anchor: api/kobo_api/steps.py sha=0e2b4ef70e12f6b08761e6f42cb7bf8e8a0e7f8a
 ---
 # provisioning — the Create → running-agent step engine
 
@@ -34,4 +34,4 @@ INVARIANTS:
 - Engine-level failures (workdir, commit, missing row) mark the agent FAILED directly; they have no step boundary to resume from.
 CONSUMERS: api/kobo_api/main.py (`POST /api/agents`, `/api/agents/connect`, `/api/agents/{name}/retry` call `run_pipeline(..., steps=pipeline_for(agent))` in role `all`, and only set PENDING otherwise; `build_default_app` calls `sweep_interrupted`, `_room_lifespan` runs `interrupted_sweep_loop`); api/kobo_api/mcp/tools/write.py (`kobo_create_agent` calls the create route function directly); tests/test_integrity.py (toy steps, the two-real-process claim test, resume and sweep, end-to-end with fakes), tests/test_incidents.py (the onboard-conflict and build-sha incidents), tests/test_access.py (roster visibility).
 API: `run_pipeline(session_factory, agent_id, *, config, clients, steps) -> Thread`; `reset_failed_steps(session, agent_id)`; `sweep_interrupted(session_factory, *, now=None, queue_mode=False) -> int`; `claim_queued(session_factory, *, limit, now) -> list[int]`; `queue_tick(...) -> int`; `drain_pipelines(app, *, timeout_s) -> int`; `pipeline_for(agent)`; `STEP_LABELS` (UI checklist vocabulary, union of both lists).
-2026-12-01: `BuildStep` keeps polling a run GitHub reports queued or in_progress past `BUILD_POLL_TIMEOUT_S`, up to `BUILD_RUNNING_TIMEOUT_S` (3600s). `WireStep` and `deliver_connected_identity` collect what they issued (`{secret: {env: value}}`) and call `delivery.restart_onto`, which restarts a deployment that already exists once each Secret reads the new value; the key is minted for `key_models` (offered models plus the agent's own). `HelloStep` treats a relay task in state failed/rejected as a failed attempt and never stores its text as `first_reply`.
+2026-12-01: `BuildStep` keeps polling a run GitHub reports queued or in_progress past `BUILD_POLL_TIMEOUT_S`, up to `BUILD_RUNNING_TIMEOUT_S` (3600s). `WireStep` and `deliver_connected_identity` collect what they issued (`{secret: {env: value}}`) and call `delivery.restart_onto`, which restarts a deployment that already exists once each Secret reads the new value; the key is minted for `key_models` (offered models plus the agent's own). The key is minted with the agent's monthly spend limit (`spend_limits.limit_for`: its own, else the room's). `HelloStep` treats a relay task in state failed/rejected as a failed attempt and never stores its text as `first_reply`.

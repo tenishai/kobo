@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import (
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -305,6 +306,15 @@ class Agent(Base):
     # run has ever beaten for this row (every row that predates the column
     # included), which the sweep reads against the row's own age.
     run_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # This agent's own monthly spend limit for model calls, in dollars, set
+    # in the admin panel (`kobo_api.spend_limits`). `spend_limit_custom`
+    # False is every row until an admin says otherwise: the agent follows
+    # the room's limit. True with `spend_limit` NULL is "no limit for this
+    # agent", whatever the room's is.
+    spend_limit_custom: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    spend_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     steps: Mapped[list[AgentStep]] = relationship(
         back_populates="agent", order_by="AgentStep.id"

@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import httpx
 import yaml
 
-from kobo_api import audit, delivery, gateway_lane, github_access
+from kobo_api import audit, delivery, gateway_lane, github_access, spend_limits
 from kobo_api.avatars import (
     PLACEHOLDER,
     cache_portrait,
@@ -2107,6 +2107,7 @@ class WireStep:
                     _model_entries(ctx.session), agent.model_id,
                 ),
                 acting_email=agent.created_by,
+                spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
             ))
 
         changed = github.commit_push(clone_dir, "kobo: wire service account, PVC, model env")
@@ -2739,6 +2740,7 @@ def deliver_connected_identity(session, clients, config, agent, *, only_missing:
                 _offered_entries(session, config), _integration_rows(session), _model_entries(session), agent.model_id,
             ),
             acting_email=agent.created_by,
+            spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(session)),
         ))
     delivery.restart_onto(clients.kubectl, agent.name, issued)
 

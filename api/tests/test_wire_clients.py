@@ -33,6 +33,7 @@ from kobo_api.clients import (
     GcloudClient,
     GhCLI,
     HttpxGojiraClient,
+    HttpxModelsGatewayClient,
     HttpxSlackClient,
     _build_system_task_envelope,
     _build_task_envelope,
@@ -904,6 +905,50 @@ def test_gateway_targets_go_out_as_the_stanza_and_a_plain_404_is_an_older_admin_
     answers["DELETE"] = httpx.Response(200, json={"removed": "acme-tool"})
     assert client.delete_target("acme-tool") == {"removed": "acme-tool"}
     assert captured["url"] == "http://liminal-admin.local/admin/targets/acme-tool"
+
+
+def test_a_keys_spend_limit_goes_to_the_model_gateway_as_a_monthly_budget():
+    """Wire shape: a key is minted with a count that starts over each month,
+    the limit and the month so far when there are any; a limit is set on a
+    key by the gateway's own name for it, and an explicit null takes it
+    off; the limits read back carry that name and never a key; an older
+    key's count is lowered by that name too."""
+    sent: list[tuple[str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content) if request.content else None))
+        if request.url.path == "/key/generate":
+            return httpx.Response(200, json={"key": "sk-minted"})
+        if request.url.path == "/key/list":
+            return httpx.Response(200, json={"total_pages": 1, "keys": [
+                {"token": "hash-1", "key_alias": "agent:clio", "max_budget": 20.0, "budget_duration": "1mo", "spend": 3.0},
+                {"token": "hash-2", "key_alias": "agent:old", "max_budget": None, "budget_duration": None},
+                {"token": "hash-3", "key_alias": None},
+            ]})
+        return httpx.Response(200, json={})
+
+    gateway = HttpxModelsGatewayClient(
+        "http://models.local", master_key_provider=lambda: "sk-master",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert gateway.mint_key("clio", ["m"], alias="agent:clio") == "sk-minted"
+    assert sent[-1] == ("/key/generate", {
+        "key_alias": "agent:clio", "models": ["m"], "metadata": {"agent": "clio", "minted_by": "kobo"},
+        "budget_duration": "1mo"})
+    gateway.mint_key("clio", ["m"], alias="agent:clio", max_budget=20.0, spent=3.5)
+    assert (sent[-1][1]["max_budget"], sent[-1][1]["spend"], sent[-1][1]["budget_duration"]) == (20.0, 3.5, "1mo")
+
+    assert gateway.key_budgets() == {
+        "agent:clio": {"id": "hash-1", "max_budget": 20.0, "monthly": True, "spend": 3.0},
+        "agent:old": {"id": "hash-2", "max_budget": None, "monthly": False, "spend": 0.0},
+    }
+    assert gateway.key_aliases() == {"agent:clio", "agent:old"}
+    gateway.set_key_budget("hash-1", 35.0)
+    assert sent[-1] == ("/key/update", {"key": "hash-1", "max_budget": 35.0, "budget_duration": "1mo"})
+    gateway.set_key_budget("hash-1", None)
+    assert sent[-1] == ("/key/update", {"key": "hash-1", "max_budget": None, "budget_duration": "1mo"})
+    gateway.set_key_spend("hash-2", 1.25)
+    assert sent[-1] == ("/key/hash-2/reset_spend", {"reset_to": 1.25})
 
 
 def test_the_gateways_cards_come_back_as_written_and_no_answer_is_never_an_empty_list():

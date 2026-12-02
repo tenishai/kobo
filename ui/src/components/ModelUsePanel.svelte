@@ -3,6 +3,7 @@
   // them (issue #556): the total for the window, then one row per model.
   // The cost is the gateway's estimate, and the panel says so. A room with
   // no gateway meters nothing, and the panel says that instead of zeros.
+  // An agent with a monthly spend limit shows it with the month so far.
   import { createQuery } from "@tanstack/svelte-query";
   import { formatCost, formatCount } from "../lib/api";
   import { agentSpendQuery } from "../lib/queries";
@@ -11,6 +12,10 @@
 
   let days = $state(30);
   const spend = createQuery(() => (agentSpendQuery(agentName, days)));
+
+  function resetDay(iso: string): string {
+    return new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { month: "long", day: "numeric", timeZone: "UTC" });
+  }
 </script>
 
 <section class="panel use" aria-labelledby="model-use-heading">
@@ -21,6 +26,18 @@
     </label>
   </div>
 
+  {#if spend.data?.measured && spend.data.counted && spend.data.limit !== null && spend.data.limit !== undefined}
+    {@const spent = spend.data.month_spent ?? 0}
+    {@const reached = spent >= spend.data.limit}
+    <p class="use__limit" class:use__limit--reached={reached}>
+      {#if reached}
+        Monthly spend limit reached: {formatCost(spent)} of {formatCost(spend.data.limit)}.
+        This agent gets no more model calls until {spend.data.resets ? resetDay(spend.data.resets) : "the month starts over"}. An admin can raise the limit.
+      {:else}
+        Monthly spend limit: {formatCost(spent)} of {formatCost(spend.data.limit)} spent{spend.data.resets ? `. The count starts over on ${resetDay(spend.data.resets)}.` : "."}
+      {/if}
+    </p>
+  {/if}
   {#if spend.isPending}
     <p class="panel__note">Reading model use…</p>
   {:else if spend.isError}
@@ -66,6 +83,8 @@
   .use__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }
   .use__pick { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--muted); font-size: 0.9rem; }
   .use__pick select { font: inherit; }
+  .use__limit { margin: 0 0 var(--space-sm); color: var(--ink); font-size: 0.9rem; }
+  .use__limit--reached { color: var(--warn); font-weight: 600; }
   .use__totals {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
