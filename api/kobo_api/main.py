@@ -55,6 +55,7 @@ from kobo_api import (
     model_spend,
     room_credentials,
     room_models,
+    room_notes,
     slack_relay,
     spend_limits,
 )
@@ -3300,6 +3301,9 @@ async def _room_lifespan(app: FastAPI):
             # The directory groups assigned to the room's app, read shortly
             # after start and every ten minutes (`kobo_api.group_book`).
             tasks.append(asyncio.create_task(group_book.read_loop(app)))
+            # What each agent the room built is told about its own access and
+            # the room, kept in step every five minutes (`kobo_api.room_notes`).
+            tasks.append(asyncio.create_task(room_notes.keep_loop(app)))
         # Parked connected agents: asks the platform once a minute whether
         # their setup pull request has been merged, and resumes them.
             tasks.append(asyncio.create_task(waiting_sweep_loop(app)))
@@ -4840,10 +4844,12 @@ def create_app(
 
     @app.delete("/api/agents/{name}/access/grants/{grant_id}")
     def agent_access_revoke(
-        name: str, grant_id: int, request: Request, session: Session = Depends(get_session)  # noqa: B008
+        name: str, grant_id: int, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
         """Revoke now: a room admin takes a granted permission back; bab stops
-        the next lease (open sessions run out on their own within the hour)."""
+        the next lease (open sessions run out on their own within the hour).
+        The agent's access note is rewritten behind the reply (`room_notes`)."""
         bab, blocked = _bab_or_404()
         if blocked is not None:
             return blocked
@@ -4852,14 +4858,20 @@ def create_app(
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
+        # What is being taken back, read before it is gone: the service's
+        # answer to a revoke names only the grant's number, and the audit row
+        # and the agent's own access note both say which permission it was.
+        try:
+            taken = next((g for g in bab.grants(agent.name, _bab_actor(request)) if g.get("id") == grant_id), {})
+        except ClientError:
+            taken = {}
         try:
             out = bab.revoke(grant_id, _bab_actor(request))
         except ClientError as exc:
             return _bab_refused(exc)
         # A revoked `a2a_ask` ends a dispatch pair (kobo#310); the set is
         # recomputed in full, so a revoke of any other grant pushes the same
-        # set again, which is cheap and keeps this route from reading the
-        # grant back to find out which kind it was.
+        # set again, which is cheap.
         _sync_dispatch_pairs(session)
         # The gateway lane follows the permission (kobo#327): the last Datadog
         # grant gone takes the agent's `datadog-mcp` lane with it.
@@ -4867,12 +4879,13 @@ def create_app(
         out = out if isinstance(out, dict) else {}
         audit.record(
             session, request=request, action="access.revoke", target_kind="agent", target_id=agent.name,
-            agent_name=agent.name, detail={"grant_id": grant_id, "integration": out.get("integration"),
-                                           "permission": out.get("permission"), "gateway_lane": lane},
-            summary=f"{audit.who(request)} revoked {out.get('permission') or 'a permission'} from agent {agent.name}"
-            + (f" on {out['integration']}" if out.get("integration") else ""),
+            agent_name=agent.name, detail={"grant_id": grant_id, "integration": taken.get("integration"),
+                                           "permission": taken.get("permission"), "gateway_lane": lane},
+            summary=f"{audit.who(request)} revoked {taken.get('permission') or 'a permission'} from agent {agent.name}"
+            + (f" on {taken['integration']}" if taken.get("integration") else ""),
         )
         session.commit()
+        background_tasks.add_task(room_notes.tell, request.app, [agent.name])
         return JSONResponse(out)
 
     @app.get("/api/agents/{name}/github/repositories")
@@ -5063,12 +5076,14 @@ def create_app(
 
     @app.post("/api/admin/access/decide")
     def admin_access_decide(
-        payload: AccessDecideBody, request: Request, session: Session = Depends(get_session)  # noqa: B008
+        payload: AccessDecideBody, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
         """Approve or deny in bulk. bab checks the reviewer's team and each
         permission's tier; a deny needs a reason. An approval may have granted
         an `a2a_ask` (kobo#310), so the switchboard's pairs are pushed again
-        right after one, from grants and rows alike."""
+        right after one, from grants and rows alike. Each agent an approval
+        reached has its access note rewritten behind the reply (`room_notes`)."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -5134,6 +5149,9 @@ def create_app(
         if any(r.get("status") == "approved" and pending.get(r.get("id"), {}).get("kind") != github_access.REPOSITORIES_KIND
                for r in results):
             _sync_dispatch_pairs(session)
+        approved = [pending.get(r.get("id"), {}).get("agent") for r in results if r.get("status") == "approved"]
+        if any(approved):
+            background_tasks.add_task(room_notes.tell, request.app, approved)
         return JSONResponse({"results": results})
 
     @app.get("/api/admin/access/leases")

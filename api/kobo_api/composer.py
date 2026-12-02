@@ -99,6 +99,10 @@ class BundleSpec:
     # below reads it with its own "not yet distilled" fallback for exactly
     # that None case, which is what a freshly composed agent always is.
     capability: str | None = None
+    # The agent's own repository, `<org>/agent-<name>`, so `_self_md` can name
+    # it: asked about "your own repository" without it, an agent guessed a
+    # name. None (the default) leaves the sentence out.
+    repo: str | None = None
     # The colleague roster (standing-knowledge arc, Task 5): the room's own
     # view of who this agent may reach, as plain dicts shaped
     # `{"name", "team", "purpose_tags", "capability"}` -- matching daedalus's
@@ -527,6 +531,17 @@ _SKILLS_LOAD_SENTENCE = (
 )
 
 
+def _own_repo_sentence(repo: str | None) -> str:
+    if not repo:
+        return ""
+    return (
+        f"Your own repository on GitHub is `{repo}`: it holds your persona, "
+        "your skills and what you were taught. \"Your repo\" and \"your own "
+        "repository\" mean this one, so use this exact name and never guess "
+        "one.\n"
+    )
+
+
 def _self_md(spec: BundleSpec) -> str:
     """Standing self-knowledge, same lane `_GOTCHAS_MD` used to occupy (the
     wire shows agents quote that lane verbatim). Issue #5: asked which
@@ -555,6 +570,7 @@ def _self_md(spec: BundleSpec) -> str:
         f"Your team is {spec.team}. "
         f"Your purpose tags are: {tags}.\n"
         f"What you are for: {spec.capability or 'not yet distilled'}.\n"
+        f"{_own_repo_sentence(spec.repo)}"
         "\n"
         "The rule: questions about you are yours to answer: your name, your "
         "group, your team, what you are for, what you remember. Never ask a "

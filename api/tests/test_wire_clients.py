@@ -1334,3 +1334,91 @@ def test_delete_gsa_treats_a_soft_deleted_account_as_gone():
     runner = RecordingRunner([(1, "", SOFT_DELETED)])
     assert GcloudClient("proj", runner=runner).delete_gsa("agent-x@proj.iam.gserviceaccount.com") is False
     assert len(runner.calls) == 1
+
+
+def _room_note(cabal, name, filename):
+    """The last text the room relayed to `name` under `filename`, or None."""
+    sent = [c["task_envelope"] for c in cabal.relay_calls
+            if c["name"] == name and c["task_envelope"]["metadata"].get("filename") == filename]
+    return sent[-1]["status"]["message"]["parts"][0]["text"] if sent else None
+
+
+def test_the_access_note_an_agent_reads_is_what_the_permission_service_holds(a2a_room):
+    """Wire shape (a task envelope an agent reads): the room writes each agent it built two
+    notes over the knowledge lane. `access.md` names its own repository, what it holds at
+    each place in the catalogue's words (an expiring permission with its date), the vendors
+    it holds nothing at, and its last changes, every line under a `##` heading because the
+    runtime keeps a note one heading at a time. `room.md` is how the room works. An agent
+    running its team's own code gets neither, and a note that has not changed is not sent
+    twice."""
+    from kobo_api import audit, room_notes
+    from kobo_api.kinds import KIND_CONNECTED
+    from kobo_api.models import Agent
+
+    bab, cabal, app = a2a_room.bab, a2a_room.cabal, a2a_room.client.app
+    cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "ok"}]}}}
+    bab._integrations[:] = [
+        {"integration": "github", "vendor": "github", "ceiling": ["github_repos_read", "github_pulls_write"]},
+        {"integration": "github-asker", "vendor": "github", "parent": "github",
+         "spec": {"repositories": ["example-org/agent-asker"]}},
+        {"integration": "datadog", "vendor": "datadog", "ceiling": ["datadog_monitors_read"]},
+        {"integration": "aws-prod", "vendor": "aws", "name": "acme-prod", "ceiling": ["aws_inventory_read"]},
+        {"integration": "agent-oracle", "vendor": "agents"},
+    ]
+    held = {"agent": "asker", "tier": "read", "gated": False, "expires_at": None, "request_id": 1, "state": "active"}
+    bab._grants.update({
+        1: {**held, "id": 1, "integration": "github-asker", "permission": "github_repos_read",
+            "granted_by": "room@kobo", "created_at": "2026-11-30T09:00:00Z"},
+        2: {**held, "id": 2, "integration": "github-asker", "permission": "github_pulls_write", "tier": "mutate",
+            "granted_by": "ops@example.com", "created_at": "2026-12-01T09:00:00Z", "expires_at": "2026-12-30T09:00:00Z"},
+        3: {**held, "id": 3, "integration": "datadog", "permission": "datadog_monitors_read", "state": "expired",
+            "granted_by": "ops@example.com", "created_at": "2026-10-20T09:00:00Z", "expires_at": "2026-11-20T09:00:00Z"},
+        4: {**held, "id": 4, "integration": "agent-oracle", "permission": "a2a_ask",
+            "granted_by": "ops@example.com", "created_at": "2026-11-01T09:00:00Z"},
+    })
+    with a2a_room.session_factory() as s:
+        s.query(Agent).filter(Agent.name == "oracle").one().kind = KIND_CONNECTED
+        audit.record(s, action="access.revoke", target_kind="agent", target_id="asker", agent_name="asker",
+                     actor="ops@example.com", summary="revoked",
+                     detail={"grant_id": 9, "integration": "aws-prod", "permission": "aws_inventory_read"})
+        s.commit()
+
+    assert room_notes.keep(app) == {"asker": ["room.md", "access.md"]}
+
+    note = _room_note(cabal, "asker", "access.md")
+    assert note.startswith("## Your own repository\n") and "`example-org/agent-asker` on GitHub" in note
+    assert "- GitHub, in `example-org/agent-asker`: Open pull requests (until 2026-12-30), Read." in note
+    assert "The room is also connected to AWS and Datadog, where you hold nothing." in note
+    assert "- 2026-12-01: a reviewer approved Open pull requests on GitHub, in `example-org/agent-asker`." in note
+    assert "- 2026-11-30: the room gave you Read on GitHub, in `example-org/agent-asker`." in note
+    assert "- 2026-11-20: datadog monitors read on Datadog ran out and has to be asked for again." in note
+    assert ": aws inventory read on AWS acme-prod was taken back." in note
+    # Which agents it may ask is its colleagues note, and nobody who approved is named.
+    assert "a2a" not in note and "oracle" not in note and "ops@example.com" not in note
+    assert _room_note(cabal, "asker", "room.md") == room_notes.room_md()
+    assert not [c for c in cabal.relay_calls if c["name"] == "oracle"]
+
+    sent = len(cabal.relay_calls)
+    assert room_notes.keep(app) == {} and len(cabal.relay_calls) == sent
+
+
+def test_an_approval_and_a_revoke_each_rewrite_the_agents_access_note(a2a_room):
+    """Wire shape (a task envelope an agent reads): the moment a reviewer approves a
+    permission the agent is handed its access note with it, and the moment one is taken
+    back the note says which, so an agent never answers from access it no longer has."""
+    c, h, bab, cabal = a2a_room.client, a2a_room.headers, a2a_room.bab, a2a_room.cabal
+    cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "ok"}]}}}
+    bab._integrations.append({"integration": "datadog", "vendor": "datadog", "ceiling": ["datadog_monitors_read"]})
+    rid = c.post("/api/agents/asker/access/requests", headers=h,
+                 json={"integration": "datadog", "permissions": ["datadog_monitors_read"], "note": "monitors"}).json()["id"]
+    assert _room_note(cabal, "asker", "access.md") is None
+
+    assert c.post("/api/admin/access/decide", headers=h, json={"ids": [rid], "verdict": "approve"}).status_code == 200
+
+    assert "- Datadog: datadog monitors read." in _room_note(cabal, "asker", "access.md")
+    (grant,) = bab.grants("asker", "x")
+    assert c.delete(f"/api/agents/asker/access/grants/{grant['id']}", headers=h).status_code == 200
+    note = _room_note(cabal, "asker", "access.md")
+    assert "- You hold nothing yet." in note
+    assert ": datadog monitors read on Datadog was taken back." in note
+
