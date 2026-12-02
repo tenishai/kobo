@@ -125,7 +125,13 @@ from kobo_api.mcp.jwt import (
     signing_key,
     verify,
 )
-from kobo_api.mcp.refresh_tokens import consume, create_family, redeem_code
+from kobo_api.mcp.refresh_tokens import (
+    LEFT_REASON,
+    consume,
+    create_family,
+    redeem_code,
+    revoke_family,
+)
 
 log = logging.getLogger(__name__)
 
@@ -452,7 +458,31 @@ def google_callback(request: Request, code: str = "", state: str = "") -> Respon
             status_code=403,
         )
 
+    # Google marks an address it has not confirmed belongs to the account;
+    # the email is the identity every gate reads, so an unconfirmed one is
+    # not one. A boolean in an ID token, the word in some older answers.
+    if id_claims.get("email_verified") not in (True, "true"):
+        return JSONResponse(
+            {
+                "error": "forbidden",
+                "error_description": "the account's email is not verified",
+            },
+            status_code=403,
+        )
+
     email = id_claims.get("email", "")
+    # Google has just vouched for the person, so a directory that cannot
+    # answer does not stop a sign-in; one that says they are gone does.
+    if _still_here(request, email) is False:
+        log.warning("mcp oauth: sign-in refused, the directory no longer has %s", email)
+        return JSONResponse(
+            {
+                "error": "forbidden",
+                "error_description": "the account is no longer active in the directory",
+            },
+            status_code=403,
+        )
+
     code_jwt = mint(
         "authorization_code",
         email,
@@ -553,9 +583,21 @@ def _grant_authorization_code(
     )
 
 
+def _still_here(request: Request, email: str) -> bool | None:
+    """Whether the room's directory still has this person: True or False
+    from the directory, None when it could not say. A room with no
+    directory wired has nobody to ask, and that is True: the Google and
+    domain checks at sign-in are then all there is, as before."""
+    clients = getattr(request.app.state, "clients", None)
+    resolver = getattr(clients, "groups", None)
+    check = getattr(resolver, "still_here", None)
+    return True if check is None else check(email)
+
+
 def _grant_refresh_token(
-    cfg: Config, session: Session, *, refresh_token: str, client_id: str
+    request: Request, session: Session, *, refresh_token: str, client_id: str
 ) -> JSONResponse:
+    cfg: Config = request.app.state.config
     if client_id and client_id != cfg.mcp.oauth_client_id:
         return JSONResponse({"error": "invalid_client"}, status_code=400)
 
@@ -568,6 +610,27 @@ def _grant_refresh_token(
 
     email = claims["sub"]
     rtid = claims.get("rtid", "")
+    # Google is asked once, at sign-in; a refresh is the room's own token
+    # coming back, up to thirty days later. So each refresh asks the
+    # directory whether the person is still there (cached, so a client that
+    # refreshes every fifteen minutes costs one lookup each time). Asked
+    # before the session is first used: a slow directory holds no database
+    # connection. One that cannot answer refuses for now and leaves the
+    # token as it was, so the next try works once it can.
+    here = _still_here(request, email)
+    if here is None:
+        return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+    if here is False:
+        log.warning("mcp oauth: refresh refused, the directory no longer has %s", email)
+        try:
+            revoke_family(
+                session, family_id=claims.get("family_id", ""), reason=LEFT_REASON
+            )
+            session.commit()
+        except OperationalError:
+            session.rollback()
+        return JSONResponse({"error": "invalid_grant"}, status_code=400)
+
     try:
         new_jti = consume(session, jti=rtid, email=email)
         session.commit()
@@ -609,7 +672,7 @@ def token(
         )
     if grant_type == "refresh_token":
         return _grant_refresh_token(
-            cfg, session, refresh_token=refresh_token, client_id=client_id
+            request, session, refresh_token=refresh_token, client_id=client_id
         )
 
     return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)

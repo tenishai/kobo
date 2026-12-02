@@ -41,6 +41,7 @@ REPLAY_REASON = "replay_detected"
 CODE_REPLAY_REASON = "authorization_code_replayed"
 EXPIRED_REASON = "family_expired"
 REVOKED_PERSON_REASON = "person_revoked"
+LEFT_REASON = "person_left_directory"
 
 # How long one OAuth grant may keep refreshing (issue #197). Each refresh
 # rotates the token, but without this bound a family never ends while the

@@ -7,6 +7,7 @@ import base64
 import copy
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -14711,6 +14712,11 @@ def build_default_app() -> FastAPI:
         runner=CommandRunner(), token_provider=provider.token if provider else None
     )
     config, org = load_org_config(local_config, github)
+    # Refused here, before anything is served: an MCP server that would sign
+    # with a key nobody set (see `Config.mcp_key_problem`).
+    key_problem = config.mcp_key_problem(os.environ)
+    if key_problem:
+        raise RuntimeError(key_problem)
 
     config.workdir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(config.db_url)

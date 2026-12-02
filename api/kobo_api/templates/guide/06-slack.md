@@ -29,6 +29,10 @@ What a mention from an app may do is yours to choose, on the Slack row under **W
 
 The choice saves when you pick it and the agent restarts with it, like a **Wakes on** change. People are not affected: a person's mention always gets the whole agent.
 
+### People from another company
+
+A channel shared with another company has that company's people in it. They can see what the agent posts there, and they cannot wake it: a message, a button press or a slash command that Slack marks as coming from outside your workspace goes nowhere, and the agent says nothing back. People in your own workspace wake it in a shared channel like anywhere else.
+
 ### Reading the channels it is in
 
 An agent sees the conversation it was woken in and nothing else, until you tick **Read the channels it is in** on the Slack row. With it ticked the agent can look through the messages and threads of every channel it has been invited to: find the thread where something was discussed last week, read what was said in a release channel before it answers. Inviting it to a channel in Slack is what lets it read there, and removing it stops that, so there is no channel list to keep in the room.

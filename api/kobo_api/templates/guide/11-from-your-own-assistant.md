@@ -5,7 +5,7 @@ Everything on these pages can also be done from your own assistant, because the 
 
 ## Connect
 
-Add the room as an MCP server in your assistant. The address is this room's address followed by `/mcp`. The room signs you in with the same account you use here, so your assistant acts with your permissions and nothing more. There is no shared service account.
+Add the room as an MCP server in your assistant. The address is this room's address followed by `/mcp`. The room signs you in with the same account you use here, so your assistant acts with your permissions and nothing more. There is no shared service account. The room keeps checking that you are still with the company for as long as your assistant stays connected, so a person who has left is signed out within the hour.
 
 The first thing to try is the whoami tool. It tells you who the room thinks you are, whether you operate the room, and which groups you belong to.
 
