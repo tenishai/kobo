@@ -365,6 +365,32 @@ describe("CreateModal — the group menu has a commons, a directory, and a door 
     expect(groupSelect.querySelector('option[value="shared"]')).toBeNull();
   });
 
+  it("lists the person's own groups first, each group once, and greys out a group they cannot create in", async () => {
+    stubCreateModalCatalogs({
+      "/api/catalog/groups": {
+        groups: [
+          { name: "shared", kind: "shared", member: true, deployable: true },
+          { name: "payments-eng", kind: "engineering", member: false, deployable: false },
+          { name: "growth", kind: "engineering", member: true, deployable: true },
+          { name: "design", kind: "non-engineering", member: false, deployable: false },
+        ],
+      },
+    });
+    renderWithClient(CreateModal, { open: true, onclose: () => {} });
+
+    const groupSelect = (await screen.findByLabelText("Group")) as HTMLSelectElement;
+    const sections = Array.from(groupSelect.querySelectorAll("optgroup")).map((o) => [
+      o.label,
+      Array.from(o.querySelectorAll("option")).map((x) => [x.value, x.disabled]),
+    ]);
+    expect(sections).toEqual([
+      ["Your groups", [["growth", false]]],
+      ["Non-engineering groups", [["design", true]]],
+      ["Engineering groups", [["payments-eng", true]]],
+    ]);
+    expect(screen.getByText(/You can create an agent in a group you are in\./)).not.toBeNull();
+  });
+
   it("picking 'My group is not listed...' reveals an inline mini-form, not a new modal", async () => {
     stubCreateModalCatalogs({
       "/api/catalog/groups": { groups: [{ name: "payments-eng", kind: "engineering" }] },

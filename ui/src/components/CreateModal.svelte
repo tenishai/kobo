@@ -89,7 +89,7 @@
     whoamiQuery,
   } from "../lib/queries";
   import { toast } from "../lib/toast.svelte";
-  import { BUILTIN_GROUP, personaGroups, validateName } from "../lib/validate";
+  import { BUILTIN_GROUP, groupMenu, personaGroups, validateName } from "../lib/validate";
 
   let { open, onclose }: { open: boolean; onclose: () => void } = $props();
 
@@ -435,12 +435,10 @@
   const sharedGroupOptions = $derived(
     (groups.data ?? []).filter((g) => g.kind === "shared"),
   );
-  const engineeringGroupOptions = $derived(
-    (groups.data ?? []).filter((g) => g.kind === "engineering"),
-  );
-  const nonEngineeringGroupOptions = $derived(
-    (groups.data ?? []).filter((g) => g.kind === "non-engineering"),
-  );
+  // The person's own groups first, then the rest by kind, each group once;
+  // a group they may not create in is listed greyed out (the server's call,
+  // `deployable` on each row).
+  const groupSections = $derived(groupMenu(groups.data));
   const selectedGroupKind = $derived(
     groups.data?.find((g) => g.name === groupValue)?.kind,
   );
@@ -898,26 +896,34 @@
               handleGroupSelect((event.currentTarget as HTMLSelectElement).value)}
           >
             <option value="" disabled>Choose a group</option>
+            {#if groupSections.yours.length > 0}
+              <optgroup label="Your groups">
+                {#each groupSections.yours as group (group.name)}
+                  <option value={group.name}>{group.name}</option>
+                {/each}
+              </optgroup>
+            {/if}
             <option value={GROUP_NOT_LISTED}>My group is not listed...</option>
-            {#if nonEngineeringGroupOptions.length > 0}
-              <optgroup label="Non-engineering groups">
-                {#each nonEngineeringGroupOptions as group (group.name)}
-                  <option value={group.name}>{group.name}</option>
+            {#each groupSections.others as section (section.label)}
+              <optgroup label={section.label}>
+                {#each section.options as group (group.name)}
+                  <option value={group.name} disabled={group.deployable === false}>
+                    {group.name}
+                  </option>
                 {/each}
               </optgroup>
-            {/if}
-            {#if engineeringGroupOptions.length > 0}
-              <optgroup label="Engineering groups">
-                {#each engineeringGroupOptions as group (group.name)}
-                  <option value={group.name}>{group.name}</option>
-                {/each}
-              </optgroup>
-            {/if}
+            {/each}
             <!-- No Shared entry (2026-09-29): an agent belongs to a team.
                  The commons still exists for an operator to move an agent
                  into; it is not a place to create one. -->
           </select>
           <p class="field__help">Who can see and use this agent.</p>
+          {#if groupSections.closed}
+            <p class="field__help">
+              You can create an agent in a group you are in. The other groups
+              are listed so you can see them.
+            </p>
+          {/if}
 
           {#if groupRequestConfirmed}
             <p class="field__status field__status--ok" role="status">

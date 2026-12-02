@@ -1,6 +1,6 @@
 <script lang="ts">
-  // The sidebar's account menu: the signed-in email as a button, and a small
-  // list above it when opened. The guide is not here: it has its own entry
+  // The sidebar's account menu: the signed-in email as a button, with the
+  // person's groups small under it, and a small list above it when opened. The guide is not here: it has its own entry
   // in the rail. Admin shows only when the room has the admin
   // panel on and the server says this caller is an admin; Log out shows only
   // when the deployment names a sign-out path. Both are the server's call
@@ -13,6 +13,10 @@
 
   let open = $state(false);
   const showAdmin = $derived(Boolean(whoami.operator && whoami.admin_panel));
+  // The groups the person is in, as the room names them: where they can
+  // create an agent. The commons is everyone's, so it is not listed.
+  const groups = $derived((whoami.groups ?? []).filter((g) => g !== "shared"));
+  const groupLine = $derived(groups.join(", "));
 
   function close(): void {
     open = false;
@@ -31,7 +35,19 @@
   {#if open}
     <button type="button" class="account__scrim" aria-label="Close menu" onclick={close}></button>
     <div class="account__menu" role="menu" aria-label="Account">
-      <p class="account__email" title={whoami.email ?? ""}>{whoami.email}</p>
+      <div class="account__who">
+        <p class="account__email" title={whoami.email ?? ""}>{whoami.email}</p>
+        {#if groups.length > 0}
+          <p class="account__groups-label">
+            {groups.length === 1 ? "Your group" : "Your groups"}
+          </p>
+          <ul class="account__groups">
+            {#each groups as group (group)}
+              <li>{group}</li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
       <ul class="account__list">
         {#if showAdmin}
           <li>
@@ -67,11 +83,16 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-label="Account menu"
-    title={whoami.email ?? ""}
+    title={groupLine ? `${whoami.email ?? ""} (${groupLine})` : (whoami.email ?? "")}
     onclick={() => (open = !open)}
   >
     <span class="account__avatar" aria-hidden="true">{(whoami.email ?? "?").slice(0, 1).toUpperCase()}</span>
-    <span class="account__trigger-email">{whoami.email}</span>
+    <span class="account__trigger-who">
+      <span class="account__trigger-email">{whoami.email}</span>
+      {#if groupLine}
+        <span class="account__trigger-groups">{groupLine}</span>
+      {/if}
+    </span>
     <CaretUpDown class="account__chevron" size={14} aria-hidden="true" />
   </button>
 </div>
@@ -120,12 +141,23 @@
     flex-shrink: 0;
   }
 
-  .account__trigger-email {
+  .account__trigger-who {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-width: 0;
+  }
+
+  .account__trigger-email,
+  .account__trigger-groups {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .account__trigger-groups {
+    font-size: 0.7rem;
+    opacity: 0.8;
   }
 
   .account :global(.account__chevron) {
@@ -154,15 +186,32 @@
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
   }
 
-  .account__email {
-    margin: 0;
+  .account__who {
     padding: var(--space-2xs) var(--space-sm) var(--space-xs);
     border-bottom: 1px solid var(--border);
+  }
+
+  .account__email {
+    margin: 0;
     color: var(--muted);
     font-size: 0.75rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .account__groups-label {
+    margin: var(--space-xs) 0 0;
+    color: var(--muted);
+    font-size: 0.7rem;
+  }
+
+  .account__groups {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--ink);
+    font-size: 0.8rem;
   }
 
   .account__list {
@@ -208,7 +257,7 @@
   }
 
   @media (max-width: 40rem) {
-    .account__trigger-email,
+    .account__trigger-who,
     .account :global(.account__chevron) {
       display: none;
     }

@@ -914,6 +914,13 @@ export async function fetchObservability(): Promise<{
 export type GroupOption = {
   name: string;
   kind: "shared" | "engineering" | "non-engineering";
+  /** Where the caller stands, the server's call: `member` when they are in
+   * the group, `deployable` when the create gate would let them put a new
+   * agent there (their own groups, or any group for a room admin). The
+   * menus list `member` rows first and grey out a row that is not
+   * `deployable`. */
+  member?: boolean;
+  deployable?: boolean;
 };
 
 export async function fetchGroups(): Promise<GroupOption[]> {

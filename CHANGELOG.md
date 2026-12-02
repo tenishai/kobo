@@ -6,6 +6,11 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A group menu opens with the groups you are in.** The Group menu on the create form and on "connect a repository" has a "Your groups" section first, then the room's other groups, each listed once. A group you could not create in is still shown and is greyed out, with a line saying why, where before it could be picked and the room refused it after the form was sent. `GET /api/catalog/groups` says for each group whether the caller is in it (`member`) and whether the create gate would allow it (`deployable`), from the same check the gate runs. A persona's Group menu shows an operator their own groups first.
+- **The room shows the groups you are in under your email.** In the bottom left corner, small, and listed in full in the account menu.
+
 ## [0.3.91] - 2026-12-01
 
 ### Added

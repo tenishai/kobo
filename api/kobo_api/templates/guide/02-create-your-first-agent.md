@@ -20,7 +20,9 @@ Type the agent's name. Lowercase letters, numbers and hyphens, 2 to 24 character
 
 ## 3. Group
 
-Who can see and use this agent. The menu lists your directory groups. Pick your own.
+Who can see and use this agent. The menu opens with **Your groups**, the ones you are in. Pick one of those.
+
+The room's other groups follow, each listed once, so you can see what exists. They are greyed out: you create an agent in a group you are in. The groups you are in also show under your email in the bottom left corner of the room.
 
 If your group is not listed, choose **My group is not listed**, type its name, and press **Request it**. An operator adds it, and you create the agent once it is there.
 
