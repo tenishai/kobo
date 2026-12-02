@@ -217,6 +217,29 @@ only) revokes every refresh family the person holds and refuses access tokens is
 instant; their next sign-in goes back through Google and the Workspace check.
 `GET /api/admin/mcp/revocations` lists who has been cut off.
 
+**A person who leaves loses MCP access without anyone cutting them off**: Google is asked once, at
+sign-in (the Workspace domain, and that the address is verified). After that the room's own tokens
+come back for up to thirty days, so every refresh asks the directory about the person
+(`GET /api/v1/users/{email}`, with the `OKTA_API_TOKEN` the group lookup already uses). Deactivated,
+suspended or not known ends their refresh family, and the access token they hold runs out within
+fifteen minutes. A directory that cannot answer refuses the refresh with a 503 and leaves the token
+usable for the next try. A room with no directory wired asks nobody, as before. The address a
+person signs in to Google with has to be their login in the directory.
+
+**The MCP signing key is required**: a room with the MCP server on and no `KOBO_MCP_JWT_KEY` (or
+whatever `mcp.jwt_key_env` names) does not boot. It used to sign with a random key of its own,
+which signed everyone out at each restart and made two replicas refuse each other's tokens.
+`mcp.allow_without_iap: true`, the laptop setting, still runs on the random key.
+
+**The Slack relay hands an agent only its own workspace's posts**: Slack's signature says a post
+came from Slack for that app, not whose it is. The relay compares what Slack says about the
+workspace and the author with the workspace the app was installed in (`slack_relay_apps.
+workspace_id`): an event delivered for another install, or written by a person of another company
+in a shared channel, is answered with the usual 200, logged by agent name, and not handed on. A
+click or a slash command from another workspace is treated the same. A post that names no
+workspace, and an app installed before the id was kept, pass as before. Guests of your own
+workspace are not told apart here; an agent's Guardrails people list is where that is decided.
+
 **Rooms with no cluster or object store** (ergon's laptop and team tiers):
 `delivery_backend: directory` with `directory_root` composes each agent into
 `<directory_root>/<agent>/` and tells the running set by a POST to `directory_reload_url`, or a

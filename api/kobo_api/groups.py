@@ -77,6 +77,12 @@ def _invert_universe(universe: dict[str, list[str]]) -> dict[str, str]:
     return inverted
 
 
+# The directory's words for a person who may no longer sign in. Every other
+# status (active, locked out, password expired, not yet activated) is a
+# person the company still has.
+GONE_STATUSES = frozenset({"DEPROVISIONED", "SUSPENDED"})
+
+
 class OktaGroupResolver:
     """`GroupResolver` backed by Okta's Users API.
 
@@ -157,6 +163,59 @@ class OktaGroupResolver:
         # beside, never instead of, whatever (possibly stale) success entry
         # is already there -- see the class docstring.
         self._failed_until: dict[str, float] = {}
+        # `still_here`'s own answers, kept apart from the group lists: a
+        # person the directory no longer has is a 404 on both calls, and
+        # only this one reads that as an answer rather than a failure.
+        self._standing: dict[str, tuple[float, bool]] = {}
+        self._standing_failed_until: dict[str, float] = {}
+
+    def still_here(self, email: str) -> bool | None:
+        """Whether the directory still has this person as someone who may
+        sign in: `GET /api/v1/users/{email}`, same token as the group
+        lookup. False for a person it does not know (404) or has
+        deactivated or suspended (`GONE_STATUSES`); True for any other
+        status; None when it could not say, which a caller must not read
+        as either. Cached like the group lists: an answer for `ttl_s`, a
+        failure for `failure_ttl_s`."""
+        email = email.lower()
+        now = self._now()
+        cached = self._standing.get(email)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        failed_until = self._standing_failed_until.get(email)
+        if failed_until is not None and failed_until > now:
+            return None
+
+        answer = self._fetch_standing(email)
+        if answer is None:
+            self._standing_failed_until[email] = now + self._failure_ttl_s
+        else:
+            self._standing[email] = (now + self._ttl_s, answer)
+            self._standing_failed_until.pop(email, None)
+        return answer
+
+    def _fetch_standing(self, email: str) -> bool | None:
+        url = f"https://{self._domain}/api/v1/users/{quote(email, safe='')}"
+        try:
+            resp = self._client.get(url, headers={"Authorization": f"SSWS {self._token}"})
+        except httpx.HTTPError as exc:
+            log.warning("directory lookup request failed: %r", exc)
+            return None
+        if resp.status_code == 404:
+            return False
+        if resp.status_code != 200:
+            log.warning("directory lookup failed (%s): %s", resp.status_code, resp.text[:200])
+            return None
+        try:
+            user = resp.json()
+        except ValueError as exc:
+            log.warning("malformed directory reply: %r", exc)
+            return None
+        status = user.get("status") if isinstance(user, dict) else None
+        if not isinstance(status, str):
+            log.warning("directory reply carried no status")
+            return None
+        return status not in GONE_STATUSES
 
     def groups_for(self, email: str) -> list[str] | None:
         raw = self.raw_groups_for(email)

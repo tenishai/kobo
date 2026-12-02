@@ -731,7 +731,7 @@ def _full_grant(client__mcp_oauth, fake_google, *, code: str = "google-code") ->
     assert authorize_resp.status_code == 302
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
 
-    fake_google.set_claims(code, {"email": EMAIL, "hd": WORKSPACE_DOMAIN})
+    fake_google.set_claims(code, {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": True})
     callback_resp = client__mcp_oauth.get(
         "/oauth/google/callback", params={"code": code, "state": state_jwt}
     )
@@ -758,7 +758,7 @@ def _code_grant(client__mcp_oauth, fake_google, *, code: str = "google-code"):
     verifier, challenge = _pkce_pair()
     assert _authorize(client__mcp_oauth, challenge=challenge).status_code == 302
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
-    fake_google.set_claims(code, {"email": EMAIL, "hd": WORKSPACE_DOMAIN})
+    fake_google.set_claims(code, {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": True})
     callback = client__mcp_oauth.get("/oauth/google/callback", params={"code": code, "state": state_jwt})
     assert callback.status_code == 302
     return _code_from_redirect(callback.headers["location"]), verifier
@@ -821,7 +821,7 @@ def test_hd_mismatch_in_callback_claims_403_even_with_a_valid_email(client__mcp_
     _, challenge = _pkce_pair()
     _authorize(client__mcp_oauth, challenge=challenge)
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
-    fake_google.set_claims("google-code-3", {"email": EMAIL, "hd": "not-" + WORKSPACE_DOMAIN})
+    fake_google.set_claims("google-code-3", {"email": EMAIL, "hd": "not-" + WORKSPACE_DOMAIN, "email_verified": True})
 
     resp = client__mcp_oauth.get(
         "/oauth/google/callback", params={"code": "google-code-3", "state": state_jwt}
@@ -835,7 +835,7 @@ def test_hd_absent_in_callback_claims_403(client__mcp_oauth, fake_google):
     _, challenge = _pkce_pair()
     _authorize(client__mcp_oauth, challenge=challenge)
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
-    fake_google.set_claims("google-code-4", {"email": EMAIL})  # no hd at all
+    fake_google.set_claims("google-code-4", {"email": EMAIL, "email_verified": True})  # no hd at all
 
     resp = client__mcp_oauth.get(
         "/oauth/google/callback", params={"code": "google-code-4", "state": state_jwt}
@@ -873,7 +873,7 @@ def test_pkce_verifier_mismatch_400(client__mcp_oauth, fake_google):
     _, challenge = _pkce_pair()
     _authorize(client__mcp_oauth, challenge=challenge)
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
-    fake_google.set_claims("google-code-5", {"email": EMAIL, "hd": WORKSPACE_DOMAIN})
+    fake_google.set_claims("google-code-5", {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": True})
     callback_resp = client__mcp_oauth.get(
         "/oauth/google/callback", params={"code": "google-code-5", "state": state_jwt}
     )
@@ -894,12 +894,112 @@ def test_pkce_verifier_mismatch_400(client__mcp_oauth, fake_google):
     assert resp.json() == {"error": "invalid_grant"}
 
 
+def test_an_unverified_email_in_callback_claims_403(client__mcp_oauth, fake_google):
+    """Gate (authentication): an address Google has not verified is refused at
+    sign-in even in the right domain; the email is the identity every gate reads."""
+    _, challenge = _pkce_pair()
+    _authorize(client__mcp_oauth, challenge=challenge)
+    state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
+    fake_google.set_claims("google-code-20", {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": False})
+
+    resp = client__mcp_oauth.get("/oauth/google/callback", params={"code": "google-code-20", "state": state_jwt})
+
+    assert resp.status_code == 403
+
+
+class _Directory:
+    """Stands where the room's directory resolver stands: `answer` is what it
+    says about everyone (True here, False gone, None could not say)."""
+
+    def __init__(self, answer: bool | None = True):
+        self.answer = answer
+
+    def still_here(self, email: str) -> bool | None:
+        return self.answer
+
+
+def test_a_refresh_asks_the_directory_whether_the_person_is_still_there(
+    app, client__mcp_oauth, fake_google, session_factory__mcp_oauth
+):
+    """Gate (authentication): Google is asked once, at sign-in, so each refresh
+    asks the directory. A person it no longer has is refused and their family
+    is ended for good; a directory that cannot answer refuses for now and
+    leaves the token usable; a person who is gone cannot sign in again."""
+    from types import SimpleNamespace
+
+    directory = _Directory()
+    app.state.clients = SimpleNamespace(groups=directory)
+    _, refresh_token, _ = _full_grant(client__mcp_oauth, fake_google, code="google-code-21")
+
+    def refresh(token: str):
+        return client__mcp_oauth.post(
+            "/oauth/token", data={"grant_type": "refresh_token", "refresh_token": token, "client_id": CLIENT_ID}
+        )
+
+    directory.answer = None
+    assert refresh(refresh_token).status_code == 503
+    directory.answer = True
+    newer = refresh(refresh_token)
+    assert newer.status_code == 200
+
+    directory.answer = False
+    gone = refresh(newer.json()["refresh_token"])
+    assert (gone.status_code, gone.json()) == (400, {"error": "invalid_grant"})
+    directory.answer = True
+    assert refresh(newer.json()["refresh_token"]).status_code == 400
+    family_id = verify(refresh_token, "refresh_token", CLIENT_ID)["family_id"]
+    with session_factory__mcp_oauth() as session:
+        reasons = {row.revoked_reason for row in session.query(MCPRefreshToken).filter_by(family_id=family_id)}
+    assert rt.LEFT_REASON in reasons and None not in reasons
+
+    directory.answer = False
+    _, challenge = _pkce_pair()
+    _authorize(client__mcp_oauth, challenge=challenge)
+    state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
+    fake_google.set_claims("google-code-22", {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": True})
+    again = client__mcp_oauth.get("/oauth/google/callback", params={"code": "google-code-22", "state": state_jwt})
+    assert again.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("reply", "here"),
+    [
+        (httpx.Response(200, json={"id": "00u1", "status": "ACTIVE"}), True),
+        (httpx.Response(200, json={"id": "00u1", "status": "PASSWORD_EXPIRED"}), True),
+        (httpx.Response(200, json={"id": "00u1", "status": "DEPROVISIONED"}), False),
+        (httpx.Response(200, json={"id": "00u1", "status": "SUSPENDED"}), False),
+        (httpx.Response(404, json={"errorCode": "E0000007"}), False),
+        (httpx.Response(500, text="oops"), None),
+        (httpx.Response(200, json={"id": "00u1"}), None),
+    ],
+    ids=["active", "password-expired", "deactivated", "suspended", "unknown", "directory-down", "no-status"],
+)
+def test_the_directory_says_whether_a_person_may_still_sign_in(reply, here):
+    """Gate (authentication): the directory's answer about one person. Gone is
+    an answer (deactivated, suspended, not known); a failure is not, and is
+    never read as either."""
+    from kobo_api.groups import OktaGroupResolver
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return reply
+
+    resolver = OktaGroupResolver(
+        "directory.example.com", "fake-token", {}, client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+
+    assert resolver.still_here("Person+tag@Example.com") is here
+    assert seen[0].url.raw_path == b"/api/v1/users/person%2Btag%40example.com"
+
+
 def test_redirect_uri_mismatch_at_token_endpoint_400(client__mcp_oauth, fake_google):
     """Gate (authentication): Redirect uri mismatch at token endpoint 400."""
     _, challenge = _pkce_pair()
     _authorize(client__mcp_oauth, challenge=challenge)
     state_jwt = fake_google.auth_url_calls[-1]["state_jwt"]
-    fake_google.set_claims("google-code-8", {"email": EMAIL, "hd": WORKSPACE_DOMAIN})
+    fake_google.set_claims("google-code-8", {"email": EMAIL, "hd": WORKSPACE_DOMAIN, "email_verified": True})
     callback_resp = client__mcp_oauth.get(
         "/oauth/google/callback", params={"code": "google-code-8", "state": state_jwt}
     )
@@ -1576,6 +1676,21 @@ def test_mcp_on_an_open_room_is_refused_unless_chosen():
     Config(mcp=mcp, iap_audience="/projects/1/global/backendServices/2")
 
 
+def test_a_room_with_mcp_on_and_no_signing_key_is_not_booted():
+    """Gate (authentication): with no signing key the MCP server signs with a
+    random key nobody chose, so a room behind a perimeter is refused at boot.
+    A room run open on purpose, and one with MCP off, are let through."""
+    mcp = {"oauth_client_id": "cid", "workspace_domain": "example.com", "issuer_base_url": "https://r.example.com"}
+    room = Config(mcp=mcp, iap_audience="/projects/1/global/backendServices/2")
+
+    assert "KOBO_MCP_JWT_KEY" in room.mcp_key_problem({})
+    assert room.mcp_key_problem({"KOBO_MCP_JWT_KEY": "c2V0"}) is None
+    named = room.model_copy(update={"mcp": room.mcp.model_copy(update={"jwt_key_env": "ROOM_OWN_MCP_KEY"})})
+    assert "ROOM_OWN_MCP_KEY" in named.mcp_key_problem({"KOBO_MCP_JWT_KEY": "c2V0"})
+    assert Config(mcp={**mcp, "allow_without_iap": True}).mcp_key_problem({}) is None
+    assert Config().mcp_key_problem({}) is None
+
+
 def test_auth_regime_names_each_accidental_opening():
     """Gate (authentication): Auth regime names each accidental opening."""
     line, problems = Config().auth_regime(resolver_configured=False)
@@ -1819,6 +1934,81 @@ def test_relay_forwards_a_signed_event_once_with_the_agent_header(tmp_path, rela
     assert str(forwarded.url) == "http://agent-clio.default.svc.cluster.local/slack/events"
     assert forwarded.headers["X-Kobo-Relay-Secret"] == RELAY_SECRET
     assert forwarded.content == body
+
+
+HOME = "T0HOME"
+HOME_ORG = "E0HOME"
+ELSEWHERE = "T0OTHER"
+
+
+def _installed(client, workspace_id: str = HOME) -> None:
+    """The relay row as an install leaves it: the workspace's id kept."""
+    from kobo_api.models import SlackRelayApp
+
+    with client.app.state.session_factory() as s:
+        s.get(SlackRelayApp, RELAY_ID).workspace_id = workspace_id
+        s.commit()
+
+
+@pytest.mark.parametrize(
+    ("envelope", "event", "handed_on"),
+    [
+        ({"team_id": HOME, "authorizations": [{"team_id": HOME}]}, {"user_team": HOME}, True),
+        ({"team_id": HOME, "authorizations": [{"team_id": HOME, "enterprise_id": HOME_ORG}]},
+         {"user_team": HOME_ORG, "source_team": HOME_ORG}, True),
+        ({}, {}, True),
+        ({"team_id": ELSEWHERE, "authorizations": [{"team_id": ELSEWHERE}]}, {}, False),
+        ({"team_id": HOME, "authorizations": [{"team_id": HOME}], "is_ext_shared_channel": True},
+         {"user_team": ELSEWHERE, "source_team": ELSEWHERE}, False),
+        ({"team_id": HOME, "authorizations": [{"team_id": HOME, "enterprise_id": HOME_ORG}]},
+         {"source_team": "E0OTHER"}, False),
+    ],
+    ids=["own-workspace", "own-organisation", "names-no-workspace", "another-install",
+         "another-company-in-a-shared-channel", "another-organisation"],
+)
+def test_relay_hands_on_only_what_came_from_the_apps_own_workspace(tmp_path, relay_forwards, envelope, event, handed_on):
+    """Authentication (relay): Slack's signature says a post is from Slack, not
+    whose it is. A signed event delivered for an install in another workspace,
+    or written by a person of another company in a shared channel, is answered
+    like any other and never reaches the agent; one that names no workspace
+    passes as before."""
+    import json as _json
+
+    client = _relay_room(tmp_path)
+    _installed(client)
+    body = _json.dumps({"type": "event_callback", "event_id": "Ev0100", **envelope,
+                        "event": {"type": "app_mention", "text": "hi", **event}}).encode()
+
+    answer = client.post(f"/slack/relay/{RELAY_ID}", content=body, headers=_signed(body))
+
+    assert answer.json() == {"accepted": True}
+    assert len(relay_forwards) == (1 if handed_on else 0)
+
+
+def test_relay_turns_away_a_click_and_a_command_from_another_workspace(tmp_path, relay_forwards):
+    """Authentication (relay): the two form addresses hold the same line. A
+    click or a slash command from another workspace gets the empty 200 Slack
+    wants and goes nowhere; the same from the app's own workspace is handed on."""
+    import json as _json
+
+    client = _relay_room(tmp_path)
+    _installed(client)
+
+    def click(team: str, trigger: str) -> bytes:
+        return _form({"payload": _json.dumps({"type": "block_actions", "trigger_id": trigger,
+                                               "team": {"id": team}, "user": {"id": "U1", "team_id": team}})})
+
+    def command(team: str, trigger: str) -> bytes:
+        return _form({"command": "/clio", "text": "hi", "team_id": team, "user_id": "U1", "trigger_id": trigger})
+
+    for path, body in (("actions", click(ELSEWHERE, "T1")), ("commands", command(ELSEWHERE, "T2"))):
+        answer = client.post(f"/slack/relay/{RELAY_ID}/{path}", content=body, headers=_signed(body))
+        assert (answer.status_code, answer.content) == (200, b"")
+    assert relay_forwards == []
+
+    for path, body in (("actions", click(HOME, "T3")), ("commands", command(HOME, "T4"))):
+        client.post(f"/slack/relay/{RELAY_ID}/{path}", content=body, headers=_signed(body))
+    assert len(relay_forwards) == 2
 
 
 def test_relay_is_absent_while_the_switch_is_off(tmp_path, relay_forwards):

@@ -11,6 +11,13 @@ All notable changes to kobo are documented here. The format follows
 - **A group menu opens with the groups you are in.** The Group menu on the create form and on "connect a repository" has a "Your groups" section first, then the room's other groups, each listed once. A group you could not create in is still shown and is greyed out, with a line saying why, where before it could be picked and the room refused it after the form was sent. `GET /api/catalog/groups` says for each group whether the caller is in it (`member`) and whether the create gate would allow it (`deployable`), from the same check the gate runs. A persona's Group menu shows an operator their own groups first.
 - **The room shows the groups you are in under your email.** In the bottom left corner, small, and listed in full in the account menu.
 
+### Security
+
+- **A person who has left the company loses their assistant's connection to the room.** Google was asked who a person is once, at sign-in, and the room's own tokens then renewed for up to thirty days without asking anyone. Every renewal now asks the directory about the person: one who is deactivated, suspended or no longer known is refused and their tokens are ended, so access runs out within fifteen minutes. A directory that cannot answer refuses for the moment and the next try works. A new sign-in by a person the directory no longer has is refused too. A room with no directory wired is as it was.
+- **A Google address that is not verified is refused at sign-in.** The Workspace domain was checked; whether Google had confirmed the address was not.
+- **An agent in Slack is woken only by its own workspace.** Slack's signature proves a post came from Slack, and the room checked nothing else. It kept the workspace an app was installed in and never read it. A message, button press or slash command that Slack marks as coming from another workspace, or from a person of another company in a shared channel, is now answered and goes no further. A post Slack does not mark that way passes as before.
+- **A room with its MCP server on does not boot without the signing key.** It fell back to a random key of its own, with a warning in the log, which signed everyone out at each restart. A room run open on a laptop (`mcp.allow_without_iap: true`) still may.
+
 ## [0.3.91] - 2026-12-01
 
 ### Added

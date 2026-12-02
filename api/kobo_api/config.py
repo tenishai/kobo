@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -870,6 +871,24 @@ class Config(BaseModel):
                 "set mcp.allow_without_iap: true to run it open on purpose"
             )
         return self
+
+    def mcp_key_problem(self, environ: Mapping[str, str]) -> str | None:
+        """Why this room must not boot with its MCP server on, or None.
+
+        Without the signing key the server signs with a random key of its
+        own (`kobo_api.mcp.jwt.signing_key`): every restart signs everyone
+        out, two replicas refuse each other's tokens, and nobody chose the
+        key. That is for a room run open on a laptop
+        (`mcp.allow_without_iap`), which is the one case let through."""
+        if not self.mcp_enabled or self.mcp.allow_without_iap:
+            return None
+        if environ.get(self.mcp.jwt_key_env):
+            return None
+        return (
+            f"the MCP server is on (mcp.oauth_client_id is set) but {self.mcp.jwt_key_env} "
+            "is not set: its tokens would be signed with a random key that changes at "
+            "every restart. Set it to a base64 key of 32 bytes or more"
+        )
 
     def auth_regime(self, *, resolver_configured: bool) -> tuple[str, list[str]]:
         """One line saying who this room lets in, and the list of ERRORs a

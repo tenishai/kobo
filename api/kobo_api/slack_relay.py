@@ -425,6 +425,57 @@ def _bare(status: int) -> Response:
     return Response(status_code=status)
 
 
+# --- whose workspace --------------------------------------------------------------
+#
+# Slack's signature says a post came from Slack for this app. It does not say
+# the post came from the workspace the app was installed in, or from a person
+# who belongs to it: a channel shared with another company carries that
+# company's people, and they can mention the agent like anyone else. The row
+# has kept the workspace's id since the install (`workspace_id`), and these
+# read it. Each needs Slack to say the post is from somewhere else; a post
+# that names no workspace, and a row from before the id was kept, pass as
+# they always did.
+
+
+def _ids(*values: object) -> set[str]:
+    return {value for value in values if isinstance(value, str) and value}
+
+
+def _elsewhere(row: SlackRelayApp, named: set[str], also_home: set[str] | None = None) -> bool:
+    """Whether Slack named workspaces for this post and none is the app's own.
+    `also_home` is whatever else counts as home (the company's organisation
+    id, which is how a large company's own people are marked)."""
+    home = row.workspace_id
+    return bool(home) and bool(named) and not named & ({home} | (also_home or set()))
+
+
+def event_from_elsewhere(row: SlackRelayApp, envelope: dict) -> bool:
+    """An event the agent should not be handed: one delivered for an install
+    in another workspace, or written by a person from another company
+    (`user_team`, or `source_team`, which Slack sets on a shared channel's
+    posts). `authorizations` is the install the event was delivered for."""
+    listed = envelope.get("authorizations")
+    installs = [a for a in listed if isinstance(a, dict)] if isinstance(listed, list) else []
+    if _elsewhere(row, _ids(envelope.get("team_id"), *(a.get("team_id") for a in installs))):
+        return True
+    event = envelope.get("event")
+    if not isinstance(event, dict):
+        return False
+    author = _ids(event.get("user_team")) or _ids(event.get("source_team"))
+    return _elsewhere(row, author, _ids(*(a.get("enterprise_id") for a in installs)))
+
+
+def click_from_elsewhere(row: SlackRelayApp, payload: dict) -> bool:
+    """A click whose workspace and whose person are both somewhere else."""
+    team = payload.get("team") if isinstance(payload.get("team"), dict) else {}
+    user = payload.get("user") if isinstance(payload.get("user"), dict) else {}
+    return _elsewhere(row, _ids(team.get("id"), user.get("team_id")))
+
+
+def _turned_away(row: SlackRelayApp, what: str) -> None:
+    log.warning("slack relay: %s from outside the workspace of agent %s was not handed on", what, row.agent_name)
+
+
 # --- routes ---------------------------------------------------------------------
 
 
@@ -492,6 +543,12 @@ async def relay(
 
     if not signed:
         return _bare(401)
+
+    # Answered like any other event: Slack is owed its 200, and the sender
+    # learns nothing about the room from the difference.
+    if event_from_elsewhere(row, envelope):
+        _turned_away(row, "an event")
+        return JSONResponse({"accepted": True})
 
     event_id = envelope.get("event_id")
     if isinstance(event_id, str) and event_id and dedupe.seen(relay_id, event_id):
@@ -580,7 +637,12 @@ async def relay_action(
         return _bare(400)
     if not isinstance(payload, dict):
         return _bare(400)
-    if payload.get("type") != ACTION_TYPE or _repeated(relay_id, payload.get("trigger_id")):
+    if payload.get("type") != ACTION_TYPE:
+        return _bare(200)
+    if click_from_elsewhere(row, payload):
+        _turned_away(row, "a click")
+        return _bare(200)
+    if _repeated(relay_id, payload.get("trigger_id")):
         return _bare(200)
     if url is None:
         log.warning("slack relay: no agent endpoint template; click for agent %s dropped", row.agent_name)
@@ -609,6 +671,9 @@ async def relay_command(
     row, form, url = admitted
     if not form.get("command"):
         return _bare(400)
+    if _elsewhere(row, _ids(form.get("team_id"))):
+        _turned_away(row, "a command")
+        return _bare(200)
     if _repeated(relay_id, form.get("trigger_id")):
         return _bare(200)
     if url is None:
