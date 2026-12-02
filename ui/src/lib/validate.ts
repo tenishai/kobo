@@ -283,8 +283,8 @@ export function personaGroups<T extends { team: string; builtin?: boolean }>(
  *
  * A caller's own groups come from whoami (config names, the same names the
  * create form's Group select lists). An operator may file anywhere, so it
- * is every group the room has named, then any of their own the room does
- * not list. The server's team gate is still the real check.
+ * is their own groups first, then every other group the room has named.
+ * The server's team gate is still the real check.
  */
 export function personaTeamOptions(
   whoami: { operator: boolean; groups: string[] } | undefined,
@@ -295,5 +295,30 @@ export function personaTeamOptions(
     return own;
   }
   const named = (roomGroups ?? []).filter((g) => g.kind !== "shared").map((g) => g.name);
-  return [...named, ...own.filter((g) => !named.includes(g))];
+  return [...own, ...named.filter((g) => !own.includes(g))];
+}
+
+/** One row of a group menu, as `GET /api/catalog/groups` sends it. */
+type GroupRow = { name: string; kind: string; member?: boolean; deployable?: boolean };
+
+/**
+ * A group menu's sections, for the create and connect forms: the person's
+ * own groups first, then every other group by kind, each group once. A row
+ * the server marks not `deployable` is shown greyed out (`closed`): people
+ * see which groups the room has, and pick only one of their own. Never
+ * includes the commons, which is not a place to create an agent.
+ */
+export function groupMenu<T extends GroupRow>(
+  groups: T[] | undefined,
+): { yours: T[]; others: { label: string; options: T[] }[]; closed: boolean } {
+  const rows = (groups ?? []).filter((g) => g.kind !== "shared");
+  const yours = rows.filter((g) => g.member === true);
+  const rest = rows.filter((g) => g.member !== true);
+  const others = [
+    { label: "Non-engineering groups", kind: "non-engineering" },
+    { label: "Engineering groups", kind: "engineering" },
+  ]
+    .map(({ label, kind }) => ({ label, options: rest.filter((g) => g.kind === kind) }))
+    .filter((section) => section.options.length > 0);
+  return { yours, others, closed: rest.some((g) => g.deployable === false) };
 }

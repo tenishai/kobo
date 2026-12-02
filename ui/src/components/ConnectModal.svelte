@@ -51,7 +51,7 @@
   } from "../lib/queries";
   import { navigate } from "../lib/router.svelte";
   import { toast } from "../lib/toast.svelte";
-  import { validateName } from "../lib/validate";
+  import { groupMenu, validateName } from "../lib/validate";
 
   let { open, onclose }: { open: boolean; onclose: () => void } = $props();
 
@@ -110,12 +110,9 @@
   const sharedGroupOptions = $derived(
     (groups.data ?? []).filter((g) => g.kind === "shared"),
   );
-  const engineeringGroupOptions = $derived(
-    (groups.data ?? []).filter((g) => g.kind === "engineering"),
-  );
-  const nonEngineeringGroupOptions = $derived(
-    (groups.data ?? []).filter((g) => g.kind === "non-engineering"),
-  );
+  // The person's own groups first, then the rest by kind, each group once;
+  // a group they may not connect into is listed greyed out.
+  const groupSections = $derived(groupMenu(groups.data));
   // Whether the group question has been answered, which a room with no
   // groups configured answers by having none. Gated on the list having
   // actually arrived: while it is still loading there are no options to
@@ -668,23 +665,30 @@
             (groupValue = (event.currentTarget as HTMLSelectElement).value)}
         >
           <option value="" disabled>Choose a group</option>
-
-          {#if nonEngineeringGroupOptions.length > 0}
-            <optgroup label="Non-engineering groups">
-              {#each nonEngineeringGroupOptions as group (group.name)}
+          {#if groupSections.yours.length > 0}
+            <optgroup label="Your groups">
+              {#each groupSections.yours as group (group.name)}
                 <option value={group.name}>{group.name}</option>
               {/each}
             </optgroup>
           {/if}
-          {#if engineeringGroupOptions.length > 0}
-            <optgroup label="Engineering groups">
-              {#each engineeringGroupOptions as group (group.name)}
-                <option value={group.name}>{group.name}</option>
+          {#each groupSections.others as section (section.label)}
+            <optgroup label={section.label}>
+              {#each section.options as group (group.name)}
+                <option value={group.name} disabled={group.deployable === false}>
+                  {group.name}
+                </option>
               {/each}
             </optgroup>
-          {/if}
+          {/each}
         </select>
         <p class="field__help">Who owns this agent.</p>
+        {#if groupSections.closed}
+          <p class="field__help">
+            You can connect an agent into a group you are in. The other groups
+            are listed so you can see them.
+          </p>
+        {/if}
       {/if}
     </div>
 

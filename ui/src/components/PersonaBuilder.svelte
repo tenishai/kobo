@@ -141,6 +141,8 @@
   const roomGroups = createQuery(() => ({ ...groupsQuery(), enabled: isOperator }));
   const myGroups = $derived((whoami.data?.groups ?? []).filter((g) => g !== SHARED_TEAM));
   const teamOptions = $derived(personaTeamOptions(whoami.data, roomGroups.data));
+  /** What an admin may file under beyond their own groups. */
+  const otherTeams = $derived(teamOptions.filter((t) => !myGroups.includes(t)));
   /** `null` asks the person to choose. */
   const suggestedTeam = $derived(
     whoami.isPending
@@ -494,9 +496,22 @@
             (teamOverride = (event.currentTarget as HTMLSelectElement).value)}
         >
           <option value="" disabled>Choose a group</option>
-          {#each teamOptions as team (team)}
-            <option value={team}>{team}</option>
-          {/each}
+          {#if otherTeams.length > 0 && myGroups.length > 0}
+            <optgroup label="Your groups">
+              {#each myGroups as team (team)}
+                <option value={team}>{team}</option>
+              {/each}
+            </optgroup>
+            <optgroup label="Other groups">
+              {#each otherTeams as team (team)}
+                <option value={team}>{team}</option>
+              {/each}
+            </optgroup>
+          {:else}
+            {#each teamOptions as team (team)}
+              <option value={team}>{team}</option>
+            {/each}
+          {/if}
           <option value={SHARED_TEAM}>{personaGroupLabel(SHARED_TEAM)}</option>
         </select>
         <p class="field__help">

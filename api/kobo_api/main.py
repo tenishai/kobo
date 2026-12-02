@@ -1921,6 +1921,24 @@ def _namespace_in_the_way(app: FastAPI, name: str) -> tuple[str, str] | None:
     return NAMESPACE_IN_USE, f"Something outside this room already uses the name {name}."
 
 
+def _any_group_open(request: Request, cfg: Config) -> bool:
+    """Whether this caller may put a new agent in any configured group: a
+    room with no perimeter has no identity to check, and an admin may assign
+    any group. Everyone else creates only in a group they belong to
+    (`_caller_groups`). The create gate and the groups menu both read these
+    two, so the menu never offers a group the gate would refuse."""
+    return not cfg.iap_audience or _is_admin(request)
+
+
+def _caller_groups(app: FastAPI, request: Request) -> list[str] | None:
+    """The caller's own configured groups, or None when the directory could
+    not say (no resolver, or it failed): None grants nothing."""
+    email = (getattr(request.state, "iap_email", None) or "").lower()
+    clients: Clients | None = app.state.clients
+    resolver = clients.groups if clients is not None else None
+    return resolver.groups_for(email) if resolver is not None else None
+
+
 def _group_choice_block(
     app: FastAPI, request: Request, cfg: Config, group_name: str | None
 ) -> JSONResponse | None:
@@ -1988,27 +2006,23 @@ def _group_choice_block(
             {"error": f"unknown group: {group_name!r}"}, status_code=422
         )
 
-    if cfg.iap_audience and group_name != SHARED_GROUP:
-        email = (getattr(request.state, "iap_email", None) or "").lower()
-        if not _is_admin(request):
-            clients: Clients | None = app.state.clients
-            resolver = clients.groups if clients is not None else None
-            caller_groups = resolver.groups_for(email) if resolver is not None else None
-            if caller_groups is None:
-                return JSONResponse(
-                    {
-                        "error": (
-                            "Group membership could not be confirmed "
-                            "right now. Try again shortly."
-                        )
-                    },
-                    status_code=403,
-                )
-            if group_name not in caller_groups:
-                return JSONResponse(
-                    {"error": f"You are not a member of {group_name}."},
-                    status_code=403,
-                )
+    if group_name != SHARED_GROUP and not _any_group_open(request, cfg):
+        caller_groups = _caller_groups(app, request)
+        if caller_groups is None:
+            return JSONResponse(
+                {
+                    "error": (
+                        "Group membership could not be confirmed "
+                        "right now. Try again shortly."
+                    )
+                },
+                status_code=403,
+            )
+        if group_name not in caller_groups:
+            return JSONResponse(
+                {"error": f"You are not a member of {group_name}."},
+                status_code=403,
+            )
 
     return None
 
@@ -4041,15 +4055,33 @@ def create_app(
     # then every non-engineering entry (config order preserved) -- the UI
     # sections purely on `kind` regardless, but a stable grouped payload
     # keeps the wire shape readable on its own.
+    #
+    # Each row also says where this caller stands: `member` (they are in the
+    # group) and `deployable` (the create gate would let them put a new agent
+    # there). The menus list a person's own groups first and show the rest
+    # greyed out; both flags come from the two helpers `_group_choice_block`
+    # reads, so the menu and the gate cannot disagree. A directory that could
+    # not answer marks no group as theirs, which is what the gate does too.
     @app.get("/api/catalog/groups")
-    def catalog_groups() -> dict:
+    def catalog_groups(request: Request) -> dict:
         cfg: Config = app.state.config
         engineering = [g for g in cfg.groups if g.kind == "engineering"]
         non_engineering = [g for g in cfg.groups if g.kind == "non-engineering"]
+        open_all = _any_group_open(request, cfg)
+        own = set(_caller_groups(app, request) or [])
         return {
-            "groups": [{"name": SHARED_GROUP, "kind": "shared"}]
-            + [{"name": g.name, "kind": g.kind} for g in engineering]
-            + [{"name": g.name, "kind": g.kind} for g in non_engineering]
+            "groups": [
+                {"name": SHARED_GROUP, "kind": "shared", "member": True, "deployable": True}
+            ]
+            + [
+                {
+                    "name": g.name,
+                    "kind": g.kind,
+                    "member": g.name in own,
+                    "deployable": open_all or g.name in own,
+                }
+                for g in [*engineering, *non_engineering]
+            ]
         }
 
     # --- Group requests (shared-group + group-requests wave) ----------------

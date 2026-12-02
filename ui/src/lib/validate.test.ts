@@ -309,12 +309,12 @@ describe("personaTeamOptions", () => {
     ).toEqual(["qa", "sre"]);
   });
 
-  it("is every named group for an operator, then any of their own the room does not list", () => {
-    expect(personaTeamOptions({ operator: true, groups: ["ops"] }, ROOM)).toEqual([
-      "sre",
+  it("is an operator's own groups first, then every other named group", () => {
+    expect(personaTeamOptions({ operator: true, groups: ["qa", "ops"] }, ROOM)).toEqual([
       "qa",
-      "design",
       "ops",
+      "sre",
+      "design",
     ]);
   });
 

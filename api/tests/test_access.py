@@ -483,6 +483,41 @@ def test_resolver_down_member_create_is_403_with_honest_copy(
     assert "—" not in response.json()["error"]
 
 
+def test_the_groups_menu_marks_what_the_create_gate_would_allow(
+    session_factory__web_visibility, consent_config, fake_storage
+):
+    """Gate (visibility): the groups menu marks exactly what the create gate allows.
+
+    The create and connect forms list a person's own groups first and grey
+    out the rest, from `member` and `deployable` on each row. A row the menu
+    offered and the gate refused, or the reverse, is the bug this guards.
+    """
+    private_key, jwk = _generate_jwk()
+
+    def menu(resolver, email):
+        client = _consent_client(
+            session_factory__web_visibility, consent_config, fake_storage,
+            groups_resolver=resolver, iap_jwks_fetcher=_fetcher(jwk),
+        )
+        rows = client.get(
+            "/api/catalog/groups", headers=_headers(private_key, email=email)
+        ).json()["groups"]
+        return {r["name"]: (r["member"], r["deployable"]) for r in rows if r["kind"] != "shared"}
+
+    member = menu(FakeGroupResolver({MEMBER_EMAIL: ["payments-eng"]}), MEMBER_EMAIL)
+    assert member["payments-eng"] == (True, True)
+    assert member["growth"] == (False, False)
+
+    # An admin may assign any group; their own still come first in the menu.
+    admin = menu(FakeGroupResolver({OPERATOR_EMAIL: ["growth"]}), OPERATOR_EMAIL)
+    assert admin["growth"] == (True, True)
+    assert admin["payments-eng"] == (False, True)
+
+    # A directory that cannot answer grants nothing, as the gate does.
+    down = menu(FakeGroupResolver(down=True), MEMBER_EMAIL)
+    assert set(down.values()) == {(False, False)}
+
+
 def test_member_connecting_into_a_group_they_are_not_in_is_403_verbatim(
     session_factory__web_visibility, consent_config, fake_storage
 ):
