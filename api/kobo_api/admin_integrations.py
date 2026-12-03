@@ -225,6 +225,13 @@ AUTH_KINDS = {
     # Okta (2026-11-16): an API token and the organization's domain. The gateway's own
     # `okta` handler reads the pair from a Secret; no vendor MCP server, nothing leased.
     "okta_token": "an Okta API token and the organization's domain, read by the gateway's own Okta tools",
+    # Any MCP server (2026-12-02): its HTTPS address and one bearer token for the room, kept
+    # by the permission service and leased to each agent's call. The connection names an
+    # owner and says the server keeps its own audit log; nothing connects without both.
+    "mcp_server": "an MCP server you name by its HTTPS address, with one token for the room and a named owner",
+    # Amplitude (2026-12-02): a service account (client id and secret) the permission service
+    # exchanges for a short-lived token per agent. Read-only at the vendor.
+    "amplitude_service_account": "an Amplitude service account the permission service exchanges for short-lived read tokens",
 }
 DATADOG_AUTH = "datadog_service_account"
 GITHUB_AUTH = room_credentials.GITHUB_AUTH
@@ -323,6 +330,26 @@ OKTA_DOMAIN_KEY = "DOMAIN"
 _OKTA_DOMAIN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\.(?:okta|oktapreview|okta-emea)\.com$")
 # Kinds the gateway serves from a handler built into it: no target to write or remove.
 HANDLER_AUTHS = frozenset({OKTA_AUTH})
+# Kinds whose credential the permission service keeps for itself and hands out as a lease
+# (2026-12-02): the target is `<id>-mcp`, which the gateway leases by its name, each call
+# carries the lease's `TOKEN`, and the catalog fetch asks the service for one too
+# (`catalog_token_provider = "lease:<id>"`). The room holds nothing of the credential.
+MCP_SERVER_AUTH = "mcp_server"
+AMPLITUDE_AUTH = "amplitude_service_account"
+LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH})
+LEASED_CREDENTIAL_KEY = "TOKEN"
+LEASE_CATALOG_PREFIX = "lease:"
+MCP_VENDOR = gateway_lane.MCP_VENDOR
+AMPLITUDE_VENDOR = "amplitude"
+AMPLITUDE_SECRET_KEY = "CLIENT_SECRET"
+AMPLITUDE_DEFAULT_REGION = "us"
+# Amplitude's hosted MCP server by data region, without the `/mcp` the gateway adds.
+AMPLITUDE_ADDRESSES = {"us": "https://mcp.amplitude.com", "eu": "https://mcp.eu.amplitude.com"}
+AMPLITUDE_SCOPE = "amplitude:read"
+# What an MCP server's connection is called everywhere (the row, the permission service, the
+# gateway's `<id>-mcp` target, the `<id>:read` scope): the slug of its name.
+_SERVER_ID = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+MCP_TOOLS_PAGES = 20
 MODELS_PROVIDER_BEDROCK = model_providers.PROVIDER_BEDROCK
 BEDROCK_DEFAULT_REGION = cloud_access.BEDROCK_DEFAULT_REGION
 BEDROCK_AUTHS = frozenset({"aws_role", "aws_spoke"})
@@ -409,6 +436,21 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
                                  "(okta.com, oktapreview.com or okta-emea.com; not the -admin address, not a custom domain)")
         if not secrets.get(SECRET_KEY, "").strip():
             raise ConnectRefused("Okta needs an API token, made in its admin console under Security, API, Tokens")
+    if auth == MCP_SERVER_AUTH:
+        if not secrets.get(SECRET_KEY, "").strip():
+            raise ConnectRefused("an MCP server needs the token the room calls it with")
+        if not _EMAIL.match(identity.get("owner", "").strip()):
+            raise ConnectRefused("an MCP server needs a named owner: the email address of the person who answers for it")
+        if identity.get("audit_log", "").strip().lower() not in ("yes", "true"):
+            raise ConnectRefused("an MCP server connects only when it keeps its own audit log of the calls it takes; "
+                                 "confirm that it does")
+    if auth == AMPLITUDE_AUTH:
+        if not (identity.get("client_id", "").strip() and secrets.get(AMPLITUDE_SECRET_KEY, "").strip()):
+            raise ConnectRefused("Amplitude needs a service account's client id and its secret "
+                                 "(made in Amplitude under Settings, Service accounts)")
+        region = identity.get("region", "").strip()
+        if region and region not in AMPLITUDE_ADDRESSES:
+            raise ConnectRefused(f"{region!r} is not an Amplitude data region; one of {', '.join(sorted(AMPLITUDE_ADDRESSES))}")
     if auth == SLACK_AUTH:
         try:
             room_credentials.values_from_form(room_credentials.SLACK_VENDOR, identity, secrets)
@@ -588,7 +630,72 @@ def probe_bearer_mcp(name: str, address: str, token: str) -> None:
     _probe_mcp(name, address, f"Bearer {token}", "the service account API key")
 
 
+def _mcp_answer(raw: str, request_id: int) -> dict | None:
+    """The JSON-RPC answer to one request, from a JSON body or whichever
+    `data:` line of an event stream carries its id; None when there is none."""
+    bodies = [line[5:].strip() for line in raw.splitlines() if line.startswith("data:")] or [raw]
+    for body in bodies:
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and parsed.get("id") == request_id:
+            return parsed
+    return None
+
+
+def list_mcp_tools(name: str, address: str, token: str) -> list[dict[str, Any]]:
+    """The tools an MCP server lists to the token, asked the way the gateway
+    will: `initialize` and then `tools/list` at the address with `/mcp` on
+    the end, the token as a Bearer. A refused token, a server that is not
+    there and one that lists nothing readable each refuse the connect in one
+    sentence. A redirect is never followed, so the token goes to the address
+    named and nowhere else. The token is never logged."""
+    url = f"{address}{MCP_SUFFIX}"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+
+    def post(body: dict[str, Any]) -> httpx.Response:
+        try:
+            return httpx.post(url, json=body, timeout=BASIC_PROBE_TIMEOUT_S, headers=headers, follow_redirects=False)
+        except httpx.HTTPError as exc:
+            raise ConnectRefused(f"{name} at {url} could not be reached from the room "
+                                 f"({exc.__class__.__name__}); nothing was connected") from exc
+
+    resp = post({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                 "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kobo", "version": "0"}}})
+    if resp.status_code in (401, 403):
+        raise ConnectRefused(f"{name} did not accept the token (HTTP {resp.status_code}); nothing was connected")
+    if resp.status_code != 200:
+        raise ConnectRefused(f"{name} answered HTTP {resp.status_code} at {url}; the room and its gateway reach an MCP "
+                             "server at its address with /mcp on the end; nothing was connected")
+    if session_id := resp.headers.get("Mcp-Session-Id"):
+        headers["Mcp-Session-Id"] = session_id
+    post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    tools: list[dict[str, Any]] = []
+    cursor: str | None = None
+    for page in range(MCP_TOOLS_PAGES):
+        request_id = 2 + page
+        resp = post({"jsonrpc": "2.0", "id": request_id, "method": "tools/list", "params": {"cursor": cursor} if cursor else {}})
+        answer = _mcp_answer(resp.text, request_id) if resp.status_code == 200 else None
+        result = answer.get("result") if answer else None
+        if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+            raise ConnectRefused(f"{name} took the token but did not list its tools (HTTP {resp.status_code}); nothing was connected")
+        tools.extend(t for t in result["tools"] if isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"])
+        cursor = result.get("nextCursor") if isinstance(result.get("nextCursor"), str) else None
+        if not cursor:
+            break
+    return tools
+
+
+def read_only(tool: dict[str, Any]) -> bool:
+    """Whether a listed tool says it changes nothing (`annotations.readOnlyHint`).
+    A tool that does not say is taken to write."""
+    annotations = tool.get("annotations")
+    return isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
+
+
 _basic_probe = probe_basic_mcp  # tests swap these for recorders
+_mcp_tools = list_mcp_tools
 _bearer_probe = probe_bearer_mcp
 # Token vendors whose MCP server is asked before a Bearer key is kept (the others have no
 # server to ask, or their own connect path).
@@ -683,6 +790,51 @@ def github_write_target_spec(row: AdminIntegration) -> dict[str, Any]:
     return spec
 
 
+def _leased_target_spec(row: AdminIntegration, address: str) -> dict[str, Any]:
+    """What every target of a `LEASED_AUTHS` connection carries: untrusted,
+    flagged, one session per persona, and `service-token` auth, so each
+    agent's call carries the token the permission service leased it and the
+    catalog fetch asks the service for one of its own."""
+    return {
+        "transport": "http",
+        "address": address,
+        "trust": "untrusted",
+        "on_untrusted": "flag",
+        "identity": "none",
+        "session": "per-persona",
+        "auth_method": "service-token",
+        "credential_key": LEASED_CREDENTIAL_KEY,
+        "client_name": "liminal-gateway",
+        "catalog_token_provider": f"{LEASE_CATALOG_PREFIX}{row.id}",
+    }
+
+
+def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
+    """The target for an MCP server an admin connected by its address. The
+    tools the server marked read-only when it was connected sit behind
+    `<id>:read`; every other tool, and any it adds later, behind `<id>:write`.
+    The agent's name rides each call as a header (`identity = "forward"`):
+    the room shares one token, so that header is how the server's own log
+    tells agents apart. It is not signed."""
+    spec = row.spec or {}
+    read, write = gateway_lane.server_scopes(row.id)
+    out = _leased_target_spec(row, spec.get("address", ""))
+    out["identity"] = "forward"
+    out["required_scope"] = write
+    out["tool_scopes"] = dict.fromkeys((spec.get("tools") or {}).get("read") or [], read)
+    return out
+
+
+def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
+    """The target for Amplitude's hosted MCP server: every tool behind the one
+    read scope. The service account is read-only at the vendor, which is the
+    outer wall."""
+    spec = row.spec or {}
+    out = _leased_target_spec(row, spec.get("address") or AMPLITUDE_ADDRESSES[AMPLITUDE_DEFAULT_REGION])
+    out["required_scope"] = AMPLITUDE_SCOPE
+    return out
+
+
 def extra_live_targets(row: AdminIntegration) -> dict[str, dict[str, Any]]:
     """Further targets a row puts on the gateway beside `live_target_spec`'s,
     by name: a GitHub connection's `<id>-mcp-write` (kobo#365); nothing for
@@ -701,6 +853,10 @@ def live_target_spec(row: AdminIntegration) -> dict[str, Any] | None:
         return datadog_target_spec(row)
     if auth == GITHUB_AUTH:
         return github_target_spec(row)
+    if auth == MCP_SERVER_AUTH:
+        return mcp_server_target_spec(row)
+    if auth == AMPLITUDE_AUTH:
+        return amplitude_target_spec(row)
     if auth in TOKEN_AUTHS:
         return target_spec(row)
     return None
@@ -801,9 +957,9 @@ def _without_stanza(text: str, target_name: str) -> str:
 
 
 def gateway_target_name(row: AdminIntegration) -> str:
-    """What the gateway calls this row's target: the MCP name for a Datadog
-    connection through the permission service, the row id otherwise."""
-    return mcp_target_name(row.id) if (row.spec or {}).get("auth") in MCP_AUTHS else row.id
+    """What the gateway calls this row's target: the MCP name for a connection
+    whose calls carry a lease from the permission service, the row id otherwise."""
+    return mcp_target_name(row.id) if (row.spec or {}).get("auth") in MCP_AUTHS | LEASED_AUTHS else row.id
 
 
 def _admin(clients: Clients | None):
@@ -952,6 +1108,7 @@ def _gateway_pr(
     aws = (row.spec or {}).get("auth") == "aws_role"
     datadog = (row.spec or {}).get("auth") == DATADOG_AUTH
     github_app = (row.spec or {}).get("auth") == GITHUB_AUTH
+    leased = (row.spec or {}).get("auth") in LEASED_AUTHS
     target_name = gateway_target_name(row)
 
     def edit(workdir: Path) -> bool:
@@ -964,7 +1121,8 @@ def _gateway_pr(
             stripped = _without_stanza(current, target_name)
             if github_app:
                 stripped = _without_stanza(stripped, mcp_write_target_name(row.id))
-            stanza = datadog_target_stanza(row) if datadog else github_target_stanza(row) if github_app else target_stanza(row)
+            stanza = (datadog_target_stanza(row) if datadog else github_target_stanza(row) if github_app
+                      else _render_stanza(row, target_name, live_target_spec(row) or {}) if leased else target_stanza(row))
             updated = stripped if remove else stripped.rstrip("\n") + "\n" + stanza
         if updated == current:
             return False
@@ -998,6 +1156,15 @@ def _gateway_pr(
             f"and issue-creating tools to `{GITHUB_WRITE_SCOPE}` and merge and delete to `{GITHUB_NEVER_SCOPE}`, which no "
             f"lane grants. The catalog fetch carries an installation token the gateway mints from its own App "
             f"(`catalog_token_provider = \"{GITHUB_MCP_CATALOG_PROVIDER}\"`). Needs the gateway on liminal 0.9.2 or later. "
+            f"Serves after this merges and the gateway rolls."
+        )
+    elif leased:
+        what = "target"
+        added = (
+            f"Adds the `{target_name}` target: {row.name}'s MCP server at {(row.spec or {}).get('address', '')}. "
+            f"Each agent's calls carry a token leased from the permission service (`service-token`, "
+            f"`{LEASED_CREDENTIAL_KEY}`), and the catalog fetch asks the service for one "
+            f"(`catalog_token_provider = \"{LEASE_CATALOG_PREFIX}{row.id}\"`). The gateway holds no secret for it. "
             f"Serves after this merges and the gateway rolls."
         )
     else:
@@ -1875,6 +2042,143 @@ def _connect_okta(
     return row
 
 
+def server_id(name: str) -> str:
+    """The id an MCP server's connection goes by, from the name the admin gave it."""
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]", "-", name.strip().lower())).strip("-")
+
+
+def _service_knows(bab, vendor: str, what: str, actor: str) -> None:
+    """Refuse a kind the permission service is too old to keep a credential
+    for, before the room asks anyone anything."""
+    try:
+        known = any(v.get("vendor") == vendor for v in bab.vendors(actor))
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was connected") from exc
+    if not known:
+        raise ConnectRefused(f"this room's permission service does not keep {what} yet; it needs a newer version first")
+
+
+def _check_server_id(session: Session, bab, integration_id: str, name: str, actor: str) -> None:
+    """Refuse a name whose id would land on something else: another kind of
+    connection, a vendor the permission service knows, or the id an agent's
+    own slice of a connection goes by (`<connection>-<agent>`)."""
+    if not _SERVER_ID.match(integration_id):
+        raise ConnectRefused(f"{name!r} cannot name an MCP server: use 2 to 40 letters, digits, spaces or hyphens, "
+                             "starting with a letter (it becomes the name of its tools)")
+    taken = f"the name {name!r} is taken: {{}}; give the server another name"
+    row = session.get(AdminIntegration, integration_id)
+    if row is not None and (row.spec or {}).get("auth") != MCP_SERVER_AUTH:
+        raise ConnectRefused(taken.format(f"the room already holds {row.name} as {integration_id}"))
+    if any(v.get("vendor") == integration_id for v in bab.vendors(actor)):
+        raise ConnectRefused(taken.format(f"{integration_id} is a vendor the room connects its own way"))
+    for held in bab.integrations(actor):
+        if held.get("integration") == integration_id and held.get("vendor") != MCP_VENDOR:
+            raise ConnectRefused(taken.format(f"the permission service holds a {held.get('vendor')} connection as {integration_id}"))
+    for other in admin_store.list_integrations(session):
+        if (other.spec or {}).get("auth") == GITHUB_AUTH and integration_id.startswith(f"{other.id}-"):
+            raise ConnectRefused(taken.format(f"ids that start with {other.id}- belong to agents' own repository sets"))
+
+
+def _connect_mcp_server(
+    session: Session, clients: Clients | None, config: Config, bab, *, name: str, base_access: str, address: str,
+    actor: str, identity: dict[str, str], secrets: dict[str, str],
+) -> AdminIntegration:
+    """Any MCP server, by its address. The room asks the server for its tools
+    with the token, so a token it refuses is kept nowhere; the permission
+    service keeps the token and leases it; the gateway gets one target, the
+    tools the server marks read-only behind one scope and the rest behind
+    another. The row carries the owner and the tool lists as they stood."""
+    if bab is None:
+        raise ConnectRefused("an MCP server needs the permission service, which keeps its token and decides what each "
+                             "agent may use; turn Access on first")
+    _service_knows(bab, MCP_VENDOR, "MCP servers", actor)
+    address = gateway_address(address)
+    if not address.startswith("https://") or len(address) <= len("https://"):
+        raise ConnectRefused("an MCP server is reached over HTTPS: give its address starting with https:// "
+                             "(the room and its gateway call it with /mcp on the end)")
+    integration_id = server_id(name)
+    _check_server_id(session, bab, integration_id, name, actor)
+    token = secrets[SECRET_KEY].strip()
+    owner = identity["owner"].strip()
+    tools = _mcp_tools(name, address, token)
+    read = sorted({t["name"] for t in tools if read_only(t)})
+    write = sorted({t["name"] for t in tools} - set(read))
+    if not tools:
+        raise ConnectRefused(f"{name} lists no tools to this token, so there is nothing to connect")
+    writes = base_access == "write"
+    if not writes and not read:
+        raise ConnectRefused(f"{name} marks none of its {len(tools)} tools as read-only, so a read connection would open "
+                             "nothing; connect it for reading and writing, or have the server mark its read tools (readOnlyHint)")
+    spec: dict[str, Any] = {
+        "address": address,
+        "trust": "untrusted",
+        "auth": MCP_SERVER_AUTH,
+        "identity": {"owner": owner},
+        "audit_log": True,
+        "tools": {"read": read, "write": write},
+        "secret_keys": [SECRET_KEY],
+    }
+    row = admin_store.put_integration(session, vendor=MCP_VENDOR, name=name, base_access=base_access, spec=spec,
+                                      credential_ref=None, actor=actor, integration_id=integration_id)
+    detail = (f"{name} accepted the token and lists {len(tools)} tool{'' if len(tools) == 1 else 's'}: "
+              f"{len(read)} marked read-only, {len(write)} not")
+    try:
+        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
+        bab.put_integration(row.id, MCP_VENDOR, {"name": name, "address": address, "owner": owner}, ceiling, actor,
+                            credential={"token": token})
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{detail}; the permission service refused: {exc}")
+        return row
+    gateway_lane.remember_server(session, row.id)
+    detail += ("; the permission service keeps the token, and agents may ask to use its read tools"
+               + (" or every tool" if writes else ""))
+    return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
+
+
+def _connect_amplitude(
+    session: Session, clients: Clients | None, config: Config, bab, *, name: str, actor: str,
+    identity: dict[str, str], secrets: dict[str, str],
+) -> AdminIntegration:
+    """Amplitude through the permission service: the service exchanges the
+    service account's client id and secret for a token once to check them (a
+    pair Amplitude refuses is kept nowhere), then keeps the pair and leases a
+    short-lived token per agent. One row, id `amplitude`; read-only."""
+    if bab is None:
+        raise ConnectRefused("Amplitude needs the permission service, which keeps the service account and decides what "
+                             "each agent may read; turn Access on first")
+    _service_knows(bab, AMPLITUDE_VENDOR, "Amplitude", actor)
+    region = identity.get("region") or AMPLITUDE_DEFAULT_REGION
+    client_id = identity["client_id"]
+    secret = secrets[AMPLITUDE_SECRET_KEY].strip()
+    try:
+        bab.probe_amplitude(client_id, secret, region, actor)
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; check the service account's client id and secret, its data region, and that MCP "
+                             "access is on for the organization; nothing was connected") from exc
+    spec: dict[str, Any] = {
+        "address": AMPLITUDE_ADDRESSES[region],
+        "trust": "untrusted",
+        "auth": AMPLITUDE_AUTH,
+        "identity": {"client_id": client_id, "region": region},
+        "secret_keys": [AMPLITUDE_SECRET_KEY],
+    }
+    row = admin_store.put_integration(session, vendor=AMPLITUDE_VENDOR, name=name, base_access="read", spec=spec,
+                                      credential_ref=None, actor=actor)
+    detail = f"Amplitude accepted the service account {client_id}"
+    try:
+        bab.put_integration(row.id, AMPLITUDE_VENDOR, {"name": name, "region": region},
+                            bab_mod.read_permissions(bab, AMPLITUDE_VENDOR, actor), actor,
+                            credential={"client_id": client_id, "client_secret": secret})
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{detail}; the permission service refused: {exc}")
+        return row
+    detail += "; the permission service keeps it, and agents may ask to read and query analytics"
+    return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor,
+                              label="Amplitude's MCP server")
+
+
 def connect(
     session: Session,
     clients: Clients | None,
@@ -1906,6 +2210,11 @@ def connect(
     if auth == OKTA_AUTH:
         return _connect_okta(session, clients, config, bab, name=name, base_access=base_access, trust=trust,
                              actor=actor, identity=identity, secrets=secrets)
+    if auth == MCP_SERVER_AUTH:
+        return _connect_mcp_server(session, clients, config, bab, name=name, base_access=base_access, address=address,
+                                   actor=actor, identity=identity, secrets=secrets)
+    if auth == AMPLITUDE_AUTH:
+        return _connect_amplitude(session, clients, config, bab, name=name, actor=actor, identity=identity, secrets=secrets)
     if auth == DATADOG_AUTH:
         return _connect_datadog(session, clients, config, bab, vendor=vendor, name=name, base_access=base_access,
                                 address=address, trust=trust, actor=actor, identity=identity, secrets=secrets)
@@ -2346,6 +2655,10 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
             outcome["secret"] = "removed"
         except ClientError as exc:
             outcome["secret"] = f"left: {exc}" + (f" (removed {' and '.join(gone)})" if gone else "")
+    elif auth in LEASED_AUTHS:
+        # The permission service keeps the credential and forgot it with the connection above.
+        forgotten = str(outcome.get("access", "")).startswith("removed")
+        outcome["secret"] = "removed" if forgotten else "left: the permission service still keeps it"
     elif auth == SELF_HOSTED_AUTH:
         # The key lives in the room's own Secret (kobo_api.self_hosted); a row without one has nothing to take back.
         kubectl = getattr(clients, "kubectl", None) if clients is not None else None
@@ -2375,6 +2688,19 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
     # answering when the Secret above is gone.
     nothing_there = room_only or auth in HANDLER_AUTHS
     outcome["gateway"] = "nothing to remove" if nothing_there else _remove_from_gateway(clients, config, row, actor=actor)
+    if auth in LEASED_AUTHS:
+        # The service ended the grants; the gateway's own grants still name the lane, and
+        # nothing else walks an agent that held only this one. A server connected later
+        # under the same name must inherit nobody.
+        lane = (gateway_lane.server_lane(row.id, gateway_lane.MCP_WRITE) if auth == MCP_SERVER_AUTH
+                else gateway_lane.TARGET_LANES.get(row.vendor))
+        try:
+            swept = gateway_lane.withdraw_lane(clients, lane) if lane is not None else []
+        except ClientError as exc:
+            outcome["gateway"] = f"left: {outcome['gateway']}; agents' gateway grants still name it: {exc}"
+        else:
+            if swept:
+                outcome["gateway"] += f"; taken off the gateway grant of {', '.join(swept)}"
     went_wrong = any(str(v).startswith("left:") for v in outcome.values())
     served_models = bool((row.spec or {}).get("models"))
     admin_store.remove_integration(

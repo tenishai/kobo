@@ -77,8 +77,9 @@ class BabClient(Protocol):
                   external_id: str | None = None) -> dict: ...
     def probe_datadog(self, service_account_id: str, actor: str) -> dict: ...
     def probe_github(self, installation_id: str, actor: str) -> dict: ...
+    def probe_amplitude(self, client_id: str, client_secret: str, region: str, actor: str) -> dict: ...
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
-                        parent: str | None = None) -> dict: ...
+                        parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
     def delete_agent(self, agent: str, actor: str) -> dict: ...
     def talks_to(self, agent: str, actor: str) -> list[str]: ...
@@ -230,11 +231,23 @@ class HttpxBabClient:
         return self._call("POST", "/probe/github", actor, json=body,
                           what=f"the GitHub App installation {installation_id}")
 
+    def probe_amplitude(self, client_id: str, client_secret: str, region: str, actor: str) -> dict:
+        """`POST /probe/amplitude` (bab 0.4.31): the service exchanges a service account's
+        client id and secret for a token once, before anything is kept. The secret rides
+        only in the body, and the service scrubs it from a refusal."""
+        return self._call("POST", "/probe/amplitude", actor,
+                          json={"client_id": client_id, "client_secret": client_secret, "region": region},
+                          what=f"the Amplitude service account {client_id}")
+
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
-                        parent: str | None = None) -> dict:
-        return self._call("PUT", f"/integrations/{integration}", actor,
-                          json={"vendor": vendor, "spec": spec, "ceiling": ceiling, "parent": parent},
-                          what=f"connecting {integration}")
+                        parent: str | None = None, credential: dict[str, str] | None = None) -> dict:
+        """`credential` (bab 0.4.31) is what the service keeps for a vendor it leases from a
+        credential of its own (an MCP server's token, Amplitude's service account): never
+        in its ledger, never echoed. Left out, whatever it keeps stays as it is."""
+        body: dict = {"vendor": vendor, "spec": spec, "ceiling": ceiling, "parent": parent}
+        if credential is not None:
+            body["credential"] = credential
+        return self._call("PUT", f"/integrations/{integration}", actor, json=body, what=f"connecting {integration}")
 
     def org_accounts(self, integration: str, actor: str) -> list[dict]:
         return self._call("GET", f"/integrations/{integration}/accounts", actor,
@@ -426,7 +439,8 @@ def remove_agent(bab: BabClient, name: str, actor: str) -> bool:
 # ---- the picker ------------------------------------------------------------
 
 CLOUD_LABELS = {"aws": "AWS", "gcp": "Google Cloud", "azure": "Azure"}
-ACCOUNT_NOUN = {"aws": "account", "gcp": "project", "azure": "subscription"}
+# A service vendor a room may hold several connections of names them too (2026-12-02).
+ACCOUNT_NOUN = {"aws": "account", "gcp": "project", "azure": "subscription", "mcp": "server"}
 
 
 def _add_account(accounts: list[dict], iid: str, name: str, row: dict | None, org: str | None,

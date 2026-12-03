@@ -2640,6 +2640,10 @@ class FakeBab:
         self.gcp_probes: list[dict] = []
         self.datadog_probes: list[str] = []
         self.github_probes: list[str] = []
+        # What the service keeps for a vendor it leases from a credential of its own
+        # (bab 0.4.31): by integration, as the last PUT that carried one gave it.
+        self.credentials: dict[str, dict] = {}
+        self.amplitude_probes: list[tuple[str, str]] = []
         self._requests: dict[int, dict] = {}
         self._grants: dict[int, dict] = {}
         self._leases: list[dict] = []
@@ -2702,7 +2706,8 @@ class FakeBab:
     def vendors(self, actor):
         self._guard()
         return [{"vendor": v, "kind": "cloud" if v in ("aws", "gcp", "azure") else "service",
-                 "label": {"aws": "AWS", "gcp": "Google Cloud", "datadog": "Datadog", "github": "GitHub", "agents": "Other agents"}.get(v, v),
+                 "label": {"aws": "AWS", "gcp": "Google Cloud", "datadog": "Datadog", "github": "GitHub", "agents": "Other agents",
+                           "mcp": "MCP server", "amplitude": "Amplitude"}.get(v, v),
                  "account": {"aws": "account", "gcp": "project"}.get(v), "permissions": {}} for v in self._catalogue]
 
     def integrations(self, actor):
@@ -2900,7 +2905,16 @@ class FakeBab:
             raise ClientError(f"the permission service refused the GitHub App installation {installation_id}: GitHub is not configured")
         return {"subject": "acme-room", "installation_id": installation_id, "account": "acme", "repositories": 3}
 
-    def put_integration(self, integration, vendor, spec, ceiling, actor, parent=None):
+    def probe_amplitude(self, client_id, client_secret, region, actor):
+        """`POST /probe/amplitude` (bab 0.4.31). A client id with "refuse" in it is a
+        service account Amplitude turns down. The secret is never recorded."""
+        self._guard()
+        self.amplitude_probes.append((client_id, region))
+        if "refuse" in client_id:
+            raise ClientError(f"the permission service refused the Amplitude service account {client_id}: Amplitude refused: invalid_client")
+        return {"ok": True, "subject": client_id, "region": region, "scope": "all:read"}
+
+    def put_integration(self, integration, vendor, spec, ceiling, actor, parent=None, credential=None):
         self._guard()
         parent_row = next((i for i in self._integrations if i["integration"] == parent), None) if parent else None
         if parent and (parent_row is None or parent_row.get("parent") or parent_row.get("vendor") != vendor
@@ -2955,6 +2969,8 @@ class FakeBab:
             for r in waits:
                 r.update(status="withdrawn", decided_at="2026-10-29T12:05:00", decided_by=actor,
                          reason="the set was saved again before this was decided")
+        if credential is not None:
+            self.credentials[integration] = dict(credential)
         self._integrations = [i for i in self._integrations if i["integration"] != integration]
         self._integrations.append({"integration": integration, "vendor": vendor, "ceiling": list(ceiling), "kind": kind,
                                    "parent": parent, "name": spec.get("name") or integration, "account_id": spec.get("account_id"),
@@ -3048,6 +3064,8 @@ class FakeBab:
         if not any(i["integration"] == integration for i in self._integrations):
             raise ClientError(f"the permission service refused disconnecting {integration}: no integration {integration!r}")
         gone = {integration} | {i["integration"] for i in self._integrations if i.get("parent") == integration}
+        for name in gone:
+            self.credentials.pop(name, None)
         self._integrations = [i for i in self._integrations if i["integration"] not in gone]
         revoked = sum(1 for g in self._grants.values() if g["integration"] in gone)
         self._grants = {k: g for k, g in self._grants.items() if g["integration"] not in gone}

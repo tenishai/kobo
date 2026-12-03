@@ -227,7 +227,7 @@
     picked = [];
   }
   function back(): void {
-    if (accountId !== null && (vendor?.kind !== "service" || isGithub)) {
+    if (accountId !== null && (vendor?.kind !== "service" || isGithub || (vendor?.accounts.length ?? 0) > 1)) {
       accountId = null;
     } else {
       accountId = null;
@@ -751,7 +751,7 @@
             {:else}
               <!-- The permissions -->
               <nav class="crumbs" aria-label="Where you are">
-                {#if vendor.kind !== "service"}<button type="button" class="crumb" onclick={back}>‹ {vendor.account_noun ? `${vendor.account_noun.slice(0, 1).toUpperCase()}${vendor.account_noun.slice(1)}s` : "Accounts"}</button>{/if}
+                {#if vendor.kind !== "service" || (vendor.accounts.length > 1 && !isGithub)}<button type="button" class="crumb" onclick={back}>‹ {vendor.account_noun ? `${vendor.account_noun.slice(0, 1).toUpperCase()}${vendor.account_noun.slice(1)}s` : "Accounts"}</button>{/if}
                 {#if isGithub}
                   <span class="crumb crumb--here">{account.all_repositories ? "Every repository" : count(account.repositories.length, "repository", "repositories")}</span>
                 {:else}
