@@ -6,7 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Any MCP server can be connected to the room.** Admin, Integrations has an **MCP server** kind for a server of your own or a vendor's: its HTTPS address, one token for the room, the email of the person who owns it, and a tick that the server keeps its own audit log of the calls it takes. Without the owner and the tick, or over plain HTTP, nothing connects. The room asks the server for its tools before saving and sorts them by what the server marks read-only; agents ask on their Access tab for **Use its read tools** or, when the admin allowed it, **Use every tool** (thirty days at a time). A room may hold several servers, one row each, and a permission on one opens no other. The token is kept by the permission service alone. The server is told which agent is calling in a header it can log but should not treat as proof; the room's audit log is the record. Needs the permission service and a tool gateway new enough to lease a connection's token.
+- **Amplitude is an integration.** Connect it with a service account's client id and secret (and the EU data region when that is yours); the room checks the pair with Amplitude first. Agents granted **Read and query analytics** use Amplitude's own MCP server with a short-lived token. The service account reads only, and every agent shares it: Amplitude's log shows the service account and the room's audit log shows the agent.
+- **Removing one of these connections takes its tools off every agent that had them**, and the row says which agents.
+
 ### Fixed
+
+- **A room that restarts no longer sends every agent the notes it already holds.** The room remembered what it had last sent each agent only until it stopped, so every start sent every agent its access note and its room note again: two notes an agent for nothing new. It now keeps that record across restarts and sends a note only when its text has changed.
 
 - **Chat is no longer refused for everyone after the room restarts a few times in an hour.** The switchboard allows one caller 40 messages an hour when a message names no conversation, and the room is one caller: every person's chat, every Teach this, and the notes the room hands each agent when it starts all drew on that one allowance. Two or three room starts inside an hour spent it, and the next person to chat with any agent got "Delegation budget exhausted" until the hour ran out. Each message the room sends now names its own conversation, so nothing the room does counts against a shared allowance.
 

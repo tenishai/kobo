@@ -6675,6 +6675,242 @@ def test_okta_connects_with_a_checked_token_the_gateway_reads_and_its_two_levels
     assert len(sero.puts) == stored
 
 
+_TIERS = [{"name": "read", "lease_seconds": 3600, "validity_days": None}, {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]
+LEASED_CATALOGUE = {
+    "mcp": {"vendor": "mcp", "groups": [{"name": "Tools", "permissions": [
+        {"name": "mcp_tools_read", "tier": "read", "label": "Use its read tools", "description": "Call the tools it marks read-only"},
+        {"name": "mcp_tools_write", "tier": "mutate", "label": "Use every tool", "description": "Call every tool it lists"}]}],
+        "tiers": _TIERS},
+    "amplitude": {"vendor": "amplitude", "groups": [{"name": "Analytics", "permissions": [
+        {"name": "amplitude_read", "tier": "read", "label": "Read and query analytics", "description": "Charts, dashboards and queries"}]}],
+        "tiers": _TIERS[:1]},
+    "github": {"vendor": "github", "groups": [], "tiers": _TIERS},
+}
+ACME_TOOLS = [
+    {"name": "search_orders", "annotations": {"readOnlyHint": True}},
+    {"name": "get_order", "annotations": {"readOnlyHint": True, "title": "Get an order"}},
+    {"name": "refund_order", "annotations": {"readOnlyHint": False}},
+    {"name": "tag_order"},
+]
+
+
+def _mcp_server_body(**changes) -> dict:
+    body = {"vendor": "mcp", "name": "Acme Tools", "base_access": "read", "auth": "mcp_server",
+            "address": "https://tools.acme.test/mcp/", "identity": {"owner": "dana@example.com", "audit_log": "yes"},
+            "secrets": {"TOKEN": "acme-room-token"}}
+    return {**body, **changes}
+
+
+def test_an_mcp_server_connects_by_address_with_its_token_kept_by_the_service_and_its_read_tools_behind_one_scope(
+        tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets): any MCP server connects by its HTTPS address with one token
+    for the room, a named owner and its own audit log. The room lists the server's tools with the
+    token before anything is kept; the permission service keeps the token (the room and the gateway
+    hold none, and it is never echoed); the gateway gets one target whose calls carry a lease, the
+    tools the server marks read-only behind `<id>:read` and every other tool, and any it adds later,
+    behind `<id>:write`. Read access earns the first scope alone."""
+    from kobo_api import admin_integrations, gateway_lane
+    asked: list[tuple] = []
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", lambda name, address, token: asked.append((name, address, token)) or ACME_TOOLS)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    github = FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab, github=github)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+
+    response = client.post("/api/admin/integrations", json=_mcp_server_body(), headers=headers)
+
+    row = response.json()
+    assert row["id"] == "acme-tools" and row["vendor"] == "mcp" and row["state"] == "applied", row
+    assert asked == [("Acme Tools", "https://tools.acme.test", "acme-room-token")]
+    assert "lists 4 tools: 2 marked read-only, 2 not" in row["state_detail"]
+    assert row["spec"]["tools"] == {"read": ["get_order", "search_orders"], "write": ["refund_order", "tag_order"]}
+    assert row["spec"]["identity"] == {"owner": "dana@example.com"} and row["spec"]["audit_log"] is True
+    # The token: with the permission service, nowhere else, never echoed.
+    assert bab.credentials == {"acme-tools": {"token": "acme-room-token"}}
+    assert "acme-room-token" not in response.text and not sero.puts and not sero.syncs
+    assert "acme-room-token" not in client.get("/api/admin/integrations", headers=headers).text
+    (integ,) = bab.integrations("x")
+    assert integ["vendor"] == "mcp" and integ["name"] == "Acme Tools" and integ["ceiling"] == ["mcp_tools_read"]
+    assert admin.targets == {"acme-tools-mcp": {
+        "transport": "http", "address": "https://tools.acme.test", "trust": "untrusted", "on_untrusted": "flag",
+        "identity": "forward", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
+        "client_name": "liminal-gateway", "catalog_token_provider": "lease:acme-tools",
+        "required_scope": "acme-tools:write", "tool_scopes": {"get_order": "acme-tools:read", "search_orders": "acme-tools:read"},
+    }}
+    assert not github.open_pr_calls
+    # Connected for reading and writing, the ceiling carries both levels.
+    row = client.post("/api/admin/integrations", json=_mcp_server_body(base_access="write"), headers=headers).json()
+    assert row["id"] == "acme-tools" and row["state"] == "applied", row
+    (integ,) = bab.integrations("x")
+    assert sorted(integ["ceiling"]) == ["mcp_tools_read", "mcp_tools_write"]
+    # The lanes survive a restart: they come from what the room kept, not from a table in the code.
+    with sessionmaker(bind=create_engine(f"sqlite:///{tmp_path}/kobo.db"))() as session:
+        lanes = gateway_lane.current(session, None)
+    read = lanes.lane_for("mcp:acme-tools", "mcp_tools_read")
+    write = lanes.lane_for("mcp:acme-tools", "mcp_tools_write")
+    assert read.scopes == ("acme-tools:read",) and write.scopes == ("acme-tools:read", "acme-tools:write")
+    assert read.handlers == write.handlers == ("acme-tools-mcp",) and read.allow == ("acme-tools-mcp.*",)
+    assert {"acme-tools:read", "acme-tools:write"} <= lanes.managed_scopes and "acme-tools-mcp" in lanes.managed_handlers
+    assert lanes.opens_tool("mcp", "mcp_tools_read")
+    # An agent's grant on this connection earns this server's lane and no other server's.
+    bab._grants[1] = {"id": 1, "agent": "janus", "integration": "acme-tools", "permission": "mcp_tools_read", "state": "active"}
+    assert gateway_lane.held_permissions(bab, "janus", "x") == [("mcp:acme-tools", "mcp_tools_read")]
+
+
+def test_an_mcp_server_is_refused_without_an_owner_an_audit_log_https_or_a_name_of_its_own(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets): nothing connects without a named owner and the server's own
+    audit log; the address is HTTPS; a token the server refuses is kept nowhere; a read connection
+    to a server that marks no tool read-only opens nothing, so it is refused; and a name whose id
+    belongs to a vendor, another connection or an agent's repository set is refused."""
+    from kobo_api import admin_integrations
+    listed = {"tools": ACME_TOOLS}
+
+    def tools(name, address, token):
+        if token == "bad":
+            raise admin_integrations.ConnectRefused(f"{name} did not accept the token (HTTP 401); nothing was connected")
+        return listed["tools"]
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", tools)
+    bab = FakeBab(integrations=[{"integration": "github", "vendor": "github", "ceiling": [], "kind": "connection"}],
+                  catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+
+    def refused(**changes) -> str:
+        r = client.post("/api/admin/integrations", json=_mcp_server_body(**changes), headers=headers)
+        assert r.status_code == 409, r.text
+        return r.json()["error"]
+
+    assert "named owner" in refused(identity={"audit_log": "yes"})
+    assert "named owner" in refused(identity={"owner": "the data team", "audit_log": "yes"})
+    assert "its own audit log" in refused(identity={"owner": "dana@example.com"})
+    assert "https://" in refused(address="http://tools.acme.test")
+    assert "did not accept the token" in refused(secrets={"TOKEN": "bad"})
+    assert "the token the room calls it with" in refused(secrets={})
+    assert "is taken" in refused(name="GitHub")
+    assert "is taken" in refused(name="Amplitude")
+    assert "cannot name an MCP server" in refused(name="9 lives")
+    listed["tools"] = [{"name": "tag_order"}]
+    assert "marks none of its 1 tools as read-only" in refused()
+    listed["tools"] = []
+    assert "lists no tools" in refused(base_access="write")
+    assert bab.credentials == {} and admin.targets == {}
+    assert [i["id"] for i in client.get("/api/admin/integrations", headers=headers).json()["integrations"]] == ["github"]
+    # A permission service too old to keep a credential says so before the server is asked anything.
+    client.app.state.clients.bab = FakeBab(integrations=[])
+    assert "needs a newer version" in refused()
+
+
+def test_listing_an_mcp_servers_tools_sends_the_token_only_to_the_named_address_and_reads_every_page(monkeypatch):
+    """Gate (secrets): the connect check speaks MCP at the address with `/mcp` on the end, the token
+    as a Bearer, the server's session id carried on; a redirect is an answer, never a place to send
+    the token next; a refusal never repeats the token; every page of the listing is read, from JSON
+    or an event stream."""
+    from kobo_api import admin_integrations
+    calls: list[dict] = []
+    state = {"status": 200}
+
+    def fake_post(url, **kwargs):
+        calls.append({"url": url, **kwargs})
+        body = kwargs["json"]
+        if state["status"] != 200:
+            return httpx.Response(state["status"], headers={"Location": "https://elsewhere.test/"})
+        if body["method"] == "initialize":
+            return httpx.Response(200, headers={"Mcp-Session-Id": "s-1"}, json={"jsonrpc": "2.0", "id": body["id"], "result": {}})
+        if body["method"] == "tools/list" and not body["params"]:
+            answer = {"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "search_orders"}], "nextCursor": "p2"}}
+            return httpx.Response(200, text=f"event: message\ndata: {json.dumps(answer)}\n\n")
+        if body["method"] == "tools/list":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "tag_order"}, {"no": "name"}]}})
+        return httpx.Response(202)
+    monkeypatch.setattr(admin_integrations.httpx, "post", fake_post)
+
+    tools = admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test", "acme-room-token")
+
+    assert [t["name"] for t in tools] == ["search_orders", "tag_order"]
+    assert {c["url"] for c in calls} == {"https://tools.acme.test/mcp"}
+    assert all(c["headers"]["Authorization"] == "Bearer acme-room-token" and c["follow_redirects"] is False for c in calls)
+    assert [c["json"]["method"] for c in calls] == ["initialize", "notifications/initialized", "tools/list", "tools/list"]
+    assert all(c["headers"]["Mcp-Session-Id"] == "s-1" for c in calls[1:]) and calls[3]["json"]["params"] == {"cursor": "p2"}
+    for status, said in ((401, "did not accept the token"), (302, "with /mcp on the end"), (404, "with /mcp on the end")):
+        state["status"] = status
+        with pytest.raises(admin_integrations.ConnectRefused) as refused:
+            admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test", "acme-room-token")
+        assert said in str(refused.value) and "acme-room-token" not in str(refused.value)
+
+
+def test_amplitude_connects_with_a_service_account_the_service_checks_keeps_and_leases(tmp_path, fake_storage):
+    """Gate (authorization, secrets): Amplitude is a service account the permission service
+    exchanges for a token once before anything is kept, then keeps and leases; the room and the
+    gateway hold no secret, the secret is never echoed, the connection is read-only whatever was
+    asked, the target is Amplitude's own server for the data region, and one grant earns the one
+    read scope."""
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+    body = {"vendor": "amplitude", "name": "Amplitude", "base_access": "write", "auth": "amplitude_service_account",
+            "identity": {"client_id": "sa-123", "region": "eu"}, "secrets": {"CLIENT_SECRET": "amp-secret"}}
+
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+
+    row = response.json()
+    assert row["id"] == "amplitude" and row["state"] == "applied" and row["base_access"] == "read", row
+    assert bab.amplitude_probes == [("sa-123", "eu")]
+    assert bab.credentials == {"amplitude": {"client_id": "sa-123", "client_secret": "amp-secret"}}
+    assert "amp-secret" not in response.text and not sero.puts and not sero.syncs
+    (integ,) = bab.integrations("x")
+    assert integ["vendor"] == "amplitude" and integ["ceiling"] == ["amplitude_read"] and integ["spec"]["region"] == "eu"
+    assert admin.targets == {"amplitude-mcp": {
+        "transport": "http", "address": "https://mcp.eu.amplitude.com", "trust": "untrusted", "on_untrusted": "flag",
+        "identity": "none", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
+        "client_name": "liminal-gateway", "catalog_token_provider": "lease:amplitude", "required_scope": "amplitude:read",
+    }}
+    lane = _lanes().lane_for("amplitude", "amplitude_read")
+    assert lane.scopes == ("amplitude:read",) and lane.handlers == ("amplitude-mcp",) and lane.allow == ("amplitude-mcp.*",)
+    # A pair Amplitude refuses, a region it has none of, and a missing secret keep nothing.
+    kept = dict(bab.credentials)
+    for changes, said in (({"identity": {"client_id": "sa-refuse"}}, "invalid_client"),
+                          ({"identity": {"client_id": "sa-123", "region": "mars"}}, "data region"),
+                          ({"secrets": {}}, "client id and its secret")):
+        r = client.post("/api/admin/integrations", json={**body, **changes}, headers=headers)
+        assert r.status_code == 409 and said in r.json()["error"] and "amp-secret" not in r.text, r.text
+    assert bab.credentials == kept
+
+
+def test_disconnecting_a_leased_connection_forgets_its_credential_and_takes_its_lane_off_every_agent(
+        tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets): disconnecting an MCP server ends its grants and the kept token
+    at the permission service, removes the gateway's target, and takes the server's scopes and
+    handler off every gateway grant the room issued, so a server connected later under the same
+    name inherits nobody. Whatever else an agent holds stays."""
+    from kobo_api import admin_integrations
+    from kobo_api.gateway_lane import ISSUER
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", lambda name, address, token: ACME_TOOLS)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin(grants=[
+        GatewayGrant(issuer=ISSUER, persona="janus", scopes=("acme-tools:read", "datadog:read"), allowed_handlers=("acme-tools-mcp", "datadog-mcp")),
+        GatewayGrant(issuer=ISSUER, persona="sage", scopes=("acme-tools:read", "acme-tools:write"), allowed_handlers=("acme-tools-mcp",)),
+        GatewayGrant(issuer=ISSUER, persona="wren", scopes=("datadog:read",), allowed_handlers=("datadog-mcp",)),
+    ])
+    client.app.state.clients.liminal_admin = admin
+    assert client.post("/api/admin/integrations", json=_mcp_server_body(base_access="write"), headers=headers).json()["state"] == "applied"
+
+    out = client.delete("/api/admin/integrations/acme-tools", headers=headers).json()
+
+    assert out["access"].startswith("removed") and out["secret"] == "removed", out
+    assert "janus, sage" in out["gateway"] and not out["gateway"].startswith("left:"), out
+    assert bab.credentials == {} and bab.integrations("x") == [] and admin.targets == {}
+    assert admin.grants[(ISSUER, "janus")].scopes == ("datadog:read",)
+    assert admin.grants[(ISSUER, "janus")].allowed_handlers == ("datadog-mcp",)
+    assert (ISSUER, "sage") not in admin.grants and admin.grants[(ISSUER, "wren")].scopes == ("datadog:read",)
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
+
+
 def test_the_okta_probe_sends_the_token_only_to_the_named_domain_and_never_follows_a_redirect(monkeypatch):
     """Gate (secrets): the connect check reads one user at the organization's own address with the
     token as Okta takes it; a redirect is an answer, not a place to send the token next, and a

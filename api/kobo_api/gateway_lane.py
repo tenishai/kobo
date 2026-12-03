@@ -96,6 +96,9 @@ TARGET_LANES: dict[str, Lane] = {
     # Atlassian (2026-11-02): one shared credential on the gateway's `atlassian` target
     # (`required_scope atlassian:read`, admin_integrations.target_spec); nothing is leased.
     "atlassian": Lane(scopes=("atlassian:read",), handlers=("atlassian",), allow=("atlassian.*",)),
+    # Amplitude's hosted MCP server (2026-12-02), each agent's calls carrying a token the
+    # permission service leased from the room's one service account. Read-only at the vendor.
+    "amplitude": Lane(scopes=("amplitude:read",), handlers=("amplitude-mcp",), allow=("amplitude-mcp.*",)),
 }
 # (vendor, permission) -> the lane to the room's targets that one permission needs; wins
 # over the vendor's entry above (kobo#365: GitHub's three levels).
@@ -124,6 +127,18 @@ TARGET_TOOLED: dict[str, frozenset[str]] = {
         "datadog_rum_read",
     }),
 }
+# An MCP server an admin connects by its address (2026-12-02). The permission service files every
+# such connection under one vendor with the same two permissions, so the lane is the connection's
+# own, named after its id: `<id>-mcp` on the gateway, `<id>:read` for the tools its server marks
+# read-only, `<id>:write` for the rest (admin_integrations.mcp_server_target_spec). A held grant
+# travels here as vendor `mcp:<id>` (`held_permissions`), and the parts are kept in
+# `GatewayManaged` under that vendor from the connect on, so they are withdrawn like any other
+# lane, also after the connection is gone.
+MCP_VENDOR = "mcp"
+MCP_READ = "mcp_tools_read"
+MCP_WRITE = "mcp_tools_write"
+MCP_PERMISSIONS = frozenset({MCP_READ, MCP_WRITE})
+SERVER_PREFIX = f"{MCP_VENDOR}:"
 # What the room put there before it kept a record of what it manages, and no lane earns any
 # more: withdrawn on the next `follow` (the gateway's `github` handler and the broker sidecar's
 # tools, kobo#365). Frozen: from #524 on the room remembers by itself (`GatewayManaged`).
@@ -220,7 +235,33 @@ def parse_cards(raw: Any) -> tuple[HandlerCard, ...]:
     return tuple(sorted(out, key=lambda c: c.name))
 
 
+def server_scopes(integration_id: str) -> tuple[str, str]:
+    """The (read, write) scopes of a connected MCP server's target."""
+    return f"{integration_id}:read", f"{integration_id}:write"
+
+
+def server_lane(integration_id: str, permission: str) -> Lane | None:
+    """The lane one of the two permissions earns on the MCP server connected
+    as `integration_id`: its target, and the read scope or both."""
+    if permission not in MCP_PERMISSIONS:
+        return None
+    read, write = server_scopes(integration_id)
+    target = f"{integration_id}-mcp"
+    return Lane(scopes=(read, write) if permission == MCP_WRITE else (read,), handlers=(target,), allow=(f"{target}.*",))
+
+
+def server_parts(integration_id: str) -> frozenset[tuple[str, str, str]]:
+    """(kind, value, vendor) for everything a connected MCP server's lanes name."""
+    lane = server_lane(integration_id, MCP_WRITE)
+    assert lane is not None
+    return frozenset((kind, value, integration_id)
+                     for kind, values in (("scope", lane.scopes), ("handler", lane.handlers), ("allow", lane.allow))
+                     for value in values)
+
+
 def _target_lane(vendor: str, permission: str) -> Lane | None:
+    if vendor.startswith(SERVER_PREFIX):
+        return server_lane(vendor[len(SERVER_PREFIX):], permission)
     return TARGET_PERMISSION_LANES.get((vendor, permission)) or TARGET_LANES.get(vendor)
 
 
@@ -235,11 +276,15 @@ class Lanes:
     the cards (a gateway older than liminal 0.10.0, or one that has not
     answered since the room first started): then only the targets are
     managed, so nothing the cards would name is ever withdrawn on a guess.
-    `remembered` is every (kind, value, vendor) a card's lane has named."""
+    `remembered` is every (kind, value, vendor) a card's lane has named.
+    `servers` is the same for every MCP server an admin has connected by its
+    address, now or before: the room wrote those lanes itself, so they are
+    managed whether or not the cards were ever read."""
 
     cards: tuple[HandlerCard, ...] = ()
     known: bool = False
     remembered: frozenset[tuple[str, str, str]] = frozenset()
+    servers: frozenset[tuple[str, str, str]] = frozenset()
 
     def lane_for(self, vendor: str, permission: str, *, own_code: bool = False) -> Lane | None:
         """The lane one active grant earns: the room's target lane for it, and
@@ -263,6 +308,8 @@ class Lanes:
         otherwise; a handler serves the ones its tools name. Before the room
         has read any cards no handler opens, so nothing a handler would serve
         is offered; a grant made anyway opens once the cards are read."""
+        if vendor == MCP_VENDOR:
+            return permission in MCP_PERMISSIONS  # each connection's own target serves both
         tooled = TARGET_TOOLED.get(vendor)
         if _target_lane(vendor, permission) is not None and (tooled is None or permission in tooled):
             return True
@@ -287,6 +334,7 @@ class Lanes:
                for value in values}
         out.update(("handler", h, "") for h in RETIRED_HANDLERS)
         out.update(("allow", p, v) for p, v in RETIRED_ALLOW.items())
+        out.update(self.servers)
         if self.known:
             out.update(self.parts() | self.remembered)
         return frozenset(out)
@@ -393,9 +441,12 @@ def current(session: Session | None, clients, *, refresh: bool = False) -> Lanes
         raw = last.raw if last is not None else None
     if raw is None and session is not None:
         raw = _kept_cards(session)
-    remembered = (frozenset((r.kind, r.value, r.vendor) for r in session.query(GatewayManaged).all())
-                  if session is not None else frozenset())
-    return Lanes(cards=parse_cards(raw) if raw is not None else (), known=raw is not None, remembered=remembered)
+    kept = [(r.kind, r.value, r.vendor) for r in session.query(GatewayManaged).all()] if session is not None else []
+    remembered = frozenset(part for part in kept if not part[2].startswith(SERVER_PREFIX))
+    servers = frozenset((kind, value, vendor[len(SERVER_PREFIX):]) for kind, value, vendor in kept
+                        if vendor.startswith(SERVER_PREFIX))
+    return Lanes(cards=parse_cards(raw) if raw is not None else (), known=raw is not None, remembered=remembered,
+                 servers=servers)
 
 
 def remember(session: Session, clients, lanes: Lanes) -> None:
@@ -416,6 +467,44 @@ def remember(session: Session, clients, lanes: Lanes) -> None:
             session.add(GatewayManaged(kind=kind, value=value, vendor=vendor, first_seen=last.read_at))
 
 
+def remember_server(session: Session, integration_id: str) -> None:
+    """Keep the lane parts of an MCP server an admin just connected, on the
+    caller's session (the caller commits). From here on the room manages them:
+    an agent that stops earning one loses it, also once the server is gone."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for kind, value, _ in sorted(server_parts(integration_id)):
+        if session.get(GatewayManaged, (kind, value)) is None:
+            session.add(GatewayManaged(kind=kind, value=value, vendor=f"{SERVER_PREFIX}{integration_id}"[:64], first_seen=now))
+
+
+def withdraw_lane(clients, lane: Lane) -> list[str]:
+    """Take one lane's scopes and handlers off every gateway grant the room
+    issued, and name the agents that carried any. For a connection that is
+    being removed: the permission service has ended its grants, and nothing
+    else walks the agents that held only this one (`heal` leaves an agent
+    holding nothing alone), so a server connected later under the same name
+    would inherit them. A grant that allows every handler keeps doing so; a
+    grant left with nothing is revoked. Raises `ClientError`."""
+    admin = getattr(clients, "liminal_admin", None) if clients is not None else None
+    if admin is None:
+        return []
+    touched: list[str] = []
+    for grant in admin.list_grants():
+        if grant.issuer != ISSUER:
+            continue
+        scopes = set(grant.scopes) - set(lane.scopes)
+        handlers = None if grant.allowed_handlers is None else set(grant.allowed_handlers) - set(lane.handlers)
+        if scopes == set(grant.scopes) and (handlers is None or handlers == set(grant.allowed_handlers)):
+            continue
+        if not scopes and handlers is not None and not handlers:
+            admin.revoke(ISSUER, grant.persona)
+        else:
+            admin.grant(GatewayGrant(issuer=ISSUER, persona=grant.persona, scopes=tuple(sorted(scopes)),
+                                     allowed_handlers=None if handlers is None else tuple(sorted(handlers))))
+        touched.append(grant.persona)
+    return sorted(touched)
+
+
 def runs_own_code(session: Session, agent_name: str) -> bool:
     """Whether this agent is a team's own code on the team's own runtime, so
     the handlers kept to such agents (`OWN_CODE`) open for it. Compared, never
@@ -427,8 +516,12 @@ def runs_own_code(session: Session, agent_name: str) -> bool:
 
 def held_permissions(bab, agent_name: str, actor: str) -> list[tuple[str, str]]:
     """(vendor, permission) for every active grant the agent holds. A grant on
-    an integration the permission service no longer lists counts for nothing."""
-    vendor_of = {i.get("integration"): i.get("vendor") for i in bab.integrations(actor)}
+    an integration the permission service no longer lists counts for nothing.
+    A grant on an MCP server connected by its address names that connection
+    (`mcp:<id>`): each has a lane of its own."""
+    vendor_of = {i.get("integration"): (f"{SERVER_PREFIX}{i.get('integration')}" if i.get("vendor") == MCP_VENDOR
+                                         else i.get("vendor"))
+                 for i in bab.integrations(actor)}
     held: list[tuple[str, str]] = []
     for g in bab.grants(agent_name, actor):
         vendor = vendor_of.get(g.get("integration"))
@@ -730,8 +823,40 @@ def tally(sentence: str) -> str:
 
 
 __all__ = [
-    "ANY_PERMISSION", "CARDS_UNREAD", "HEAL_INTERVAL_S", "OWN_CODE", "RETIRED_HANDLERS", "RETIRED_PREFIXES", "RISKS", "TARGET_LANES",
-    "TARGET_PERMISSION_LANES", "TARGET_TOOLED", "CardTool", "HandlerCard", "Lane", "Lanes", "current", "desired_allow",
-    "follow", "heal", "heal_loop", "held_lanes", "held_permissions", "lanes_of", "parse_cards", "remember",
-    "runs_own_code", "sync_allow", "tally",
+    "ANY_PERMISSION",
+    "CARDS_UNREAD",
+    "HEAL_INTERVAL_S",
+    "MCP_PERMISSIONS",
+    "MCP_READ",
+    "MCP_VENDOR",
+    "MCP_WRITE",
+    "OWN_CODE",
+    "RETIRED_HANDLERS",
+    "RETIRED_PREFIXES",
+    "RISKS",
+    "TARGET_LANES",
+    "TARGET_PERMISSION_LANES",
+    "TARGET_TOOLED",
+    "CardTool",
+    "HandlerCard",
+    "Lane",
+    "Lanes",
+    "current",
+    "desired_allow",
+    "follow",
+    "heal",
+    "heal_loop",
+    "held_lanes",
+    "held_permissions",
+    "lanes_of",
+    "parse_cards",
+    "remember",
+    "remember_server",
+    "runs_own_code",
+    "server_lane",
+    "server_parts",
+    "server_scopes",
+    "sync_allow",
+    "tally",
+    "withdraw_lane",
 ]

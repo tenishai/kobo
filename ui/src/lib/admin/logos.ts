@@ -35,6 +35,7 @@ const INITIALS: Record<string, { text: string; hex: string }> = {
   aws: { text: "aws", hex: "#FF9900" },
   azure: { text: "Az", hex: "#0078D4" },
   wiz: { text: "W", hex: "#0254EC" },
+  amplitude: { text: "A", hex: "#1E61F0" },
 };
 
 export function vendorMark(id: string, name: string): VendorMark {

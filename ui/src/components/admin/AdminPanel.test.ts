@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from "@testing-library/svelte";
+import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AdminPanel from "../../pages/AdminPanel.svelte";
 import { navigate } from "../../lib/router.svelte";
@@ -591,6 +591,78 @@ describe("AdminPanel", () => {
       options: "chat_template_kwargs: {enable_thinking: false}",
     });
     expect(body.secrets).toEqual({ api_key: "sk-second" });
+  });
+
+  it("An MCP server connects by its HTTPS address with an owner, its audit log ticked and one token; Amplitude with a service account", async () => {
+    // 2026-12-02. Both need the permission service, which keeps the credential: with it off
+    // neither is offered. A server is one row per address, so the kind stays addable; the row
+    // names its owner and how many tools it lists, never the token.
+    const ORDERS = {
+      id: "order-tools", vendor: "mcp", name: "Order tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "mcp_server", address: "https://tools.example.com", identity: { owner: "dana@example.com" }, tools: { read: ["get_order", "search_orders"], write: ["refund_order"] } },
+      created_by: "k", created_at: "2026-12-02T10:00:00Z", updated_at: "2026-12-02T10:00:00Z",
+    };
+    const routes = {
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [ORDERS] },
+      "/api/admin/roles": ROLES,
+      "/api/admin/connections": CONNECTIONS,
+      "/api/admin/people": PEOPLE,
+      "/api/admin/audit": AUDIT,
+      "/api/group-requests": { requests: REQUESTS },
+    };
+    vi.unstubAllGlobals();
+    stubFetch({ ...routes, "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] } });
+    navigate({ page: "admin", pane: "integrations" });
+    const view = renderWithClient(AdminPanel);
+    expect(await screen.findByText("Order tools")).toBeTruthy();
+    expect(screen.getByText("2 read tools, 1 that can change things")).toBeTruthy();
+    expect(screen.getByText("Owner: dana@example.com")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add MCP server" }));
+    expect(await screen.findByRole("heading", { name: "Connect an MCP server" })).toBeTruthy();
+    const address = screen.getByLabelText("Server address") as HTMLInputElement;
+    expect(address.required).toBe(true);
+    expect(address.pattern).toBe("https://.+");
+    const log = screen.getByLabelText("This server keeps its own audit log of the calls it takes") as HTMLInputElement;
+    expect(log.required).toBe(true);
+    expect((screen.getByLabelText("Token the room calls it with") as HTMLInputElement).type).toBe("password");
+    await fireEvent.input(screen.getByLabelText("Name for this server"), { target: { value: "Billing tools" } });
+    await fireEvent.input(address, { target: { value: "https://billing.example.com" } });
+    await fireEvent.input(screen.getByLabelText("Owner's email"), { target: { value: "sam@example.com" } });
+    await fireEvent.input(screen.getByLabelText("Token the room calls it with"), { target: { value: "room-token" } });
+    await fireEvent.click(log);
+    await fireEvent.click(screen.getByLabelText("use every tool"));
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    const server = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(server).toMatchObject({
+      vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com", base_access: "write",
+      identity: { owner: "sam@example.com", audit_log: "yes" }, secrets: { TOKEN: "room-token" },
+    });
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Connect an MCP server" })).toBeNull());
+    // Amplitude: a service account, no address and no read/write choice.
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Amplitude" }));
+    expect(screen.queryByLabelText(/address/i)).toBeNull();
+    expect(screen.queryByText("Agents may")).toBeNull();
+    await fireEvent.input(screen.getByLabelText("Service account client ID"), { target: { value: "sa-123" } });
+    await fireEvent.input(screen.getByLabelText("Service account client secret"), { target: { value: "amp-secret" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(posts().length).toBe(2));
+    const amplitude = JSON.parse(String(posts()[1]?.[1]?.body));
+    expect(amplitude).toMatchObject({ vendor: "amplitude", auth: "amplitude_service_account", identity: { client_id: "sa-123" }, secrets: { CLIENT_SECRET: "amp-secret" } });
+    // With the permission service off, neither kind is offered.
+    view.unmount();
+    vi.unstubAllGlobals();
+    stubFetch({ ...routes, "/api/admin/addons": ADDONS });
+    renderWithClient(AdminPanel);
+    await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+    expect(await screen.findByRole("button", { name: "Add Okta" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add MCP server" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Amplitude" })).toBeNull();
   });
 
   it("People reads the real lists and the real queue", async () => {

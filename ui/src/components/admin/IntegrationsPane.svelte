@@ -26,7 +26,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, MCP_SERVER, MCP_SERVER_AUTH, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -66,11 +66,11 @@
   const childrenOf = $derived((org: AdminIntegration) => all.filter((i) => i.spec.parent === org.id));
   const visibleRoots = $derived(roots.filter((r) => matches(r) || childrenOf(r).some(matches)));
   const connected = $derived(new Set(all.map((i) => i.vendor)));
-  // A second AWS organization, a second Google Cloud project or a second self-hosted
-  // endpoint is a second row, so those stay addable.
+  // A second AWS organization, a second Google Cloud project, a second self-hosted
+  // endpoint or a second MCP server is a second row, so those stay addable.
   const addable = $derived(
     catalog
-      .filter((c) => c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || !connected.has(c.id))
+      .filter((c) => c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || !connected.has(c.id))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
   );
@@ -107,6 +107,13 @@
   let awsMode = $state<"org" | "role" | "account" | "models">("org");
   let useBedrock = $state(false);
   const BEDROCK_DEFAULT_REGION = "us-east-1";
+  // An MCP server connects only when it keeps its own audit log: the box the admin ticks.
+  let keepsLog = $state(false);
+  const toolsLine = (i: AdminIntegration): string => {
+    const read = i.spec.tools?.read.length ?? 0;
+    const write = i.spec.tools?.write.length ?? 0;
+    return `${read} read ${read === 1 ? "tool" : "tools"}, ${write} that can change things`;
+  };
 
   // Datadog through the permission service (kobo#327): the gateway gets Datadog's
   // hosted MCP server as a target, so the address field stays and follows the Site
@@ -158,20 +165,22 @@
     atlassianKind = "service";
     awsMode = "org";
     useBedrock = false;
+    keepsLog = false;
+    const server = entry.id === MCP_SERVER;
     form = {
       entry,
       mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : "other",
       parent: null,
       vendor: entry.id,
-      name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED ? "" : entry.name),
-      address: entry.address ?? "",
-      base_access: "read",
+      name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : entry.name),
+      address: (server && replacing?.spec.address) || (entry.address ?? ""),
+      base_access: server && replacing ? replacing.base_access : "read",
       trust: "untrusted",
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
         : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION }
-        : Object.fromEntries(entry.fields.map((f) => [f.key, ""])),
+        : Object.fromEntries(entry.fields.map((f) => [f.key, (server && f.key === "owner" && replacing?.spec.identity?.owner) || ""])),
     };
   }
 
@@ -272,6 +281,7 @@
         if (!v) continue;
         (f.secret ? secrets : identity)[f.key] = v;
       }
+      if (auth === MCP_SERVER_AUTH && keepsLog) identity.audit_log = "yes";
     }
     connect.mutate(
       {
@@ -366,7 +376,7 @@
     return ok === models.length ? `${models.length} ${noun}` : `${ok} of ${models.length} ${noun} answer`;
   }
   const formTitle = $derived(
-    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : `Add ${form.name || "an integration"}`,
+    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : form.entry.id === MCP_SERVER ? "Connect an MCP server" : `Add ${form.name || "an integration"}`,
   );
   const fromDeployment = (i: AdminIntegration): boolean => i.spec.source === "deployment";
   const roomOwn = (i: AdminIntegration): boolean => ROOM_VENDORS.has(i.vendor) && i.spec.source !== "access";
@@ -411,6 +421,10 @@
                     <span class="name">{i.name}</span>
                     {#if i.spec.address}<span class="quiet addr">{i.spec.address}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
+                    {#if i.spec.auth === MCP_SERVER_AUTH}
+                      <span class="addr">{toolsLine(i)}</span>
+                      {#if i.spec.identity?.owner}<span class="quiet addr">Owner: {i.spec.identity.owner}</span>{/if}
+                    {/if}
                     {#if i.spec.project}<span class="quiet addr">{i.spec.project}</span>{/if}
                     {#if i.spec.parent_resource}<span class="quiet addr">{i.spec.parent_resource}</span>{/if}
                     {#if servesModelsLine(i)}<span class="addr">{servesModelsLine(i)}</span>{/if}
@@ -606,8 +620,8 @@
   {:else if form}
     <form id="integration-form" class="form" onsubmit={submitConnect}>
       <label class="field">
-        <span>{form.entry.id === SELF_HOSTED ? "Name for this endpoint" : "Name"}</span>
-        <input id="integration-name" type="text" bind:value={form.name} placeholder={form.entry.id === SELF_HOSTED ? "e.g. lab-gpu-pool" : ""} required autocomplete="off" />
+        <span>{form.entry.id === SELF_HOSTED ? "Name for this endpoint" : form.entry.id === MCP_SERVER ? "Name for this server" : "Name"}</span>
+        <input id="integration-name" type="text" bind:value={form.name} placeholder={form.entry.id === SELF_HOSTED ? "e.g. lab-gpu-pool" : form.entry.id === MCP_SERVER ? "e.g. Order tools" : ""} required autocomplete="off" readonly={form.entry.id === MCP_SERVER && form.mode === "replace"} />
       </label>
       {#if form.entry.id === "atlassian"}
         <fieldset class="field">
@@ -639,6 +653,23 @@
         <!-- Nothing for the gateway and no read/write choice: the pair is the room's own. -->
       {:else if form.entry.auth === SELF_HOSTED_AUTH}
         <!-- Only models: nothing is leased, so no address for the gateway and no read/write choice. -->
+      {:else if form.entry.auth === AMPLITUDE_AUTH}
+        <!-- Amplitude's own server for the data region, read-only: no address and no read/write choice. -->
+      {:else if form.entry.auth === MCP_SERVER_AUTH}
+        <label class="field">
+          <span>Server address</span>
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://tools.example.com" pattern="https://.+" required />
+        </label>
+        <p class="page__foot">HTTPS only. The room calls the server at this address with /mcp on the end.</p>
+        <fieldset class="field">
+          <legend>Agents may</legend>
+          <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> use the tools it marks read-only</label>
+          <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> use every tool</label>
+        </fieldset>
+        <label class="check">
+          <input id="integration-audit_log" type="checkbox" bind:checked={keepsLog} required />
+          <span>This server keeps its own audit log of the calls it takes</span>
+        </label>
       {:else if form.entry.auth === DATADOG_AUTH}
         <label class="field">
           <span>Datadog MCP server</span>
@@ -674,6 +705,8 @@
           {:else if form.entry.auth === GITHUB_AUTH && !accessOn}Saving the app for the room.
           {:else if SERVICE_AUTHS.has(form.entry.auth)}Checking with {VENDOR_OF_AUTH[form.entry.auth]}, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === OKTA_AUTH}Checking the token with Okta, then saving it.
+          {:else if form.entry.auth === MCP_SERVER_AUTH}Asking the server for its tools, then adding it to the gateway. This can take up to a minute.
+          {:else if form.entry.auth === AMPLITUDE_AUTH}Checking the service account with Amplitude, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.vendor === "aws"}Checking the role with AWS.
           {:else}Storing the credential and adding the target to the gateway. This can take a moment.{/if}
         </p>
@@ -682,6 +715,8 @@
         <p class="page__foot">The key, if you give one, is kept by the room itself and never shown again. The row connects as long as one model answers; the ones that do not are marked on it, and Check models asks again.</p>
       {:else if ROOM_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The values are kept by the room itself and never shown again{#if form.entry.auth === GITHUB_AUTH && accessOn}; the permission service checks the app with GitHub before anything is saved{/if}.</p>
+      {:else if form.entry.auth === MCP_SERVER_AUTH || form.entry.auth === AMPLITUDE_AUTH}
+        <p class="page__foot">The {form.entry.auth === MCP_SERVER_AUTH ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
       {:else if SERVICE_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The keys are kept for the permission service alone and never shown again; it checks them with {VENDOR_OF_AUTH[form.entry.auth]} before anything is saved.</p>
       {:else if form.entry.fields.some((f) => f.secret)}
@@ -692,8 +727,8 @@
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (form = null)}>Cancel</button>
     <button type="submit" form="integration-form" class="btn btn--primary" disabled={connect.isPending}>
-      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
-      {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.vendor === SELF_HOSTED ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
+      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
+      {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.vendor === SELF_HOSTED || (form?.vendor === MCP_SERVER && form.mode !== "replace") ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
     </button>
   {/snippet}
 </Modal>
@@ -733,6 +768,8 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .child td:first-child { padding-left: 1.25rem; }
+  .check { display: flex; align-items: center; gap: var(--space-sm); color: var(--ink); cursor: pointer; }
+  .check input { margin: 0; }
   /* The mark beside the name, the name and its line under it to the right. */
   .who { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
   .who__text { display: flex; flex-direction: column; min-width: 0; }

@@ -1345,6 +1345,9 @@ export type AdminIntegration = {
   spec: {
     address?: string; trust?: string; pull_request?: string; ceiling?: string[]; kind?: "org" | "account"; parent?: string; account_id?: string;
     auth?: string; identity?: Record<string, string>;
+    /** An MCP server connected by its address: the tools it listed when it was connected,
+     * the ones it marks read-only and the rest. */
+    tools?: { read: string[]; write: string[] };
     /** Google Cloud (kobo#390): a project row names its project; an organization (or folder)
      * row its `parent_resource`; a row that serves the room's models carries `models`. */
     project?: string; project_number?: string; parent_resource?: string;
@@ -1373,7 +1376,7 @@ export type SelfHostedModel = { name: string; label: string; ok: boolean; reason
 export type AdminConnectIntegration = {
   vendor: string;
   name: string;
-  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token";
+  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "mcp_server" | "amplitude_service_account";
   identity?: Record<string, string>;
   secrets?: Record<string, string>;
   base_access: "read" | "write";

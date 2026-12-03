@@ -38,6 +38,8 @@ LANDED_FAILED = audit.LANDED_FAILED
 # Every settings key the panel may write, with the spec_version its body is
 # at. A write with a key outside this map is a programming error, not data.
 SETTING_KEYS: dict[str, int] = {
+    # What the room last sent each agent as its notes (kobo_api.room_notes): never edited by a person.
+    "room_notes.sent": 1,
     # The panel's own switches, as a person left them (the org key turns the
     # panel on; this is what is inside it).
     "panel.preferences": 1,

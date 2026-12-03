@@ -17,8 +17,12 @@
 // serves its models through the model gateway. Nothing is leased.
 // Okta (2026-11-16) is an API token and the organization's domain; the gateway serves it
 // from tools of its own (no vendor MCP server), all agents sharing the one token.
+// An MCP server (2026-12-02) is any server named by its HTTPS address: one token for the
+// room, a named owner, its own audit log; one row per server. Amplitude (2026-12-02) is a
+// service account, read-only. Both need the permission service, which keeps the credential
+// and leases it, so neither is offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
-export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token";
+export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "mcp_server" | "amplitude_service_account";
 
 export type CatalogField = {
   key: string;
@@ -56,6 +60,13 @@ export type AtlassianKind = (typeof ATLASSIAN_KINDS)[number]["id"];
 export const SELF_HOSTED = "self-hosted";
 export const SELF_HOSTED_AUTH = "self_hosted_endpoint";
 export const SELF_HOSTED_SUMMARY = "Models you run yourself, on your own machines or clusters, at an address you give the room.";
+
+/** Any MCP server by its address; a room may hold many rows of it. */
+export const MCP_SERVER = "mcp";
+export const MCP_SERVER_AUTH = "mcp_server";
+export const AMPLITUDE_AUTH = "amplitude_service_account";
+/** Kinds whose credential the permission service keeps and leases: offered only with it on. */
+export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH]);
 
 export const CATALOG: CatalogEntry[] = [
   {
@@ -136,6 +147,23 @@ export const CATALOG: CatalogEntry[] = [
     note: "Make the token in Okta's admin console under Security, API, Tokens, signed in as a dedicated admin account rather than a person. A token can do whatever the admin who made it can, and every agent shares it, so give that admin the narrowest role that fits: a read-only admin for lookups, a group membership admin over the groups agents may fill for changes. Okta retires a token nobody has used for 30 days.",
   },
   {
+    id: "amplitude", name: "Amplitude", summary: "Product analytics: charts, dashboards and queries.", auth: "amplitude_service_account",
+    fields: [
+      { key: "client_id", label: "Service account client ID", secret: false },
+      { key: "CLIENT_SECRET", label: "Service account client secret", secret: true },
+      { key: "region", label: "Data region", secret: false, optional: true, placeholder: "us or eu; us when left blank" },
+    ],
+    note: "Make the service account in Amplitude's organization settings. It reads and never changes anything, and every agent shares it: Amplitude's own log shows the service account, and the room's audit shows which agent asked.",
+  },
+  {
+    id: MCP_SERVER, name: "MCP server", summary: "Any MCP server, yours or a vendor's, at its HTTPS address.", auth: "mcp_server",
+    fields: [
+      { key: "owner", label: "Owner's email", secret: false, placeholder: "name@example.com" },
+      { key: "TOKEN", label: "Token the room calls it with", secret: true },
+    ],
+    note: "The owner is the person who answers for this server. Every agent calls it with the one token, so make the token a service account's, not a person's. The agent's name rides each call as a header the server can log; it is not signed.",
+  },
+  {
     id: SELF_HOSTED, name: "Self-hosted models", summary: SELF_HOSTED_SUMMARY, auth: "self_hosted_endpoint",
     fields: [
       { key: "base_url", label: "Base address", secret: false, placeholder: "http://10.0.0.5 or https://models.example.internal/v1" },
@@ -163,7 +191,7 @@ export const DATADOG_GATEWAY: CatalogEntry = {
  * service is on. Slack and GitHub are offered either way: the room's own needs ride
  * their credential (kobo#377), whatever agents may be granted. */
 export function catalogFor(accessOn: boolean): CatalogEntry[] {
-  return accessOn ? CATALOG : CATALOG.map((c) => (c.id === "datadog" ? DATADOG_GATEWAY : c));
+  return accessOn ? CATALOG : CATALOG.filter((c) => !ACCESS_ONLY.has(c.auth)).map((c) => (c.id === "datadog" ? DATADOG_GATEWAY : c));
 }
 
 /** The vendors whose credential is also the room's own (kobo#377). */

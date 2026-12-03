@@ -1364,7 +1364,7 @@ def test_the_access_note_an_agent_reads_is_what_the_permission_service_holds(a2a
     it holds nothing at, and its last changes, every line under a `##` heading because the
     runtime keeps a note one heading at a time. `room.md` is how the room works. An agent
     running its team's own code gets neither, and a note that has not changed is not sent
-    twice."""
+    twice, even by a room that has restarted since."""
     from kobo_api import audit, room_notes
     from kobo_api.kinds import KIND_CONNECTED
     from kobo_api.models import Agent
@@ -1412,7 +1412,10 @@ def test_the_access_note_an_agent_reads_is_what_the_permission_service_holds(a2a
     assert _room_note(cabal, "asker", "room.md") == room_notes.room_md()
     assert not [c for c in cabal.relay_calls if c["name"] == "oracle"]
 
+    # What was sent is in the room's database, not in the process that sent it: a room that
+    # restarts (nothing left on `app.state`) sends an agent nothing it already holds.
     sent = len(cabal.relay_calls)
+    app.state.room_notes = None
     assert room_notes.keep(app) == {} and len(cabal.relay_calls) == sent
 
 
