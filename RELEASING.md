@@ -31,6 +31,7 @@ a bad release is followed by a new one.
 | Image, linux/amd64 and linux/arm64 | `ghcr.io/tenishai/kobo:vX.Y.Z` and `:<short sha>`; the digest is in the release text |
 | SBOM and build provenance | attached to the image, and the SBOM as `kobo-X.Y.Z.spdx.json` on the release |
 | Wheel and sdist | files on the release |
+| Package on PyPI | the same wheel and sdist as `tenish-kobo` on pypi.org, published by the `pypi` job |
 | `SHA256SUMS` | checksums of every file on the release |
 | Notes | this version's section of `CHANGELOG.md` |
 
@@ -60,3 +61,17 @@ gh workflow run release.yml --ref vX.Y.Z
 
 This rebuilds and republishes that tag's image and files. Use it when a run failed for a
 reason outside the code (a registry outage), not to change what a version contains.
+
+## PyPI
+
+The `pypi` job publishes the release's wheel and sdist to pypi.org as `tenish-kobo` by
+Trusted Publishing, only from a `vX.Y.Z` tag; a merge to main publishes nothing. The
+release job builds and checks the files (version in the file names, `twine check
+--strict`) and hands them over; the `pypi` job holds the upload token and runs no script of
+its own, so nothing fetched from PyPI during the build runs where that token can be minted.
+No PyPI token is stored in the repository.
+
+It needs one setup, done once by an owner of `tenish-kobo` on pypi.org: a trusted publisher
+for owner `tenishai`, repository `kobo`, workflow `release.yml`, environment `pypi`. Without
+it the `pypi` job fails and the image and GitHub release stand; once it exists, re-run the
+workflow from the tag, which skips files PyPI already has.

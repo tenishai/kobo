@@ -13,6 +13,8 @@
 #      leaves its layers in a cache, so this step does not build them under emulation)
 #   6. the GitHub release: notes from CHANGELOG.md, the wheel, sdist, checksums and SBOM
 #      as files, the image digest in the text
+#   7. the same wheel and sdist on pypi.org as tenish-kobo, by Trusted Publishing (the
+#      `pypi` job, at the end of this file)
 #
 # To build a tag again, run this workflow from that tag:
 #   gh workflow run release.yml --ref vX.Y.Z
@@ -109,6 +111,21 @@ jobs:
       - name: Wheel and sdist
         run: uv build --directory "$PACKAGE_DIR" --out-dir "$GITHUB_WORKSPACE/dist"
 
+      # Checked here, not in the pypi job: twine comes from PyPI unpinned, and nothing
+      # fetched that way runs in the job that can mint the upload token.
+      - name: The wheel and sdist carry the tag's version and pass twine's checks
+        working-directory: dist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          ls
+          [ "$(ls | wc -l)" -eq 2 ] || { echo "::error::dist must hold exactly one wheel and one sdist"; exit 1; }
+          for f in "tenish_kobo-$VERSION-py3-none-any.whl" "tenish_kobo-$VERSION.tar.gz"; do
+            [ -f "$f" ] || { echo "::error::expected $f"; exit 1; }
+          done
+          uvx twine check --strict ./*
+
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
@@ -162,6 +179,16 @@ jobs:
         working-directory: dist
         run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
+      - name: Hand the wheel and sdist to the pypi job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: python-dist
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build and publish, both architectures
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
@@ -202,3 +229,35 @@ jobs:
           gh release upload "$TAG" dist/* --clobber
           gh release view "$TAG" --json body --jq .body > body.md
           grep -qF "$DIGEST" body.md || { printf '\n\n%s\n' "$line" >> body.md; gh release edit "$TAG" --notes-file body.md; }
+
+  # The package goes to PyPI last: the same wheel and sdist the GitHub release carries,
+  # handed over by the release job, which built and checked them. A PyPI failure leaves the
+  # image and the release in place; re-run the workflow from the tag once it is fixed
+  # (skip-existing lets a re-run pass). This job holds `id-token: write`, runs in the `pypi`
+  # environment, and only downloads the files and publishes them: it runs no script, so no
+  # build or check dependency fetched from PyPI runs where the upload token can be minted
+  # (pypa/gh-action-pypi-publish's README asks for that split). The upload needs a trusted
+  # publisher on pypi.org for tenish-kobo naming this repository, release.yml and the
+  # `pypi` environment (RELEASING.md). No PyPI token is stored here.
+  pypi:
+    name: PyPI
+    needs: [release]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/tenish-kobo
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+
+      - name: Publish to PyPI (a tag only)
+        if: github.ref_type == 'tag'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true
