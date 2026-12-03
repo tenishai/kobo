@@ -19,7 +19,10 @@ A decision or a revoke in the room tells the agent at once (`tell`).
 lapsed permission leaves the note, how a repository pick reaches it, and how
 an agent made before the notes existed gets them. A note that has not changed
 is sent again once a day, which the runtime answers "already known", so an
-agent whose memory was replaced gets its notes back.
+agent whose memory was replaced gets its notes back. What was last sent is
+kept in the room's database (`SENT_KEY`), so a room that restarts sends
+nothing an agent already holds: before that every start sent every agent
+both notes again, two messages an agent for nothing new.
 
 Only agents the room built: an agent that runs its team's own code has no
 memory lane the room may write.
@@ -47,7 +50,8 @@ from .bab import (
 )
 from .clients import ClientError, cabal_enabled
 from .kinds import KIND_COMPOSED
-from .models import Agent, AgentStatus, AuditLog
+from . import admin_store
+from .models import AdminSetting, Agent, AgentStatus, AuditLog
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +63,9 @@ KEEP_FIRST_S = 90.0
 KEEP_INTERVAL_S = 300.0
 # An unchanged note goes out again this often; the runtime answers "already known".
 RESEND_S = 24 * 3600.0
+# The setting that holds what was last sent: {agent: {filename: [sha, sent at (epoch seconds)]}}.
+SENT_KEY = "room_notes.sent"
+Memo = dict[tuple[str, str], tuple[str, float]]
 # The newest changes the note lists, and the most permissions it spells out for one place.
 CHANGES_KEPT = 8
 PERMISSIONS_SPELLED = 12
@@ -262,11 +269,11 @@ def _sha(text: str) -> str:
 
 
 def deliver(clients: Any, config: Any, agent: Agent, revoked: list[dict[str, Any]], *, book: Book | None = None,
-            memo: dict[tuple[str, str], tuple[str, float]] | None = None) -> list[str]:
+            memo: Memo | None = None) -> list[str]:
     """Hand `agent` its notes over the switchboard and name the files that
     landed. `revoked` is `revokes(session, agent.name)`, read by the caller
     so that no database session is held while an agent is being talked to.
-    Given `memo` (the worker's record of what it last sent), a note with the
+    Given `memo` (the room's record of what it last sent), a note with the
     same text sent inside the last day is skipped. Nothing is sent when the
     switchboard is off or the agent is not one the room built. After a
     delivery that misses the rest wait for the next pass: an agent that is
@@ -278,7 +285,7 @@ def deliver(clients: Any, config: Any, agent: Agent, revoked: list[dict[str, Any
         return []
     landed: list[str] = []
     for filename, text in render(agent, getattr(clients, "bab", None), revoked, book).items():
-        key, sha, now = (agent.name, filename), _sha(text), time.monotonic()
+        key, sha, now = (agent.name, filename), _sha(text), time.time()
         last = memo.get(key) if memo is not None else None
         if last is not None and last[0] == sha and now - last[1] < RESEND_S:
             continue
@@ -302,12 +309,49 @@ def _ready(app: Any, names: list[str] | None = None) -> list[tuple[Agent, list[d
     return rows
 
 
+def _read_sent(app: Any) -> Memo:
+    """What the room last sent, from its database. Unreadable counts as
+    nothing sent: a note goes out once more and the runtime says it knows."""
+    try:
+        with app.state.session_factory() as session:
+            row = session.get(AdminSetting, SENT_KEY)
+            value = dict(row.value) if row is not None else {}
+        return {(agent, filename): (str(pair[0]), float(pair[1]))
+                for agent, files in value.items() for filename, pair in files.items()}
+    except Exception:
+        log.warning("what the room last sent as notes could not be read; sending them once more", exc_info=True)
+        return {}
+
+
+def _write_sent(app: Any, sent: Memo, *, ready: set[str] | None = None) -> None:
+    """Fold `sent` into the record under the row's lock (a request's `tell`
+    and the worker's `keep` both write it). `ready` names the agents a full
+    pass saw: the others leave the record, so a destroyed agent's entry goes
+    and one that comes back is handed its notes again."""
+    if not sent and ready is None:
+        return
+    try:
+        with app.state.session_factory() as session:
+            row = session.query(AdminSetting).filter_by(key=SENT_KEY).with_for_update().one_or_none()
+            before = dict(row.value) if row is not None else {}
+            after = {agent: dict(files) for agent, files in before.items() if ready is None or agent in ready}
+            for (agent, filename), (sha, at) in sent.items():
+                after.setdefault(agent, {})[filename] = [sha, at]
+            if after != before:
+                admin_store.put_setting(session, SENT_KEY, after, actor="room", recorded=False)
+                session.commit()
+    except Exception:
+        log.warning("what the room sent as notes could not be recorded; they go out once more", exc_info=True)
+
+
 def tell(app: Any, agent_names: list[str]) -> None:
     """Right after the room changed these agents' access: their notes, now.
     Run off the request (a background task). Best effort; `keep` is the net."""
     try:
+        sent: Memo = {}
         for agent, revoked in _ready(app, [n for n in dict.fromkeys(agent_names) if n]):
-            deliver(app.state.clients, app.state.config, agent, revoked)
+            deliver(app.state.clients, app.state.config, agent, revoked, memo=sent)
+        _write_sent(app, sent)
     except Exception:
         log.warning("the access notes of %s could not be delivered after a change; the next pass sends them",
                     ", ".join(n for n in agent_names if n), exc_info=True)
@@ -316,8 +360,8 @@ def tell(app: Any, agent_names: list[str]) -> None:
 def keep(app: Any) -> dict[str, list[str]]:
     """One pass over every ready agent the room built: each note that
     changed, or was last sent a day ago, is delivered. Returns what landed,
-    by agent. What was sent is remembered on `app.state.room_notes`, in this
-    process alone: a restarted worker sends everything once more."""
+    by agent. What was sent is read from and written back to the room's
+    database, so a restarted room does not send everything once more."""
     clients, config = app.state.clients, app.state.config
     if not (cabal_enabled(config) and clients.cabal is not None):
         return {}
@@ -327,11 +371,11 @@ def keep(app: Any) -> dict[str, list[str]]:
     except ClientError as exc:
         log.warning("the permission service could not be read for the access notes: %s", exc)
         return {}
-    memo = getattr(app.state, "room_notes", None)
-    if memo is None:
-        memo = app.state.room_notes = {}
+    memo = _read_sent(app)
+    before = dict(memo)
     out: dict[str, list[str]] = {}
-    for agent, revoked in _ready(app):
+    ready = _ready(app)
+    for agent, revoked in ready:
         try:
             landed = deliver(clients, config, agent, revoked, book=book, memo=memo)
         except ClientError as exc:
@@ -339,6 +383,8 @@ def keep(app: Any) -> dict[str, list[str]]:
             continue
         if landed:
             out[agent.name] = landed
+    _write_sent(app, {key: value for key, value in memo.items() if before.get(key) != value},
+                ready={agent.name for agent, _ in ready})
     return out
 
 
