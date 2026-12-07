@@ -12,6 +12,7 @@
   import AwsConnect from "./AwsConnect.svelte";
   import ConnectGoogleCloudSheet from "./ConnectGoogleCloudSheet.svelte";
   import GcpProjectPicker from "./GcpProjectPicker.svelte";
+  import McpSignIn from "./McpSignIn.svelte";
   import {
     errorMessage,
     type AdminIntegration,
@@ -26,7 +27,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -115,7 +116,14 @@
   const BEDROCK_DEFAULT_REGION = "us-east-1";
   // An MCP server connects only when it keeps its own audit log: the box the admin ticks.
   let keepsLog = $state(false);
+  // How an MCP server signs the room in (kobo#616): the app behind it issues each agent a
+  // token, trusting the room's identity or a client id and secret, or one fixed token.
+  let mcpSignIn = $state<McpSignInKind>("identity");
+  const mcpKind = $derived(MCP_SIGN_INS.find((k) => k.id === mcpSignIn) ?? MCP_SIGN_INS[0]);
+  const issuesTokens = (i: AdminIntegration): boolean => i.spec.sign_in === "identity" || i.spec.sign_in === "client_secret";
+  // The room never holds one of the app's tokens, so such a row has no tools to count.
   const toolsLine = (i: AdminIntegration): string => {
+    if (issuesTokens(i)) return i.spec.sign_in === "identity" ? "Issues each agent its own token, trusting this room's identity" : "Issues each agent its own token, for a client id and secret";
     const read = i.spec.tools?.read.length ?? 0;
     const write = i.spec.tools?.write.length ?? 0;
     return `${read} read ${read === 1 ? "tool" : "tools"}, ${write} that can change things`;
@@ -173,6 +181,11 @@
     useBedrock = false;
     keepsLog = false;
     const server = entry.id === MCP_SERVER;
+    // Replace opens on the way the server signs the room in today; a row from before the choice is a fixed token.
+    mcpSignIn = server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
+    const kept: Record<string, string | undefined> = server && replacing
+      ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
+      : {};
     // Amplitude's second connection is the other data region, named for it.
     const second = entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
     const region = entry.auth === AMPLITUDE_AUTH ? (amplitudeOpen[0] ?? AMPLITUDE_REGIONS[0]) : "";
@@ -189,12 +202,13 @@
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
         : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION }
-        : Object.fromEntries(entry.fields.map((f) => [f.key, (server && f.key === "owner" && replacing?.spec.identity?.owner) || (f.key === "region" && region) || ""])),
+        : Object.fromEntries(entry.fields.map((f) => [f.key, kept[f.key] || (f.key === "region" && region) || ""])),
     };
   }
 
   // Atlassian's service-account shape has no email: the key is the whole credential.
   function visibleFields(entry: CatalogEntry): CatalogField[] {
+    if (entry.id === MCP_SERVER) return entry.fields.filter((f) => (mcpKind.fields as readonly string[]).includes(f.key));
     if (entry.id !== "atlassian" || atlassianKind !== "service") return entry.fields;
     return entry.fields.filter((f) => f.key !== "email");
   }
@@ -296,6 +310,7 @@
         (f.secret ? secrets : identity)[f.key] = v;
       }
       if (auth === MCP_SERVER_AUTH && keepsLog) identity.audit_log = "yes";
+      if (auth === MCP_SERVER_AUTH && mcpSignIn !== "token") identity.sign_in = mcpSignIn;
     }
     connect.mutate(
       {
@@ -646,6 +661,9 @@
           {/each}
         </fieldset>
       {/if}
+      {#if form.entry.id === MCP_SERVER}
+        <McpSignIn bind:signIn={mcpSignIn} tokenUrl={form.values.token_url ?? ""} address={form.address} />
+      {/if}
       {#each visibleFields(form.entry) as f (f.key)}
         <label class="field">
           <span>{fieldLabel(form.entry, f)}{#if f.optional} <span class="quiet">(optional)</span>{/if}</span>
@@ -669,7 +687,7 @@
           {/if}
         </label>
       {/each}
-      {#if form.entry.note}<p class="page__foot">{form.entry.note}</p>{/if}
+      {#if form.entry.note}<p class="page__foot">{form.entry.note}{#if form.entry.id === MCP_SERVER} {mcpKind.note}{/if}</p>{/if}
       {#if form.entry.auth === SLACK_AUTH}
         <!-- Nothing for the gateway and no read/write choice: the pair is the room's own. -->
       {:else if form.entry.auth === SELF_HOSTED_AUTH}
@@ -684,9 +702,17 @@
         <p class="page__foot">HTTPS only. The room calls the server at this address with /mcp on the end.</p>
         <fieldset class="field">
           <legend>Agents may</legend>
-          <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> use the tools it marks read-only</label>
-          <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> use every tool</label>
+          {#if mcpSignIn === "token"}
+            <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> use the tools it marks read-only</label>
+            <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> use every tool</label>
+          {:else}
+            <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> be issued a token for reading</label>
+            <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> be issued a token for reading, or for reading and writing</label>
+          {/if}
         </fieldset>
+        {#if mcpSignIn !== "token"}
+          <p class="page__foot">The app holds each token to what it was issued for. The room asks for reading, or for reading and writing, as the agent is granted; it cannot tell this server's tools apart itself.</p>
+        {/if}
         <label class="check">
           <input id="integration-audit_log" type="checkbox" bind:checked={keepsLog} required />
           <span>This server keeps its own audit log of the calls it takes</span>
@@ -726,6 +752,7 @@
           {:else if form.entry.auth === GITHUB_AUTH && !accessOn}Saving the app for the room.
           {:else if SERVICE_AUTHS.has(form.entry.auth)}Checking with {VENDOR_OF_AUTH[form.entry.auth]}, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === OKTA_AUTH}Checking the token with Okta, then saving it.
+          {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn !== "token"}Asking the app for a token, then adding the server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === MCP_SERVER_AUTH}Asking the server for its tools, then adding it to the gateway. This can take up to a minute.
           {:else if form.entry.auth === AMPLITUDE_AUTH}Checking the service account with Amplitude, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.vendor === "aws"}Checking the role with AWS.
@@ -736,8 +763,10 @@
         <p class="page__foot">The key, if you give one, is kept by the room itself and never shown again. The row connects as long as one model answers; the ones that do not are marked on it, and Check models asks again.</p>
       {:else if ROOM_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The values are kept by the room itself and never shown again{#if form.entry.auth === GITHUB_AUTH && accessOn}; the permission service checks the app with GitHub before anything is saved{/if}.</p>
+      {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "identity"}
+        <p class="page__foot">No secret is kept anywhere: the app trusts this room's identity. Each agent asks for this connection on its Access tab.</p>
       {:else if form.entry.auth === MCP_SERVER_AUTH || form.entry.auth === AMPLITUDE_AUTH}
-        <p class="page__foot">The {form.entry.auth === MCP_SERVER_AUTH ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
+        <p class="page__foot">The {form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "token" ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
       {:else if SERVICE_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The keys are kept for the permission service alone and never shown again; it checks them with {VENDOR_OF_AUTH[form.entry.auth]} before anything is saved.</p>
       {:else if form.entry.fields.some((f) => f.secret)}

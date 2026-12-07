@@ -33,6 +33,7 @@ EXPECTED_ORDER = [
     "what-kobo-is",
     "running-your-own-code",
     "glossary",
+    "for-app-owners",
 ]
 
 

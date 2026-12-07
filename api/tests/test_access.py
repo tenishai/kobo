@@ -6803,6 +6803,103 @@ def test_an_mcp_server_is_refused_without_an_owner_an_audit_log_https_or_a_name_
     assert "needs a newer version" in refused()
 
 
+def test_an_app_that_issues_its_own_tokens_connects_with_the_services_identity_and_no_secret_or_with_a_client_secret_the_service_keeps(
+        tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets; kobo#616): an MCP server whose app issues a token for each
+    agent's lease connects with no token of the room's. The permission service is asked to sign
+    in at the app's token address before anything is kept (`POST /probe/mcp`: the token address,
+    the server the token is for, the kind of sign-in) and the save tells it the same three
+    (`PUT /integrations/{id}`: `sign_in`, `token_url`, `resource`). With the service's signed
+    identity no credential is sent or kept anywhere; with a client id and secret the service
+    keeps the pair and the room none of it. The room never holds one of the app's tokens, so it
+    lists no tools: the gateway's target puts every tool behind the read scope and the token's
+    own scope decides. An app that refuses is kept nowhere, and the form is told the identity an
+    app's owner writes a trust rule for, or that the room has none."""
+    from kobo_api import admin_integrations
+
+    def no_listing(*args):
+        raise AssertionError("the room holds no token to list an app's tools with")
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", no_listing)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+    app = {"owner": "dana@example.com", "audit_log": "yes", "token_url": "https://auth.acme.test/token"}
+
+    # What the form shows: the identity to trust, its audience left to each app's token address.
+    setup = client.get("/api/admin/integrations/mcp/setup", headers=headers).json()
+    assert setup["identity"] == {"issuer": "https://accounts.google.com", "subject": "102000000000000000000",
+                                 "email": "access@example.iam.gserviceaccount.com", "audience": None}
+    assert setup["identity_note"] is None and setup["token_seconds"] == 900
+
+    response = client.post("/api/admin/integrations", headers=headers,
+                           json=_mcp_server_body(identity={**app, "sign_in": "identity"}, secrets={}))
+
+    row = response.json()
+    assert row["id"] == "acme-tools" and row["state"] == "applied", row
+    assert bab.mcp_probes == [{"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp",
+                               "sign_in": "identity", "client_id": None}]
+    (integ,) = bab.integrations("x")
+    assert integ["spec"] == {"name": "Acme Tools", "address": "https://tools.acme.test", "owner": "dana@example.com",
+                             "sign_in": "identity", "token_url": "https://auth.acme.test/token",
+                             "resource": "https://tools.acme.test/mcp"}
+    assert integ["ceiling"] == ["mcp_tools_read"]
+    # No secret anywhere: none sent, none kept, and the row says so.
+    assert bab.credentials == {} and not sero.puts and not sero.syncs
+    assert "no secret is kept anywhere" in row["state_detail"] and "subject 102000000000000000000" in row["state_detail"]
+    spec = row["spec"]
+    assert (spec["sign_in"], spec["token_url"], spec["resource"]) == (
+        "identity", "https://auth.acme.test/token", "https://tools.acme.test/mcp")
+    assert spec["identity"] == {"owner": "dana@example.com"} and spec["secret_keys"] == [] and "tools" not in spec
+    assert admin.targets == {"acme-tools-mcp": {
+        "transport": "http", "address": "https://tools.acme.test", "trust": "untrusted", "on_untrusted": "flag",
+        "identity": "forward", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
+        "client_name": "liminal-gateway", "catalog_token_provider": "lease:acme-tools",
+        "required_scope": "acme-tools:read",
+    }}
+
+    # A room with no signed identity: the form is told, the identity kind is refused, and the
+    # app signs the room in with a client id and a secret, which the service alone keeps.
+    bab.signed_identity = False
+    setup = client.get("/api/admin/integrations/mcp/setup", headers=headers).json()
+    assert setup["identity"] is None and "no signed identity" in setup["identity_note"]
+
+    def refused(**changes) -> str:
+        r = client.post("/api/admin/integrations", json=_mcp_server_body(**changes), headers=headers)
+        assert r.status_code == 409, r.text
+        return r.json()["error"]
+
+    assert "no signed identity" in refused(name="Other Tools", identity={**app, "sign_in": "identity"}, secrets={})
+    by_secret = {**app, "sign_in": "client_secret", "client_id": "room-1"}
+    assert "needs both" in refused(name="Other Tools", identity=by_secret, secrets={})
+    assert "token address" in refused(name="Other Tools", identity={**by_secret, "token_url": "http://auth.acme.test/token"},
+                                      secrets={"CLIENT_SECRET": "s3cret-pair"})
+    assert "is not a way" in refused(name="Other Tools", identity={**app, "sign_in": "password"}, secrets={})
+    said = refused(name="Other Tools", identity={**by_secret, "token_url": "https://refuse.acme.test/token"},
+                   secrets={"CLIENT_SECRET": "s3cret-pair"})
+    assert "the app refused" in said and "nothing was connected" in said and "s3cret-pair" not in said
+    assert [i["integration"] for i in bab.integrations("x")] == ["acme-tools"] and bab.credentials == {}
+
+    response = client.post("/api/admin/integrations", headers=headers,
+                           json=_mcp_server_body(base_access="write", identity=by_secret, secrets={"CLIENT_SECRET": "s3cret-pair"}))
+
+    row = response.json()
+    assert row["id"] == "acme-tools" and row["state"] == "applied", row
+    assert bab.mcp_probes[-1] == {"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp",
+                                  "sign_in": "client_secret", "client_id": "room-1"}
+    assert bab.credentials == {"acme-tools": {"client_id": "room-1", "client_secret": "s3cret-pair"}}
+    (integ,) = bab.integrations("x")
+    assert integ["spec"]["sign_in"] == "client_secret" and sorted(integ["ceiling"]) == ["mcp_tools_read", "mcp_tools_write"]
+    assert "s3cret-pair" not in response.text and not sero.puts
+    assert "s3cret-pair" not in client.get("/api/admin/integrations", headers=headers).text
+    assert "keeps the client secret" in row["state_detail"] and "client_id room-1" in row["state_detail"]
+    assert row["spec"]["identity"] == {"owner": "dana@example.com", "client_id": "room-1"}
+    assert row["spec"]["secret_keys"] == ["CLIENT_SECRET"]
+    assert admin.targets["acme-tools-mcp"]["required_scope"] == "acme-tools:read"
+    assert "tool_scopes" not in admin.targets["acme-tools-mcp"]
+
+
 def test_listing_an_mcp_servers_tools_sends_the_token_only_to_the_named_address_and_reads_every_page(monkeypatch):
     """Gate (secrets): the connect check speaks MCP at the address with `/mcp` on the end, the token
     as a Bearer, the server's session id carried on; a redirect is an answer, never a place to send

@@ -335,6 +335,12 @@ HANDLER_AUTHS = frozenset({OKTA_AUTH})
 # carries the lease's `TOKEN`, and the catalog fetch asks the service for one too
 # (`catalog_token_provider = "lease:<id>"`). The room holds nothing of the credential.
 MCP_SERVER_AUTH = "mcp_server"
+# An MCP server signs the room in one of three ways (kobo#616; the names and what the
+# service is sent are in `kobo_api.bab`): one fixed token, or, for an app that issues a
+# token of its own for each agent's lease, the service's signed identity or a client id
+# with a secret. The row keeps `sign_in`, `token_url` and `resource` itself: the service's
+# listing does not hand them back.
+MCP_CLIENT_SECRET_KEY = "CLIENT_SECRET"
 AMPLITUDE_AUTH = "amplitude_service_account"
 LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH})
 LEASED_CREDENTIAL_KEY = "TOKEN"
@@ -437,8 +443,19 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
         if not secrets.get(SECRET_KEY, "").strip():
             raise ConnectRefused("Okta needs an API token, made in its admin console under Security, API, Tokens")
     if auth == MCP_SERVER_AUTH:
-        if not secrets.get(SECRET_KEY, "").strip():
+        sign_in = mcp_sign_in(identity)
+        if sign_in not in bab_mod.MCP_SIGN_INS:
+            raise ConnectRefused(f"{sign_in!r} is not a way an MCP server signs the room in; "
+                                 f"one of {', '.join(bab_mod.MCP_SIGN_INS)}")
+        if sign_in == bab_mod.MCP_SIGN_IN_TOKEN and not secrets.get(SECRET_KEY, "").strip():
             raise ConnectRefused("an MCP server needs the token the room calls it with")
+        if sign_in in bab_mod.MCP_APP_SIGN_INS:
+            token_url = identity.get("token_url", "").strip()
+            if not token_url.startswith("https://") or len(token_url) <= len("https://"):
+                raise ConnectRefused("an app that issues its own tokens needs its token address, starting with https://")
+        if sign_in == bab_mod.MCP_SIGN_IN_CLIENT_SECRET and not (
+                identity.get("client_id", "").strip() and secrets.get(MCP_CLIENT_SECRET_KEY, "").strip()):
+            raise ConnectRefused("signing in with a client id and secret needs both, as the app's owner gave them")
         if not _EMAIL.match(identity.get("owner", "").strip()):
             raise ConnectRefused("an MCP server needs a named owner: the email address of the person who answers for it")
         if identity.get("audit_log", "").strip().lower() not in ("yes", "true"):
@@ -467,6 +484,18 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
 
 class ConnectRefused(ValueError):
     """A connect the room cannot do yet, with the sentence that says why."""
+
+
+def mcp_sign_in(source: dict[str, Any] | None) -> str:
+    """How an MCP server signs the room in, from a connect's identity fields or a row's
+    spec: one fixed `token` unless it says otherwise."""
+    return str((source or {}).get("sign_in") or bab_mod.MCP_SIGN_IN_TOKEN).strip().lower()
+
+
+def issues_its_own_tokens(row: AdminIntegration) -> bool:
+    """An MCP server whose app issues a token for each agent's lease (kobo#616)."""
+    spec = row.spec or {}
+    return spec.get("auth") == MCP_SERVER_AUTH and mcp_sign_in(spec) in bab_mod.MCP_APP_SIGN_INS
 
 
 def credential_path(integration_id: str) -> str:
@@ -815,11 +844,21 @@ def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
     `<id>:read`; every other tool, and any it adds later, behind `<id>:write`.
     The agent's name rides each call as a header (`identity = "forward"`):
     the room shares one token, so that header is how the server's own log
-    tells agents apart. It is not signed."""
+    tells agents apart. It is not signed.
+
+    An app that issues its own tokens (kobo#616) is different on one point:
+    the room holds no token to read its tool list with, so every tool sits
+    behind `<id>:read` and the token decides. An agent granted reading is
+    leased a token whose scope is `read`, one granted every tool `read write`,
+    and the app holds each token to its scope. The token names the agent, so
+    the header is only a convenience there."""
     spec = row.spec or {}
     read, write = gateway_lane.server_scopes(row.id)
     out = _leased_target_spec(row, spec.get("address", ""))
     out["identity"] = "forward"
+    if issues_its_own_tokens(row):
+        out["required_scope"] = read
+        return out
     out["required_scope"] = write
     out["tool_scopes"] = dict.fromkeys((spec.get("tools") or {}).get("read") or [], read)
     return out
@@ -2114,7 +2153,11 @@ def _connect_mcp_server(
     with the token, so a token it refuses is kept nowhere; the permission
     service keeps the token and leases it; the gateway gets one target, the
     tools the server marks read-only behind one scope and the rest behind
-    another. The row carries the owner and the tool lists as they stood."""
+    another. The row carries the owner and the tool lists as they stood.
+
+    An app that issues its own tokens (kobo#616) connects through
+    `_connect_mcp_app` instead: nothing of it is listed, since the room never
+    holds one of its tokens."""
     if bab is None:
         raise ConnectRefused("an MCP server needs the permission service, which keeps its token and decides what each "
                              "agent may use; turn Access on first")
@@ -2125,8 +2168,12 @@ def _connect_mcp_server(
                              "(the room and its gateway call it with /mcp on the end)")
     integration_id = server_id(name)
     _check_server_id(session, bab, integration_id, name, actor)
-    token = secrets[SECRET_KEY].strip()
     owner = identity["owner"].strip()
+    if mcp_sign_in(identity) in bab_mod.MCP_APP_SIGN_INS:
+        return _connect_mcp_app(session, clients, config, bab, integration_id=integration_id, name=name,
+                                base_access=base_access, address=address, owner=owner, actor=actor,
+                                identity=identity, secrets=secrets)
+    token = secrets[SECRET_KEY].strip()
     tools = _mcp_tools(name, address, token)
     read = sorted({t["name"] for t in tools if read_only(t)})
     write = sorted({t["name"] for t in tools} - set(read))
@@ -2151,8 +2198,8 @@ def _connect_mcp_server(
               f"{len(read)} marked read-only, {len(write)} not")
     try:
         ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
-        bab.put_integration(row.id, MCP_VENDOR, {"name": name, "address": address, "owner": owner}, ceiling, actor,
-                            credential={"token": token})
+        for_service, credential = bab_mod.mcp_connection(name=name, address=address, owner=owner, token=token)
+        bab.put_integration(row.id, MCP_VENDOR, for_service, ceiling, actor, credential=credential)
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
                                           detail=f"{detail}; the permission service refused: {exc}")
@@ -2161,6 +2208,91 @@ def _connect_mcp_server(
     detail += ("; the permission service keeps the token, and agents may ask to use its read tools"
                + (" or every tool" if writes else ""))
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
+
+
+def mcp_resource(address: str) -> str:
+    """The server an app's token is for: the address the gateway calls, `/mcp` included.
+    The app's owner puts the same value in their rule for which tokens the server accepts."""
+    return f"{gateway_address(address)}{MCP_SUFFIX}"
+
+
+def _connect_mcp_app(
+    session: Session, clients: Clients | None, config: Config, bab, *, integration_id: str, name: str, base_access: str,
+    address: str, owner: str, actor: str, identity: dict[str, str], secrets: dict[str, str],
+) -> AdminIntegration:
+    """An MCP server whose app issues a token of its own for each agent's lease
+    (kobo#616). The permission service asks the app for one read token before
+    anything is kept, signing in as the form says: with its signed identity
+    (no secret anywhere) or with a client id and secret (which the service
+    keeps). An app that refuses is kept nowhere. The room never holds a token
+    of the app's, so the row carries no tool lists: every tool sits behind the
+    read scope on the gateway and the token's own scope decides what a call
+    may do."""
+    sign_in = mcp_sign_in(identity)
+    by_secret = sign_in == bab_mod.MCP_SIGN_IN_CLIENT_SECRET
+    token_url = identity["token_url"].strip()
+    resource = mcp_resource(address)
+    client_id = identity.get("client_id", "").strip() if by_secret else ""
+    client_secret = secrets.get(MCP_CLIENT_SECRET_KEY, "").strip() if by_secret else ""
+    try:
+        probe = bab.probe_mcp(token_url, resource, sign_in, actor, client_id=client_id or None,
+                              client_secret=client_secret or None)
+    except ClientError as exc:
+        said = str(exc).replace(client_secret, "***") if client_secret else str(exc)
+        raise ConnectRefused(f"{said}; nothing was connected") from None
+    spec: dict[str, Any] = {
+        "address": address,
+        "trust": "untrusted",
+        "auth": MCP_SERVER_AUTH,
+        "sign_in": sign_in,
+        "token_url": token_url,
+        "resource": resource,
+        "identity": {"owner": owner, **({"client_id": client_id} if by_secret else {})},
+        "audit_log": True,
+        "secret_keys": [MCP_CLIENT_SECRET_KEY] if by_secret else [],
+    }
+    row = admin_store.put_integration(session, vendor=MCP_VENDOR, name=name, base_access=base_access, spec=spec,
+                                      credential_ref=None, actor=actor, integration_id=integration_id)
+    who = str(probe.get("signed_in_as") or (f"client_id {client_id}" if by_secret else "its signed identity"))
+    detail = f"{name} issued the permission service a token ({who})"
+    writes = base_access == "write"
+    try:
+        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
+        for_service, credential = bab_mod.mcp_connection(
+            name=name, address=address, owner=owner, sign_in=sign_in, token_url=token_url, resource=resource,
+            client_id=client_id, client_secret=client_secret)
+        bab.put_integration(row.id, MCP_VENDOR, for_service, ceiling, actor, credential=credential)
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{detail}; the permission service refused: {exc}")
+        return row
+    gateway_lane.remember_server(session, row.id)
+    detail += ("; the permission service keeps the client secret" if by_secret else "; no secret is kept anywhere")
+    detail += (", and each agent granted it is issued a token of its own, for reading"
+               + (" or for reading and writing" if writes else ""))
+    return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
+
+
+def mcp_setup(clients: Clients | None, *, actor: str = "operator@room") -> dict[str, Any]:
+    """What the MCP server form shows for an app that issues its own tokens
+    (kobo#616): the signed identity an app's owner writes a trust rule for
+    (`issuer`, `subject`, `email`, and `audience`, null when each app's token
+    address is the audience), or the sentence that says the room has none, in
+    which case the form offers a client id and secret."""
+    bab = _bab(clients)
+    identity: dict[str, str | None] | None = None
+    identity_note: str | None = None
+    if bab is None:
+        identity_note = "an MCP server connects through the permission service; turn Access on first"
+    else:
+        try:
+            got = bab.mcp_identity(actor)
+            identity = {"issuer": str(got.get("issuer") or ""), "subject": str(got.get("subject") or ""),
+                        "email": str(got.get("email") or "") or None, "audience": str(got.get("audience") or "") or None}
+        except ClientError as exc:
+            identity_note = ("this room has no signed identity to show an app, so an app signs it in with a client id "
+                             "and a secret instead" if "no signed identity" in str(exc) else str(exc))
+    return {"identity": identity, "identity_note": identity_note, "token_seconds": bab_mod.MCP_TOKEN_SECONDS}
 
 
 def _connect_amplitude(

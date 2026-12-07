@@ -139,6 +139,12 @@ describe("AdminPanel", () => {
     agents: { on: false, account: "access@example.iam.gserviceaccount.com", group: "", gcloud: "" },
   };
 
+  const MCP_SETUP = {
+    identity: { issuer: "https://accounts.example.com", subject: "102000000000000000000", email: "access@example.iam.gserviceaccount.com", audience: null },
+    identity_note: null,
+    token_seconds: 900,
+  };
+
   beforeEach(() => {
     vi.unstubAllGlobals();
     stubFetch({
@@ -596,7 +602,8 @@ describe("AdminPanel", () => {
   it("An MCP server connects by its HTTPS address with an owner, its audit log ticked and one token; Amplitude with a service account", async () => {
     // 2026-12-02. Both need the permission service, which keeps the credential: with it off
     // neither is offered. A server is one row per address, so the kind stays addable; the row
-    // names its owner and how many tools it lists, never the token.
+    // names its owner and how many tools it lists, never the token. One fixed token is the
+    // last of the ways a server signs the room in (kobo#616), picked here.
     const ORDERS = {
       id: "order-tools", vendor: "mcp", name: "Order tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
       spec: { auth: "mcp_server", address: "https://tools.example.com", identity: { owner: "dana@example.com" }, tools: { read: ["get_order", "search_orders"], write: ["refund_order"] } },
@@ -605,6 +612,7 @@ describe("AdminPanel", () => {
     const routes = {
       "/api/whoami": ADMIN_WHOAMI,
       "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations/mcp/setup": MCP_SETUP,
       "/api/admin/integrations": { integrations: [ORDERS] },
       "/api/admin/roles": ROLES,
       "/api/admin/connections": CONNECTIONS,
@@ -627,6 +635,7 @@ describe("AdminPanel", () => {
     expect(address.pattern).toBe("https://.+");
     const log = screen.getByLabelText("This server keeps its own audit log of the calls it takes") as HTMLInputElement;
     expect(log.required).toBe(true);
+    await fireEvent.click(screen.getByLabelText("One fixed token every agent shares"));
     expect((screen.getByLabelText("Token the room calls it with") as HTMLInputElement).type).toBe("password");
     await fireEvent.input(screen.getByLabelText("Name for this server"), { target: { value: "Billing tools" } });
     await fireEvent.input(address, { target: { value: "https://billing.example.com" } });
@@ -663,6 +672,74 @@ describe("AdminPanel", () => {
     expect(await screen.findByRole("button", { name: "Add Okta" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add MCP server" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add Amplitude" })).toBeNull();
+  });
+
+  it("An app that issues its own tokens connects with the room's identity and no secret, or with a client id and secret when the room has none", async () => {
+    // kobo#616. The form shows what the admin hands the app's owner for their trust rule
+    // (issuer, subject, audience, the server a token is for) and sends no secret; a room with
+    // no signed identity says so and asks for a client id and secret. Such a row lists no tools.
+    const ACME = {
+      id: "acme-tools", vendor: "mcp", name: "Acme tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "mcp_server", address: "https://acme.example.com", sign_in: "identity", token_url: "https://acme.example.com/oauth/token", resource: "https://acme.example.com/mcp", identity: { owner: "dana@example.com" } },
+      created_by: "k", created_at: "2026-12-07T10:00:00Z", updated_at: "2026-12-07T10:00:00Z",
+    };
+    const routes = {
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/roles": ROLES,
+      "/api/admin/connections": CONNECTIONS,
+      "/api/admin/people": PEOPLE,
+      "/api/admin/audit": AUDIT,
+      "/api/group-requests": { requests: REQUESTS },
+    };
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    const open = async () => {
+      await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+      await fireEvent.click(await screen.findByRole("button", { name: "Add MCP server" }));
+      await fireEvent.input(screen.getByLabelText("Name for this server"), { target: { value: "Billing tools" } });
+      await fireEvent.input(screen.getByLabelText("Server address"), { target: { value: "https://billing.example.com/" } });
+      await fireEvent.input(screen.getByLabelText("Owner's email"), { target: { value: "sam@example.com" } });
+      await fireEvent.input(screen.getByLabelText("Token address"), { target: { value: "https://billing.example.com/oauth/token" } });
+      await fireEvent.click(screen.getByLabelText("This server keeps its own audit log of the calls it takes"));
+    };
+    vi.unstubAllGlobals();
+    stubFetch({ "/api/admin/integrations/mcp/setup": MCP_SETUP, "/api/admin/integrations": { integrations: [ACME] }, ...routes });
+    navigate({ page: "admin", pane: "integrations" });
+    const view = renderWithClient(AdminPanel);
+    expect(await screen.findByText("Issues each agent its own token, trusting this room's identity")).toBeTruthy();
+    await open();
+    expect(await screen.findByText("https://accounts.example.com")).toBeTruthy();
+    expect(screen.getByText("102000000000000000000")).toBeTruthy();
+    expect(screen.getByText("https://billing.example.com/oauth/token")).toBeTruthy();
+    expect(screen.getByText("https://billing.example.com/mcp")).toBeTruthy();
+    expect(screen.queryByLabelText("Token the room calls it with")).toBeNull();
+    expect(screen.queryByLabelText("Client secret")).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(posts().length).toBe(1));
+    const trusted = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(trusted).toMatchObject({ vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com/", base_access: "read" });
+    expect(trusted.identity).toEqual({ owner: "sam@example.com", token_url: "https://billing.example.com/oauth/token", audit_log: "yes", sign_in: "identity" });
+    expect(trusted.secrets).toEqual({});
+    // A room with no signed identity: the first way is not offered and a secret is asked for, plainly.
+    view.unmount();
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/admin/integrations/mcp/setup": { identity: null, identity_note: "this room has no signed identity to show an app, so an app signs it in with a client id and a secret instead", token_seconds: 900 },
+      "/api/admin/integrations": { integrations: [] }, ...routes,
+    });
+    renderWithClient(AdminPanel);
+    await open();
+    expect(await screen.findByText("This room has no signed identity to show an app, so an app signs it in with a client id and a secret instead. The permission service keeps the secret.")).toBeTruthy();
+    expect((screen.getByLabelText(/trusting this room's identity/) as HTMLInputElement).disabled).toBe(true);
+    await fireEvent.input(screen.getByLabelText("Client ID"), { target: { value: "room-client" } });
+    await fireEvent.input(screen.getByLabelText("Client secret"), { target: { value: "app-secret" } });
+    await fireEvent.click(screen.getByLabelText("be issued a token for reading, or for reading and writing"));
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(posts().length).toBe(1));
+    const kept = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(kept).toMatchObject({ vendor: "mcp", base_access: "write", secrets: { CLIENT_SECRET: "app-secret" } });
+    expect(kept.identity).toEqual({ owner: "sam@example.com", token_url: "https://billing.example.com/oauth/token", client_id: "room-client", audit_log: "yes", sign_in: "client_secret" });
   });
 
   it("Amplitude is one connection per data region: the row says its region and the other one stays addable", async () => {
