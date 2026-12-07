@@ -1645,6 +1645,48 @@ def test_get_agent_slack_carries_app_id_and_channels_after_connect(session_facto
     }
 
 
+def test_the_install_link_opens_on_the_workspace_the_room_installed_in_and_names_none_before(
+    session_factory__api_slack, config__api_slack
+):
+    """Wire shape: the install link carries `team` once the room knows a
+    workspace (this app's own, else the room's latest install), and is the
+    link it always was for a room nothing has been installed from, or whose
+    token pair was replaced since."""
+    from datetime import datetime
+    from urllib.parse import parse_qs, urlsplit
+
+    from kobo_api.models import AdminIntegration, SlackRelayApp
+
+    relay_config = config__api_slack.model_copy(update={"slack_relay": True})
+    client = _make_client__api_slack(session_factory__api_slack, relay_config)
+    _seed_agent__api_slack(session_factory__api_slack, relay_config, slack_app_id="A0FAKE", slack_channels=[CHANNEL])
+    with session_factory__api_slack() as s:
+        s.add(SlackRelayApp(relay_id="relay-id-for-clio-0000", agent_name=AGENT_NAME, app_id="A0FAKE",
+                            client_id="fake-client-id", client_secret="fake-client-secret",
+                            signing_secret="fake-signing-secret", relay_secret="fake-relay-secret",
+                            created_at=datetime(2026, 11, 1)))
+        s.commit()
+
+    def link() -> dict:
+        return parse_qs(urlsplit(client.get(f"/api/agents/{AGENT_NAME}/slack").json()["install_url"]).query)
+
+    assert "team" not in link()
+
+    with session_factory__api_slack() as s:
+        s.add(SlackRelayApp(relay_id="relay-id-for-other-000", agent_name="other", app_id="A0OTHER",
+                            relay_secret="fake-relay-secret", workspace_id="T0HOME",
+                            created_at=datetime(2026, 11, 1), installed_at=datetime(2026, 11, 2)))
+        s.commit()
+    assert link()["team"] == ["T0HOME"]
+
+    with session_factory__api_slack() as s:
+        s.add(AdminIntegration(id="slack", vendor="slack", name="Slack", base_access="read", state="applied",
+                               spec={}, created_by="operator@room", created_at=datetime(2026, 11, 3),
+                               updated_at=datetime(2026, 11, 3)))
+        s.commit()
+    assert "team" not in link()
+
+
 def test_get_slack_app_view_carries_the_install_link_while_created_and_not_installed(
     session_factory__api_slack, config__api_slack
 ):

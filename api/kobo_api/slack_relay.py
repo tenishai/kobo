@@ -75,8 +75,8 @@ from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
 from kobo_api.clients import ClientError
 from kobo_api.config import Config
 from kobo_api.kinds import KIND_COMPOSED
-from kobo_api.models import Agent, SlackRelayApp
-from kobo_api.room_credentials import slack_client
+from kobo_api.models import AdminIntegration, Agent, SlackRelayApp
+from kobo_api.room_credentials import SLACK_VENDOR, slack_client
 from kobo_api.sero import deliver_secret
 from kobo_api.slack_setup import (
     ACTIONS_SUFFIX,
@@ -166,18 +166,43 @@ def agent_events_url(cfg: Config, agent_name: str) -> str | None:
     return cfg.agent_endpoint_template.format(name=agent_name).rstrip("/") + "/slack/events"
 
 
-def install_url(client_id: str, state: str, redirect_uri: str) -> str:
+def install_url(client_id: str, state: str, redirect_uri: str, team: str | None = None) -> str:
     """Slack's install page for this app: the bot scopes the manifest
-    carries, the room's callback and the single-use state."""
-    query = urlencode(
-        {
-            "client_id": client_id,
-            "scope": ",".join(bot_scopes()),
-            "redirect_uri": redirect_uri,
-            "state": state,
-        }
+    carries, the room's callback and the single-use state. `team` opens the
+    page on that workspace for a person signed in to several; Slack treats
+    it as a hint and falls back to its own choice when it cannot honor it,
+    and with none the link is the one it always was."""
+    fields = {
+        "client_id": client_id,
+        "scope": ",".join(bot_scopes()),
+        "redirect_uri": redirect_uri,
+        "state": state,
+    }
+    if team:
+        fields["team"] = team
+    return f"{SLACK_AUTHORIZE_URL}?{urlencode(fields)}"
+
+
+def home_workspace(session: Session, row: SlackRelayApp) -> str | None:
+    """The workspace an install link opens on: the one this app was installed
+    in before, else the one the room's latest install landed in (the room
+    makes every agent's app with one token pair, so in one workspace). A pair
+    replaced since that install may belong to another workspace, so it names
+    none then; and a room nothing was installed from names none."""
+    if row.workspace_id:
+        return row.workspace_id
+    latest = (
+        session.query(SlackRelayApp)
+        .filter(SlackRelayApp.workspace_id.isnot(None), SlackRelayApp.installed_at.isnot(None))
+        .order_by(SlackRelayApp.installed_at.desc())
+        .first()
     )
-    return f"{SLACK_AUTHORIZE_URL}?{query}"
+    if latest is None:
+        return None
+    pair = session.get(AdminIntegration, SLACK_VENDOR)
+    if pair is not None and pair.updated_at > latest.installed_at:
+        return None
+    return latest.workspace_id
 
 
 def mint_state(row: SlackRelayApp, *, now: datetime | None = None) -> str:
