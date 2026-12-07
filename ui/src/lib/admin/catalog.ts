@@ -19,7 +19,7 @@
 // from tools of its own (no vendor MCP server), all agents sharing the one token.
 // An MCP server (2026-12-02) is any server named by its HTTPS address: one token for the
 // room, a named owner, its own audit log; one row per server. Amplitude (2026-12-02) is a
-// service account, read-only. Both need the permission service, which keeps the credential
+// service account, read-only, one connection per data region (kobo#610). Both need the permission service, which keeps the credential
 // and leases it, so neither is offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
 export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "mcp_server" | "amplitude_service_account";
@@ -33,6 +33,8 @@ export type CatalogField = {
   placeholder?: string;
   /** A text area rather than one line (a PEM key). */
   multiline?: boolean;
+  /** One of a fixed few, picked from a list rather than typed. */
+  choices?: { value: string; label: string }[];
 };
 
 export type CatalogEntry = {
@@ -64,6 +66,8 @@ export const SELF_HOSTED_SUMMARY = "Models you run yourself, on your own machine
 /** Any MCP server by its address; a room may hold many rows of it. */
 export const MCP_SERVER = "mcp";
 export const MCP_SERVER_AUTH = "mcp_server";
+/** Amplitude's data regions: a room holds one connection for each (kobo#610). */
+export const AMPLITUDE_REGIONS = ["us", "eu"] as const;
 export const AMPLITUDE_AUTH = "amplitude_service_account";
 /** Kinds whose credential the permission service keeps and leases: offered only with it on. */
 export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH]);
@@ -151,9 +155,9 @@ export const CATALOG: CatalogEntry[] = [
     fields: [
       { key: "client_id", label: "Service account client ID", secret: false },
       { key: "CLIENT_SECRET", label: "Service account client secret", secret: true },
-      { key: "region", label: "Data region", secret: false, optional: true, placeholder: "us or eu; us when left blank" },
+      { key: "region", label: "Data region", secret: false, choices: AMPLITUDE_REGIONS.map((r) => ({ value: r, label: r.toUpperCase() })) },
     ],
-    note: "Make the service account in Amplitude's organization settings. It reads and never changes anything, and every agent shares it: Amplitude's own log shows the service account, and the room's audit shows which agent asked.",
+    note: "Make the service account in Amplitude's organization settings, in the data region you pick here. It reads and never changes anything, and every agent shares it: Amplitude's own log shows the service account, and the room's audit shows which agent asked. A room holds one connection for each data region: add Amplitude again for the other one.",
   },
   {
     id: MCP_SERVER, name: "MCP server", summary: "Any MCP server, yours or a vendor's, at its HTTPS address.", auth: "mcp_server",

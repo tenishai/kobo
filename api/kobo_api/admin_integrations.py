@@ -340,12 +340,12 @@ LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH})
 LEASED_CREDENTIAL_KEY = "TOKEN"
 LEASE_CATALOG_PREFIX = "lease:"
 MCP_VENDOR = gateway_lane.MCP_VENDOR
-AMPLITUDE_VENDOR = "amplitude"
+AMPLITUDE_VENDOR = gateway_lane.AMPLITUDE_VENDOR
 AMPLITUDE_SECRET_KEY = "CLIENT_SECRET"
 AMPLITUDE_DEFAULT_REGION = "us"
 # Amplitude's hosted MCP server by data region, without the `/mcp` the gateway adds.
 AMPLITUDE_ADDRESSES = {"us": "https://mcp.amplitude.com", "eu": "https://mcp.eu.amplitude.com"}
-AMPLITUDE_SCOPE = "amplitude:read"
+assert set(AMPLITUDE_ADDRESSES) == set(gateway_lane.AMPLITUDE_REGIONS)
 # What an MCP server's connection is called everywhere (the row, the permission service, the
 # gateway's `<id>-mcp` target, the `<id>:read` scope): the slug of its name.
 _SERVER_ID = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
@@ -826,13 +826,38 @@ def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
 
 
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
-    """The target for Amplitude's hosted MCP server: every tool behind the one
-    read scope. The service account is read-only at the vendor, which is the
-    outer wall."""
+    """The target for Amplitude's hosted MCP server in this connection's data
+    region: every tool behind the connection's one read scope. The service
+    account is read-only at the vendor, which is the outer wall."""
     spec = row.spec or {}
     out = _leased_target_spec(row, spec.get("address") or AMPLITUDE_ADDRESSES[AMPLITUDE_DEFAULT_REGION])
-    out["required_scope"] = AMPLITUDE_SCOPE
+    out["required_scope"] = gateway_lane.amplitude_lane(row.id).scopes[0]
     return out
+
+
+def amplitude_region(row: AdminIntegration) -> str:
+    """The data region an Amplitude connection was made for."""
+    return str(((row.spec or {}).get("identity") or {}).get("region") or AMPLITUDE_DEFAULT_REGION)
+
+
+def _amplitude_id(session: Session, region: str) -> str:
+    """The id of the Amplitude connection for `region` (kobo#610): the one the
+    room already holds for that region, so connecting it again replaces it;
+    `amplitude` for the first one a room connects, which is what a room
+    connected before a second region was possible holds; `amplitude-<region>`
+    beside a connection for the other region."""
+    held = [r for r in admin_store.list_integrations(session) if (r.spec or {}).get("auth") == AMPLITUDE_AUTH]
+    for row in held:
+        if amplitude_region(row) == region:
+            return row.id
+    if not held:
+        return AMPLITUDE_VENDOR
+    integration_id = gateway_lane.amplitude_region_id(region)
+    other = session.get(AdminIntegration, integration_id)
+    if other is not None:
+        raise ConnectRefused(f"the room already holds {other.name} as {integration_id}, the id Amplitude's "
+                             f"{region.upper()} region goes by; disconnect it first, then connect Amplitude")
+    return integration_id
 
 
 def extra_live_targets(row: AdminIntegration) -> dict[str, dict[str, Any]]:
@@ -2071,6 +2096,8 @@ def _check_server_id(session: Session, bab, integration_id: str, name: str, acto
         raise ConnectRefused(taken.format(f"the room already holds {row.name} as {integration_id}"))
     if any(v.get("vendor") == integration_id for v in bab.vendors(actor)):
         raise ConnectRefused(taken.format(f"{integration_id} is a vendor the room connects its own way"))
+    if integration_id in map(gateway_lane.amplitude_region_id, gateway_lane.AMPLITUDE_REGIONS):
+        raise ConnectRefused(taken.format(f"{integration_id} is kept for Amplitude's connection in that data region"))
     for held in bab.integrations(actor):
         if held.get("integration") == integration_id and held.get("vendor") != MCP_VENDOR:
             raise ConnectRefused(taken.format(f"the permission service holds a {held.get('vendor')} connection as {integration_id}"))
@@ -2143,12 +2170,14 @@ def _connect_amplitude(
     """Amplitude through the permission service: the service exchanges the
     service account's client id and secret for a token once to check them (a
     pair Amplitude refuses is kept nowhere), then keeps the pair and leases a
-    short-lived token per agent. One row, id `amplitude`; read-only."""
+    short-lived token per agent. One row per data region (`_amplitude_id`);
+    read-only."""
     if bab is None:
         raise ConnectRefused("Amplitude needs the permission service, which keeps the service account and decides what "
                              "each agent may read; turn Access on first")
     _service_knows(bab, AMPLITUDE_VENDOR, "Amplitude", actor)
     region = identity.get("region") or AMPLITUDE_DEFAULT_REGION
+    integration_id = _amplitude_id(session, region)
     client_id = identity["client_id"]
     secret = secrets[AMPLITUDE_SECRET_KEY].strip()
     try:
@@ -2164,8 +2193,8 @@ def _connect_amplitude(
         "secret_keys": [AMPLITUDE_SECRET_KEY],
     }
     row = admin_store.put_integration(session, vendor=AMPLITUDE_VENDOR, name=name, base_access="read", spec=spec,
-                                      credential_ref=None, actor=actor)
-    detail = f"Amplitude accepted the service account {client_id}"
+                                      credential_ref=None, actor=actor, integration_id=integration_id)
+    detail = f"Amplitude accepted the service account {client_id} for its {region.upper()} region"
     try:
         bab.put_integration(row.id, AMPLITUDE_VENDOR, {"name": name, "region": region},
                             bab_mod.read_permissions(bab, AMPLITUDE_VENDOR, actor), actor,
@@ -2692,8 +2721,9 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
         # The service ended the grants; the gateway's own grants still name the lane, and
         # nothing else walks an agent that held only this one. A server connected later
         # under the same name must inherit nobody.
+        # The connection's own lane: removing one Amplitude region leaves the other's alone.
         lane = (gateway_lane.server_lane(row.id, gateway_lane.MCP_WRITE) if auth == MCP_SERVER_AUTH
-                else gateway_lane.TARGET_LANES.get(row.vendor))
+                else gateway_lane.amplitude_lane(row.id))
         try:
             swept = gateway_lane.withdraw_lane(clients, lane) if lane is not None else []
         except ClientError as exc:

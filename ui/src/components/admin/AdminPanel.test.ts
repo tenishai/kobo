@@ -653,7 +653,7 @@ describe("AdminPanel", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(posts().length).toBe(2));
     const amplitude = JSON.parse(String(posts()[1]?.[1]?.body));
-    expect(amplitude).toMatchObject({ vendor: "amplitude", auth: "amplitude_service_account", identity: { client_id: "sa-123" }, secrets: { CLIENT_SECRET: "amp-secret" } });
+    expect(amplitude).toMatchObject({ vendor: "amplitude", name: "Amplitude", auth: "amplitude_service_account", identity: { client_id: "sa-123", region: "us" }, secrets: { CLIENT_SECRET: "amp-secret" } });
     // With the permission service off, neither kind is offered.
     view.unmount();
     vi.unstubAllGlobals();
@@ -662,6 +662,50 @@ describe("AdminPanel", () => {
     await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
     expect(await screen.findByRole("button", { name: "Add Okta" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add MCP server" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Amplitude" })).toBeNull();
+  });
+
+  it("Amplitude is one connection per data region: the row says its region and the other one stays addable", async () => {
+    // kobo#610. The second connection opens on the region the room does not hold, named for it.
+    const amplitude = (id: string, name: string, region: string) => ({
+      id, vendor: "amplitude", name, base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "amplitude_service_account", address: "https://mcp.example.com/mcp", identity: { client_id: "sa-123", region } },
+      created_by: "k", created_at: "2026-12-07T10:00:00Z", updated_at: "2026-12-07T10:00:00Z",
+    });
+    const routes = {
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/roles": ROLES,
+      "/api/admin/connections": CONNECTIONS,
+      "/api/admin/people": PEOPLE,
+      "/api/admin/audit": AUDIT,
+      "/api/group-requests": { requests: REQUESTS },
+    };
+    vi.unstubAllGlobals();
+    stubFetch({ ...routes, "/api/admin/integrations": { integrations: [amplitude("amplitude", "Amplitude", "us")] } });
+    navigate({ page: "admin", pane: "integrations" });
+    const view = renderWithClient(AdminPanel);
+    expect(await screen.findByText("Data region: US")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Amplitude" }));
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Amplitude EU");
+    const region = screen.getByLabelText("Data region") as HTMLSelectElement;
+    expect([...region.options].map((o) => o.value)).toEqual(["eu"]);
+    await fireEvent.input(screen.getByLabelText("Service account client ID"), { target: { value: "sa-456" } });
+    await fireEvent.input(screen.getByLabelText("Service account client secret"), { target: { value: "amp-secret" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(JSON.parse(String(posts()[0]?.[1]?.body))).toMatchObject({ vendor: "amplitude", name: "Amplitude EU", identity: { client_id: "sa-456", region: "eu" } });
+    // Both regions held: nothing more to add.
+    view.unmount();
+    vi.unstubAllGlobals();
+    stubFetch({ ...routes, "/api/admin/integrations": { integrations: [amplitude("amplitude", "Amplitude", "us"), amplitude("amplitude-eu", "Amplitude EU", "eu")] } });
+    renderWithClient(AdminPanel);
+    expect(await screen.findByText("Data region: EU")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    expect(await screen.findByRole("button", { name: "Add Okta" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add Amplitude" })).toBeNull();
   });
 

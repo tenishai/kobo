@@ -26,7 +26,7 @@ from .audit import (
     OUTCOME_REFUSED,
     SOURCE_PERMISSION_SERVICE,
 )
-from .bab import CLOUD_LABELS, BabClient
+from .bab import CLOUD_LABELS, BabClient, several_connections
 from .clients import ClientError
 from .timefmt import rfc3339
 
@@ -83,8 +83,11 @@ def places(bab: BabClient, actor: str) -> dict[str, str]:
 
 
 def place_words(vendor_rows: list[dict], integrations: list[dict]) -> dict[str, str]:
-    """`places`, from rows a caller has already read."""
+    """`places`, from rows a caller has already read. A cloud's account goes
+    by its name, and so does a connection of a service the room holds more
+    than one of (two MCP servers, Amplitude's two regions): "Amplitude EU"."""
     vendors = {v["vendor"]: v for v in vendor_rows}
+    several = several_connections(integrations)
     out: dict[str, str] = {}
     for row in integrations:
         vendor = row.get("vendor") or ""
@@ -92,6 +95,9 @@ def place_words(vendor_rows: list[dict], integrations: list[dict]) -> dict[str, 
         label = meta.get("label") or CLOUD_LABELS.get(vendor) or vendor or row["integration"]
         cloud = meta.get("kind") == "cloud" or (not meta and vendor in CLOUD_LABELS)
         name = row.get("name") or row["integration"]
+        if row["integration"] in several and name != label:
+            out[row["integration"]] = name if name.lower().startswith(label.lower()) else f"{label} {name}"
+            continue
         out[row["integration"]] = f"{label} {name}" if cloud and name != label else label
     return out
 

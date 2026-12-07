@@ -89,6 +89,29 @@ class Lane(NamedTuple):
     allow: tuple[str, ...]
 
 
+# Amplitude keeps an organization's data in one region and serves each region from its own
+# address, so a room may hold one connection per region (kobo#610). The first one connected
+# keeps the id `amplitude` and the lane it always had, whatever its region; the other is
+# `amplitude-<region>`, with a target, a scope and a lane of its own, so a grant on one
+# opens nothing of the other. A held grant on that second connection travels as vendor
+# `amplitude:<id>` (`held_permissions`). The regions are a fixed set, so every lane a room
+# could have written is known here and is managed whether or not it is connected now.
+AMPLITUDE_VENDOR = "amplitude"
+AMPLITUDE_REGIONS = ("us", "eu")
+AMPLITUDE_PREFIX = f"{AMPLITUDE_VENDOR}:"
+
+
+def amplitude_region_id(region: str) -> str:
+    """The id of the Amplitude connection for `region` when the room already holds another."""
+    return f"{AMPLITUDE_VENDOR}-{region}"
+
+
+def amplitude_lane(integration_id: str) -> Lane:
+    """The lane a grant on one Amplitude connection earns: its own target, behind its one read scope."""
+    target = f"{integration_id}-mcp"
+    return Lane(scopes=(f"{integration_id}:read",), handlers=(target,), allow=(f"{target}.*",))
+
+
 # vendor -> the lane to a target the room puts on the gateway, for ANY permission of that vendor.
 TARGET_LANES: dict[str, Lane] = {
     # Datadog's hosted MCP server (kobo#327), each agent's calls carrying its leased key.
@@ -98,7 +121,7 @@ TARGET_LANES: dict[str, Lane] = {
     "atlassian": Lane(scopes=("atlassian:read",), handlers=("atlassian",), allow=("atlassian.*",)),
     # Amplitude's hosted MCP server (2026-12-02), each agent's calls carrying a token the
     # permission service leased from the room's one service account. Read-only at the vendor.
-    "amplitude": Lane(scopes=("amplitude:read",), handlers=("amplitude-mcp",), allow=("amplitude-mcp.*",)),
+    AMPLITUDE_VENDOR: amplitude_lane(AMPLITUDE_VENDOR),
 }
 # (vendor, permission) -> the lane to the room's targets that one permission needs; wins
 # over the vendor's entry above (kobo#365: GitHub's three levels).
@@ -262,6 +285,8 @@ def server_parts(integration_id: str) -> frozenset[tuple[str, str, str]]:
 def _target_lane(vendor: str, permission: str) -> Lane | None:
     if vendor.startswith(SERVER_PREFIX):
         return server_lane(vendor[len(SERVER_PREFIX):], permission)
+    if vendor.startswith(AMPLITUDE_PREFIX):
+        return amplitude_lane(vendor[len(AMPLITUDE_PREFIX):])
     return TARGET_PERMISSION_LANES.get((vendor, permission)) or TARGET_LANES.get(vendor)
 
 
@@ -328,7 +353,8 @@ class Lanes:
 
     @cached_property
     def _managed(self) -> frozenset[tuple[str, str, str]]:
-        targets = [*TARGET_LANES.items(), *((v, lane) for (v, _), lane in TARGET_PERMISSION_LANES.items())]
+        targets = [*TARGET_LANES.items(), *((v, lane) for (v, _), lane in TARGET_PERMISSION_LANES.items()),
+                   *((i, amplitude_lane(i)) for i in map(amplitude_region_id, AMPLITUDE_REGIONS))]
         out = {(kind, value, vendor) for vendor, lane in targets
                for kind, values in (("scope", lane.scopes), ("handler", lane.handlers), ("allow", lane.allow))
                for value in values}
@@ -514,13 +540,23 @@ def runs_own_code(session: Session, agent_name: str) -> bool:
     return agent is not None and agent.kind == KIND_CONNECTED
 
 
+def connection_vendor(vendor: str | None, integration_id: str | None) -> str | None:
+    """The vendor a grant on this connection is held under: the connection's own
+    name where each connection has a lane of its own, else its vendor."""
+    if vendor == MCP_VENDOR:
+        return f"{SERVER_PREFIX}{integration_id}"
+    if vendor == AMPLITUDE_VENDOR and integration_id != AMPLITUDE_VENDOR:
+        return f"{AMPLITUDE_PREFIX}{integration_id}"
+    return vendor
+
+
 def held_permissions(bab, agent_name: str, actor: str) -> list[tuple[str, str]]:
     """(vendor, permission) for every active grant the agent holds. A grant on
     an integration the permission service no longer lists counts for nothing.
     A grant on an MCP server connected by its address names that connection
-    (`mcp:<id>`): each has a lane of its own."""
-    vendor_of = {i.get("integration"): (f"{SERVER_PREFIX}{i.get('integration')}" if i.get("vendor") == MCP_VENDOR
-                                         else i.get("vendor"))
+    (`mcp:<id>`): each has a lane of its own. So does a grant on the Amplitude
+    connection of a second region (`amplitude:<id>`)."""
+    vendor_of = {i.get("integration"): connection_vendor(i.get("vendor"), i.get("integration"))
                  for i in bab.integrations(actor)}
     held: list[tuple[str, str]] = []
     for g in bab.grants(agent_name, actor):
@@ -823,6 +859,8 @@ def tally(sentence: str) -> str:
 
 
 __all__ = [
+    "AMPLITUDE_REGIONS",
+    "AMPLITUDE_VENDOR",
     "ANY_PERMISSION",
     "CARDS_UNREAD",
     "HEAL_INTERVAL_S",
@@ -841,6 +879,9 @@ __all__ = [
     "HandlerCard",
     "Lane",
     "Lanes",
+    "amplitude_lane",
+    "amplitude_region_id",
+    "connection_vendor",
     "current",
     "desired_allow",
     "follow",

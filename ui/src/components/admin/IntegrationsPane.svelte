@@ -26,7 +26,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, MCP_SERVER, MCP_SERVER_AUTH, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -66,11 +66,17 @@
   const childrenOf = $derived((org: AdminIntegration) => all.filter((i) => i.spec.parent === org.id));
   const visibleRoots = $derived(roots.filter((r) => matches(r) || childrenOf(r).some(matches)));
   const connected = $derived(new Set(all.map((i) => i.vendor)));
+  // Amplitude is one connection per data region (kobo#610): the regions the room does not hold yet.
+  const amplitudeRegion = (i: AdminIntegration): string => i.spec.identity?.region || AMPLITUDE_REGIONS[0];
+  const amplitudeOpen = $derived(
+    AMPLITUDE_REGIONS.filter((r) => !all.some((i) => i.spec.auth === AMPLITUDE_AUTH && amplitudeRegion(i) === r)),
+  );
   // A second AWS organization, a second Google Cloud project, a second self-hosted
-  // endpoint or a second MCP server is a second row, so those stay addable.
+  // endpoint or a second MCP server is a second row, so those stay addable; Amplitude
+  // stays until the room holds both of its data regions.
   const addable = $derived(
     catalog
-      .filter((c) => c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || !connected.has(c.id))
+      .filter((c) => c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || (c.auth === AMPLITUDE_AUTH ? amplitudeOpen.length > 0 : !connected.has(c.id)))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
   );
@@ -167,12 +173,15 @@
     useBedrock = false;
     keepsLog = false;
     const server = entry.id === MCP_SERVER;
+    // Amplitude's second connection is the other data region, named for it.
+    const second = entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
+    const region = entry.auth === AMPLITUDE_AUTH ? (amplitudeOpen[0] ?? AMPLITUDE_REGIONS[0]) : "";
     form = {
       entry,
       mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : "other",
       parent: null,
       vendor: entry.id,
-      name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : entry.name),
+      name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
       address: (server && replacing?.spec.address) || (entry.address ?? ""),
       base_access: server && replacing ? replacing.base_access : "read",
       trust: "untrusted",
@@ -180,7 +189,7 @@
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
         : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION }
-        : Object.fromEntries(entry.fields.map((f) => [f.key, (server && f.key === "owner" && replacing?.spec.identity?.owner) || ""])),
+        : Object.fromEntries(entry.fields.map((f) => [f.key, (server && f.key === "owner" && replacing?.spec.identity?.owner) || (f.key === "region" && region) || ""])),
     };
   }
 
@@ -188,6 +197,11 @@
   function visibleFields(entry: CatalogEntry): CatalogField[] {
     if (entry.id !== "atlassian" || atlassianKind !== "service") return entry.fields;
     return entry.fields.filter((f) => f.key !== "email");
+  }
+  // A data region the room already holds a connection for is not offered again.
+  function fieldChoices(entry: CatalogEntry, f: CatalogField): { value: string; label: string }[] {
+    if (entry.auth !== AMPLITUDE_AUTH) return f.choices ?? [];
+    return (f.choices ?? []).filter((c) => (amplitudeOpen as readonly string[]).includes(c.value));
   }
   function fieldLabel(entry: CatalogEntry, f: CatalogField): string {
     if (entry.id === "atlassian" && f.key === "TOKEN") return ATLASSIAN_KINDS.find((k) => k.id === atlassianKind)?.tokenLabel ?? f.label;
@@ -421,6 +435,7 @@
                     <span class="name">{i.name}</span>
                     {#if i.spec.address}<span class="quiet addr">{i.spec.address}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
+                    {#if i.spec.auth === AMPLITUDE_AUTH}<span class="addr">Data region: {amplitudeRegion(i).toUpperCase()}</span>{/if}
                     {#if i.spec.auth === MCP_SERVER_AUTH}
                       <span class="addr">{toolsLine(i)}</span>
                       {#if i.spec.identity?.owner}<span class="quiet addr">Owner: {i.spec.identity.owner}</span>{/if}
@@ -634,7 +649,13 @@
       {#each visibleFields(form.entry) as f (f.key)}
         <label class="field">
           <span>{fieldLabel(form.entry, f)}{#if f.optional} <span class="quiet">(optional)</span>{/if}</span>
-          {#if f.multiline}
+          {#if f.choices}
+            <select id="integration-{f.key}" bind:value={form.values[f.key]} required>
+              {#each fieldChoices(form.entry, f) as c (c.value)}
+                <option value={c.value}>{c.label}</option>
+              {/each}
+            </select>
+          {:else if f.multiline}
             <textarea id="integration-{f.key}" rows="6" bind:value={form.values[f.key]} placeholder={f.placeholder ?? ""} autocomplete="off" spellcheck="false" required={!f.optional}></textarea>
           {:else}
             <input
