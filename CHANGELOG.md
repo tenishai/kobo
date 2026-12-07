@@ -6,6 +6,10 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A release tag publishes the wheel and sdist to pypi.org as `tenish-kobo` by Trusted Publishing, from a `pypi` job at the end of `release.yml` that holds the upload token and only downloads the release job's files and publishes them (RELEASING.md). A merge to main publishes nothing.
+
 ## [0.3.95] - 2026-12-02
 
 ### Added

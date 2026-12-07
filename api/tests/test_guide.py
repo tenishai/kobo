@@ -282,3 +282,35 @@ def test_the_ci_check_needs_every_other_ci_job():
     assert sorted(jobs["ci"]["needs"]) == sorted(set(jobs) - {"ci"})
     assert "always()" in str(jobs["ci"]["if"])
 
+
+def test_pypi_publishes_only_a_tag_and_runs_nothing_beside_the_token():
+    """The package goes to PyPI from a tag only, by Trusted Publishing, from a job that
+    holds the upload token and runs no script: build and check dependencies come from
+    PyPI unpinned, so they run in the release job, which can't mint that token."""
+    doc = _workflows()["release.yml"]
+    assert set(doc[True]) == {"push", "workflow_dispatch"} and doc[True]["push"] == {"tags": ["v*"]}
+    jobs = doc["jobs"]
+    oidc = [name for name, job in jobs.items() if (job.get("permissions") or {}).get("id-token")]
+    assert oidc == ["pypi"], f"only the pypi job may mint an OIDC token, not {oidc}"
+    pypi = jobs["pypi"]
+    assert pypi["needs"] == ["release"]
+    assert pypi["permissions"] == {"id-token": "write"}, "the token, and nothing beside it"
+    assert pypi.get("if") == "github.ref_type == 'tag'"
+    assert pypi["environment"]["name"] == "pypi", "the trusted publisher names this environment"
+    assert [s for s in pypi["steps"] if "run" in s] == [], "no script beside the token"
+    used = [s.get("uses", "").split("@")[0] for s in pypi["steps"]]
+    assert used == ["actions/download-artifact", "pypa/gh-action-pypi-publish"], (
+        f"the token job fetches the built files and publishes them, nothing else: {used}"
+    )
+    publish = pypi["steps"][-1]
+    assert publish["uses"].startswith("pypa/gh-action-pypi-publish@")
+    assert publish.get("if") == "github.ref_type == 'tag'", "a dry run never uploads"
+    assert not {"password", "user"} & set(publish.get("with", {})), "no token is passed"
+    for name in ("arm64", "release"):
+        checkout = jobs[name]["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] is False, (
+            f"{name} runs code from PyPI; no write token left in .git/config"
+        )
+    release = [s.get("name", "") for s in jobs["release"]["steps"]]
+    assert any(n.startswith("The wheel and sdist carry the tag's version") for n in release)
