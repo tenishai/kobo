@@ -10330,7 +10330,8 @@ def create_app(
             state_token = slack_relay.current_state(row) or slack_relay.mint_state(row)
             session.commit()
             view["install_url"] = slack_relay.install_url(
-                row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg))
+                row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg)),
+                team=slack_relay.home_workspace(session, row),
             )
         return view
 
@@ -10445,7 +10446,8 @@ def create_app(
                     state_token = slack_relay.current_state(row) or slack_relay.mint_state(row)
                     session.commit()
                     install = slack_relay.install_url(
-                        row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg))
+                        row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg)),
+                        team=slack_relay.home_workspace(session, row),
                     )
                 return JSONResponse({"app_id": row.app_id, "install_url": install, "pull_request": edit.pull_request})
             return JSONResponse({"error": "This agent already has a Slack app."}, status_code=409)
@@ -10538,7 +10540,8 @@ def create_app(
         )
         session.commit()
         return JSONResponse(
-            {"install_url": slack_relay.install_url(row.client_id, state_token, slack_relay.callback_url(base))}
+            {"install_url": slack_relay.install_url(row.client_id, state_token, slack_relay.callback_url(base),
+                                                    team=slack_relay.home_workspace(session, row))}
         )
 
     def _make_room_slack_app(
@@ -10648,7 +10651,8 @@ def create_app(
                 log.warning("slack app for agent %s: the change to its files waits: %s", agent.name, exc)
             row.wired_at = datetime.now(UTC).replace(tzinfo=None)
             state_token = slack_relay.mint_state(row)
-            install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base))
+            install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base),
+                                              team=slack_relay.home_workspace(session, row))
             return row, install, pull_request
         try:
             wire_slack_values(
@@ -10686,7 +10690,8 @@ def create_app(
         agent.slack_rebuild_image = None if delivery.configured() else getattr(verdict, "image", None)
         agent.slack_rebuild_at = row.wired_at
         state_token = slack_relay.mint_state(row)
-        install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base))
+        install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base),
+                                          team=slack_relay.home_workspace(session, row))
         return row, install, None
 
     # The two values the old setup put in the agent's Slack secret: the

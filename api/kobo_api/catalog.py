@@ -34,6 +34,8 @@ RESERVED_NAMES = frozenset(
     {
         "default", "kube-system", "kube-public", "kube-node-lease",
         "gojira", "kobo", "pnyx", "cortex",
+        # The room's own name in the secrets and permission services.
+        "kobo-room",
         # The suite's own products, by name.
         "cabal", "sero", "liminal", "noto", "techne", "daedalus", "agora",
         "kaminos", "agents",
