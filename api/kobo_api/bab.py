@@ -440,7 +440,20 @@ def remove_agent(bab: BabClient, name: str, actor: str) -> bool:
 
 CLOUD_LABELS = {"aws": "AWS", "gcp": "Google Cloud", "azure": "Azure"}
 # A service vendor a room may hold several connections of names them too (2026-12-02).
-ACCOUNT_NOUN = {"aws": "account", "gcp": "project", "azure": "subscription", "mcp": "server"}
+ACCOUNT_NOUN = {"aws": "account", "gcp": "project", "azure": "subscription", "mcp": "server", "amplitude": "region"}
+# The service vendors a room may hold more than one connection to, each with a gateway target
+# of its own named `<connection>-mcp`: MCP servers, and Amplitude's two data regions (kobo#610).
+MANY_CONNECTIONS = frozenset({"mcp", "amplitude"})
+
+
+def several_connections(integrations: list[dict]) -> set[str]:
+    """The connections of a vendor in `MANY_CONNECTIONS` the room holds more than one of:
+    the ones a person, and an agent, has to be told apart by name."""
+    held: dict[str, list[str]] = {}
+    for row in integrations:
+        if row.get("vendor") in MANY_CONNECTIONS and not row.get("parent"):
+            held.setdefault(row["vendor"], []).append(row["integration"])
+    return {i for ids in held.values() if len(ids) > 1 for i in ids}
 
 
 def _add_account(accounts: list[dict], iid: str, name: str, row: dict | None, org: str | None,

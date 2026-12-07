@@ -6881,6 +6881,69 @@ def test_amplitude_connects_with_a_service_account_the_service_checks_keeps_and_
     assert bab.credentials == kept
 
 
+def test_a_room_holds_one_amplitude_connection_per_data_region_each_with_a_lane_of_its_own(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets): a room connects Amplitude once per data region (kobo#610). The
+    first keeps the id, target and scope a room connected before this holds; the other region gets
+    its own, so a grant on one opens nothing of the other. Connecting a region again replaces that
+    region alone, and disconnecting one removes its target, grants, credential and lane and nothing
+    of the other."""
+    from kobo_api import admin_integrations, gateway_lane, room_notes
+    from kobo_api.gateway_lane import ISSUER
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", lambda name, address, token: ACME_TOOLS)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin(grants=[
+        GatewayGrant(issuer=ISSUER, persona="sage", scopes=("amplitude-eu:read", "amplitude:read"),
+                     allowed_handlers=("amplitude-eu-mcp", "amplitude-mcp")),
+        GatewayGrant(issuer=ISSUER, persona="wren", scopes=("amplitude-eu:read",), allowed_handlers=("amplitude-eu-mcp",)),
+    ])
+    client.app.state.clients.liminal_admin = admin
+
+    def connect(name, client_id, region, secret):
+        body = {"vendor": "amplitude", "name": name, "base_access": "read", "auth": "amplitude_service_account",
+                "identity": {"client_id": client_id, "region": region}, "secrets": {"CLIENT_SECRET": secret}}
+        return client.post("/api/admin/integrations", json=body, headers=headers).json()
+
+    first, second = connect("Amplitude", "sa-us", "us", "us-secret"), connect("Amplitude EU", "sa-eu", "eu", "eu-secret")
+
+    assert (first["id"], second["id"]) == ("amplitude", "amplitude-eu") and first["state"] == second["state"] == "applied"
+    assert bab.credentials == {"amplitude": {"client_id": "sa-us", "client_secret": "us-secret"},
+                               "amplitude-eu": {"client_id": "sa-eu", "client_secret": "eu-secret"}}
+    assert {i["integration"]: i["spec"]["region"] for i in bab.integrations("x")} == {"amplitude": "us", "amplitude-eu": "eu"}
+    assert {name: (t["address"], t["catalog_token_provider"], t["required_scope"]) for name, t in admin.targets.items()} == {
+        "amplitude-mcp": ("https://mcp.amplitude.com", "lease:amplitude", "amplitude:read"),
+        "amplitude-eu-mcp": ("https://mcp.eu.amplitude.com", "lease:amplitude-eu", "amplitude-eu:read"),
+    }
+    # A grant on one region earns that region's lane alone; an agent with both holds both.
+    bab._grants[1] = {"id": 1, "agent": "sage", "integration": "amplitude", "permission": "amplitude_read", "state": "active"}
+    bab._grants[2] = {"id": 2, "agent": "sage", "integration": "amplitude-eu", "permission": "amplitude_read", "state": "active"}
+    bab._grants[3] = {"id": 3, "agent": "wren", "integration": "amplitude-eu", "permission": "amplitude_read", "state": "active"}
+    lanes = _lanes()
+    both, one = (gateway_lane.held_lanes(bab, name, "x", lanes=lanes) for name in ("sage", "wren"))
+    assert [lane.scopes for lane in both] == [("amplitude:read",), ("amplitude-eu:read",)]
+    assert [(lane.scopes, lane.handlers, lane.allow) for lane in one] == [
+        (("amplitude-eu:read",), ("amplitude-eu-mcp",), ("amplitude-eu-mcp.*",))]
+    assert {"amplitude:read", "amplitude-eu:read", "amplitude-us:read"} <= lanes.managed_scopes
+    # The agent's notes name each connection and what its tools start with.
+    book = room_notes.read_book(bab)
+    assert book.where["amplitude"] == "Amplitude" and book.where["amplitude-eu"] == "Amplitude EU"
+    assert book.tools == {"amplitude": "amplitude-mcp", "amplitude-eu": "amplitude-eu-mcp"}
+    # Connecting a region again replaces that region's connection; its id is no MCP server's to take.
+    assert connect("Amplitude EU", "sa-eu-2", "eu", "eu-secret-2")["id"] == "amplitude-eu"
+    assert bab.credentials["amplitude-eu"]["client_id"] == "sa-eu-2" and bab.credentials["amplitude"]["client_id"] == "sa-us"
+    taken = client.post("/api/admin/integrations", json=_mcp_server_body(name="Amplitude US"), headers=headers)
+    assert taken.status_code == 409 and "kept for Amplitude" in taken.json()["error"]
+
+    out = client.delete("/api/admin/integrations/amplitude-eu", headers=headers).json()
+
+    assert out["access"].startswith("removed") and "sage, wren" in out["gateway"] and not out["gateway"].startswith("left:"), out
+    assert list(bab.credentials) == ["amplitude"] and [i["integration"] for i in bab.integrations("x")] == ["amplitude"]
+    assert list(admin.targets) == ["amplitude-mcp"] and [g["id"] for g in bab.grants("sage", "x")] == [1]
+    assert admin.grants[(ISSUER, "sage")].scopes == ("amplitude:read",)
+    assert admin.grants[(ISSUER, "sage")].allowed_handlers == ("amplitude-mcp",) and (ISSUER, "wren") not in admin.grants
+    assert [i["id"] for i in client.get("/api/admin/integrations", headers=headers).json()["integrations"]] == ["amplitude"]
+
+
 def test_disconnecting_a_leased_connection_forgets_its_credential_and_takes_its_lane_off_every_agent(
         tmp_path, fake_storage, monkeypatch):
     """Gate (authorization, secrets): disconnecting an MCP server ends its grants and the kept token

@@ -47,6 +47,7 @@ from .bab import (
     BabClient,
     child_every,
     child_repositories,
+    several_connections,
 )
 from .clients import ClientError, cabal_enabled
 from .kinds import KIND_COMPOSED
@@ -106,6 +107,9 @@ class Book:
     repositories: dict[str, tuple[list[str], bool]] = field(default_factory=dict)
     labels: dict[tuple[str, str], str] = field(default_factory=dict)
     connected: dict[str, str] = field(default_factory=dict)
+    # connection -> what its tools' names start with, for a service the room holds more
+    # than one connection to: how an agent that holds two tells their tools apart.
+    tools: dict[str, str] = field(default_factory=dict)
 
     def label(self, integration: str, permission: str) -> str:
         """The permission in the catalogue's words, or its name spelled out."""
@@ -144,7 +148,8 @@ def read_book(bab: BabClient, actor: str = ROOM_ACTOR) -> Book:
                 if p.get("label"):
                     labels[(vendor, p["name"])] = p["label"]
     return Book(where=place_words(vendor_rows, integrations), vendor_of=vendor_of, repositories=repositories,
-                labels=labels, connected=connected)
+                labels=labels, connected=connected,
+                tools={i: f"{i}-mcp" for i in several_connections(integrations)})
 
 
 def revokes(session: Session, agent_name: str) -> list[dict[str, Any]]:
@@ -165,6 +170,8 @@ def _day(stamp: Any) -> str:
 def _place(book: Book, integration: str) -> str:
     """"GitHub, in `org/repo`", "Google Cloud acme-dev", "Datadog"."""
     words = book.where.get(integration) or integration
+    if integration in book.tools:
+        return f"{words} (its tools start with `{book.tools[integration]}`)"
     if integration not in book.repositories:
         return words
     repos, every = book.repositories[integration]
