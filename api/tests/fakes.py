@@ -2609,7 +2609,15 @@ class FakeBab:
     grants, its waiting requests, its set, its `agents` row) and is refused
     while the last topology pushed still lists the agent. A test sets either
     flag False to be the service before that: the room's decision is refused
-    like anyone's, and `delete_agent` answers Not Found."""
+    like anyone's, and `delete_agent` answers Not Found.
+
+    An MCP server whose app issues its own tokens (kobo#616): `mcp_identity`
+    answers the signed identity an app's owner trusts, or refuses when a test
+    sets `signed_identity` False; `probe_mcp` records what it was asked in
+    `mcp_probes` (never the secret), refuses a token address with "refuse" in
+    it as the app would, and answers who the service signed in as. A save
+    whose spec says `sign_in: identity` is refused with a credential and
+    forgets one kept before, as the service does."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         self.reviewers: set[str] | None = None
@@ -2644,6 +2652,8 @@ class FakeBab:
         # (bab 0.4.31): by integration, as the last PUT that carried one gave it.
         self.credentials: dict[str, dict] = {}
         self.amplitude_probes: list[tuple[str, str]] = []
+        self.signed_identity = True
+        self.mcp_probes: list[dict] = []
         self._requests: dict[int, dict] = {}
         self._grants: dict[int, dict] = {}
         self._leases: list[dict] = []
@@ -2848,6 +2858,13 @@ class FakeBab:
         self._guard()
         if vendor == "gcp":
             return {"email": "access@example.iam.gserviceaccount.com", "subject": "102000000000000000000"}
+        if vendor == "mcp":
+            if not self.signed_identity:
+                raise ClientError("the permission service refused its mcp identity: the permission service has no signed "
+                                  "identity here: connect the app with client_id and client_secret instead "
+                                  "(sign_in client_secret)")
+            return {"issuer": "https://accounts.google.com", "subject": "102000000000000000000",
+                    "email": "access@example.iam.gserviceaccount.com", "audience": None}
         return {"subject": "102000000000000000000", "email": "access@example.iam.gserviceaccount.com",
                 "audience": "sts.amazonaws.com", "issuer": "https://accounts.google.com"}
 
@@ -2914,8 +2931,32 @@ class FakeBab:
             raise ClientError(f"the permission service refused the Amplitude service account {client_id}: Amplitude refused: invalid_client")
         return {"ok": True, "subject": client_id, "region": region, "scope": "all:read"}
 
+    def mcp_identity(self, actor):
+        return self.identity("mcp", actor)
+
+    def probe_mcp(self, token_url, resource, sign_in, actor, client_id=None, client_secret=None):
+        """`POST /probe/mcp` (tenishai/bab#120): one read token asked of the app, never
+        handed back. A token address with "refuse" in it is an app that turns the
+        service down. The secret is never recorded."""
+        self._guard()
+        self.mcp_probes.append({"token_url": token_url, "resource": resource, "sign_in": sign_in, "client_id": client_id})
+        refused = f"the permission service refused signing in at {token_url}: "
+        if sign_in == "identity" and not self.signed_identity:
+            raise ClientError(refused + "the permission service has no signed identity here: connect the app with "
+                                        "client_id and client_secret instead (sign_in client_secret)")
+        if "refuse" in token_url:
+            raise ClientError(refused + f"the app refused: invalid_client: no trust rule for this caller {client_secret or ''}".rstrip())
+        who = (f"client_id {client_id}" if sign_in == "client_secret"
+               else f"issuer https://accounts.google.com, subject 102000000000000000000, audience {token_url}")
+        return {"ok": True, "sign_in": sign_in, "signed_in_as": who, "scope": "read", "expires_in": 600}
+
     def put_integration(self, integration, vendor, spec, ceiling, actor, parent=None, credential=None):
         self._guard()
+        if vendor == "mcp" and spec.get("sign_in") == "identity":
+            if credential is not None:
+                raise ClientError(f"the permission service refused connecting {integration}: an app that trusts the "
+                                  f"service's identity is connected with no credential")
+            self.credentials.pop(integration, None)
         parent_row = next((i for i in self._integrations if i["integration"] == parent), None) if parent else None
         if parent and (parent_row is None or parent_row.get("parent") or parent_row.get("vendor") != vendor
                        or parent_row.get("kind") not in ("org", "connection")):

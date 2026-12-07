@@ -78,6 +78,9 @@ class BabClient(Protocol):
     def probe_datadog(self, service_account_id: str, actor: str) -> dict: ...
     def probe_github(self, installation_id: str, actor: str) -> dict: ...
     def probe_amplitude(self, client_id: str, client_secret: str, region: str, actor: str) -> dict: ...
+    def mcp_identity(self, actor: str) -> dict: ...
+    def probe_mcp(self, token_url: str, resource: str, sign_in: str, actor: str, client_id: str | None = None,
+                  client_secret: str | None = None) -> dict: ...
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
@@ -89,6 +92,41 @@ class BabClient(Protocol):
     def external_id_for_org(self, parent: str) -> str: ...
     def discover_accounts(self, integration: str, actor: str, role_name: str | None = None) -> dict: ...
     def models(self, integration: str, actor: str, *, location: str | None = None, region: str | None = None) -> dict: ...
+
+
+# An MCP server whose app issues a token of its own for each agent's lease (kobo#616,
+# tenishai/bab#119 and #120). Everything the room says to the service about one is in this
+# file: the ways a server signs the room in, what rides `PUT /integrations/{id}`
+# (`mcp_connection`), and the client's `mcp_identity` and `probe_mcp`.
+#   token          one fixed token for the whole room, kept by the service (the default)
+#   identity       the app trusts the service's signed identity: no secret anywhere
+#   client_secret  the app gave the room a client id and a secret, which the service keeps
+MCP_SIGN_IN_TOKEN = "token"
+MCP_SIGN_IN_IDENTITY = "identity"
+MCP_SIGN_IN_CLIENT_SECRET = "client_secret"
+MCP_SIGN_INS = (MCP_SIGN_IN_IDENTITY, MCP_SIGN_IN_CLIENT_SECRET, MCP_SIGN_IN_TOKEN)
+MCP_APP_SIGN_INS = frozenset({MCP_SIGN_IN_IDENTITY, MCP_SIGN_IN_CLIENT_SECRET})
+# The longest an app's token may live; the service refuses a longer one, or one with no end.
+MCP_TOKEN_SECONDS = 900
+
+
+def mcp_connection(*, name: str, address: str, owner: str, sign_in: str = MCP_SIGN_IN_TOKEN, token: str = "",
+                   token_url: str = "", resource: str = "", client_id: str = "",
+                   client_secret: str = "") -> tuple[dict, dict[str, str] | None]:
+    """The `spec` and the `credential` of an MCP server's `PUT /integrations/{id}`.
+    A fixed token goes as it always has (`credential: {"token"}`, no `sign_in`, so a
+    service that predates the other two reads it the same). An app that issues its own
+    tokens adds `sign_in`, `token_url` (where the service asks for a token) and
+    `resource` (the server a token is for: the address the gateway calls, `/mcp`
+    included); `identity` carries no credential at all, which the service requires,
+    and `client_secret` carries `{"client_id", "client_secret"}`."""
+    spec = {"name": name, "address": address, "owner": owner}
+    if sign_in not in MCP_APP_SIGN_INS:
+        return spec, {"token": token}
+    spec.update(sign_in=sign_in, token_url=token_url, resource=resource)
+    if sign_in == MCP_SIGN_IN_CLIENT_SECRET:
+        return spec, {"client_id": client_id, "client_secret": client_secret}
+    return spec, None
 
 
 DISCOVER_TIMEOUT_S = 120.0  # an organization of a few dozen accounts, probed eight at a time
@@ -238,6 +276,24 @@ class HttpxBabClient:
         return self._call("POST", "/probe/amplitude", actor,
                           json={"client_id": client_id, "client_secret": client_secret, "region": region},
                           what=f"the Amplitude service account {client_id}")
+
+    def mcp_identity(self, actor: str) -> dict:
+        """`GET /identity/mcp` (tenishai/bab#120): the signed identity the service shows an
+        app that issues its own tokens, as `issuer`, `subject`, `email` and `audience`
+        (null when the service asks for a token per app, so each app's token address is
+        the audience). The service refuses with a sentence when it has no signed identity."""
+        return self.identity("mcp", actor)
+
+    def probe_mcp(self, token_url: str, resource: str, sign_in: str, actor: str, client_id: str | None = None,
+                  client_secret: str | None = None) -> dict:
+        """`POST /probe/mcp` (tenishai/bab#120): the service asks the app at `token_url`
+        for one read token for `resource`, signing in the way `sign_in` says, before the
+        room keeps anything. It answers `ok`, `sign_in`, `signed_in_as`, `scope` and
+        `expires_in`, never the token. A client secret rides only in the body."""
+        body = {"token_url": token_url, "resource": resource, "sign_in": sign_in}
+        if sign_in == MCP_SIGN_IN_CLIENT_SECRET:
+            body.update(client_id=client_id, client_secret=client_secret)
+        return self._call("POST", "/probe/mcp", actor, json=body, what=f"signing in at {token_url}")
 
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict:

@@ -5281,6 +5281,15 @@ def create_app(
         except admin_integrations_flow.ConnectRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
 
+    @app.get("/api/admin/integrations/mcp/setup")
+    def admin_mcp_setup(request: Request) -> JSONResponse:
+        """The MCP server form, for an app that issues its own tokens (kobo#616): the
+        signed identity its owner writes a trust rule for, or why the room has none."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        return JSONResponse(admin_integrations_flow.mcp_setup(app.state.clients, actor=_bab_actor(request)))
+
     @app.get("/api/admin/integrations/{integration_id}/accounts")
     def admin_org_accounts(integration_id: str, request: Request) -> JSONResponse:
         """An AWS organization's accounts as its hub sees them, or a Google Cloud folder's

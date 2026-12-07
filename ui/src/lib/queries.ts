@@ -182,6 +182,7 @@ import {
   fetchAdminAuditAgents,
   fetchAdminAwsSetup,
   fetchAdminGcpSetup,
+  fetchAdminMcpSetup,
   fetchAdminConnections,
   fetchAdminIntegrations,
   fetchAdminModels,
@@ -666,6 +667,15 @@ export function adminAwsSetupQuery(input: AwsSetupRequest) {
   return queryOptions({
     queryKey: ["admin", "integrations", "aws-setup", input.mode ?? "role", input.integration ?? "", input.parent ?? "", input.account_id ?? "", [...input.packs].sort().join(",")] as const,
     queryFn: () => fetchAdminAwsSetup(input),
+    staleTime: 60_000,
+    retry: shouldRetry,
+  });
+}
+
+export function adminMcpSetupQuery() {
+  return queryOptions({
+    queryKey: ["admin", "integrations", "mcp-setup"] as const,
+    queryFn: fetchAdminMcpSetup,
     staleTime: 60_000,
     retry: shouldRetry,
   });

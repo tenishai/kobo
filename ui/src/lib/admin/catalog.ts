@@ -17,8 +17,10 @@
 // serves its models through the model gateway. Nothing is leased.
 // Okta (2026-11-16) is an API token and the organization's domain; the gateway serves it
 // from tools of its own (no vendor MCP server), all agents sharing the one token.
-// An MCP server (2026-12-02) is any server named by its HTTPS address: one token for the
-// room, a named owner, its own audit log; one row per server. Amplitude (2026-12-02) is a
+// An MCP server (2026-12-02) is any server named by its HTTPS address: a named owner, its
+// own audit log, one row per server, and one of three ways the room signs in (kobo#616,
+// `MCP_SIGN_INS`): the app behind it issues each agent a short token, trusting the room's
+// signed identity or a client id and secret, or every agent shares one fixed token. Amplitude (2026-12-02) is a
 // service account, read-only, one connection per data region (kobo#610). Both need the permission service, which keeps the credential
 // and leases it, so neither is offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
@@ -66,6 +68,26 @@ export const SELF_HOSTED_SUMMARY = "Models you run yourself, on your own machine
 /** Any MCP server by its address; a room may hold many rows of it. */
 export const MCP_SERVER = "mcp";
 export const MCP_SERVER_AUTH = "mcp_server";
+/** How an MCP server signs the room in (kobo#616), the one with no secret first. `fields`
+ * are the catalogue fields the form asks for; `note` is what the admin should know. */
+export const MCP_SIGN_INS = [
+  {
+    id: "identity", label: "The app issues each agent its own token, trusting this room's identity (recommended)",
+    fields: ["owner", "token_url"],
+    note: "Nothing secret changes hands. The app's owner adds a rule that trusts this room's identity, shown above, and the app then issues a token for one agent at a time, good for 15 minutes at most. The app's own log names the agent.",
+  },
+  {
+    id: "client_secret", label: "The app issues each agent its own token, for a client id and secret",
+    fields: ["owner", "token_url", "client_id", "CLIENT_SECRET"],
+    note: "The app's owner makes a client id and secret for this room. The permission service keeps the secret; the app still issues a token for one agent at a time, good for 15 minutes at most, and its own log names the agent.",
+  },
+  {
+    id: "token", label: "One fixed token every agent shares",
+    fields: ["owner", "TOKEN"],
+    note: "Every agent calls the server with the one token, so make the token a service account's, not a person's. The agent's name rides each call as a header the server can log; it is not signed.",
+  },
+] as const;
+export type McpSignIn = (typeof MCP_SIGN_INS)[number]["id"];
 /** Amplitude's data regions: a room holds one connection for each (kobo#610). */
 export const AMPLITUDE_REGIONS = ["us", "eu"] as const;
 export const AMPLITUDE_AUTH = "amplitude_service_account";
@@ -163,9 +185,12 @@ export const CATALOG: CatalogEntry[] = [
     id: MCP_SERVER, name: "MCP server", summary: "Any MCP server, yours or a vendor's, at its HTTPS address.", auth: "mcp_server",
     fields: [
       { key: "owner", label: "Owner's email", secret: false, placeholder: "name@example.com" },
+      { key: "token_url", label: "Token address", secret: false, placeholder: "https://tools.example.com/oauth/token" },
+      { key: "client_id", label: "Client ID", secret: false },
+      { key: "CLIENT_SECRET", label: "Client secret", secret: true },
       { key: "TOKEN", label: "Token the room calls it with", secret: true },
     ],
-    note: "The owner is the person who answers for this server. Every agent calls it with the one token, so make the token a service account's, not a person's. The agent's name rides each call as a header the server can log; it is not signed.",
+    note: "The owner is the person who answers for this server.",
   },
   {
     id: SELF_HOSTED, name: "Self-hosted models", summary: SELF_HOSTED_SUMMARY, auth: "self_hosted_endpoint",

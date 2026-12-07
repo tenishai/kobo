@@ -1358,6 +1358,10 @@ export type AdminIntegration = {
     /** An MCP server connected by its address: the tools it listed when it was connected,
      * the ones it marks read-only and the rest. */
     tools?: { read: string[]; write: string[] };
+    /** An MCP server whose app issues its own tokens (kobo#616): how the room signs in
+     * (`identity` or `client_secret`), where the app issues tokens and the server a token is for.
+     * Such a row lists no tools: the room never holds one of the app's tokens. */
+    sign_in?: string; token_url?: string; resource?: string;
     /** Google Cloud (kobo#390): a project row names its project; an organization (or folder)
      * row its `parent_resource`; a row that serves the room's models carries `models`. */
     project?: string; project_number?: string; parent_resource?: string;
@@ -1562,6 +1566,20 @@ export type AdminGcpSetup = {
    * `on`: the room has named the permission service's account; `group`: "" when unset. */
   agents: { on: boolean; account: string; group: string; gcloud: string };
 };
+
+/** What the MCP server form shows an admin to hand the app's owner (kobo#616): the identity
+ * the permission service signs in with, or the sentence on why the room has none. A null
+ * `audience` means the app's own token address is the audience. */
+export type AdminMcpSetup = {
+  identity: { issuer: string; subject: string; email: string; audience: string | null } | null;
+  identity_note: string | null;
+  token_seconds: number;
+};
+
+export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
+  const res = await fetch("/api/admin/integrations/mcp/setup");
+  return parse<AdminMcpSetup>(res);
+}
 
 export type GcpSetupRequest = {
   packs: string[];
