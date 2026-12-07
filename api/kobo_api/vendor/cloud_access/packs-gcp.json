@@ -20,6 +20,7 @@
         "roles/container.viewer",
         "roles/dataflow.viewer",
         "roles/dns.reader",
+        "roles/errorreporting.viewer",
         "roles/iam.securityReviewer",
         "roles/logging.viewer",
         "roles/monitoring.viewer",
