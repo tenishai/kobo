@@ -51,6 +51,21 @@ describe("ChatPanel — Teach this gesture (Task 2)", () => {
     expect(screen.getAllByRole("button", { name: "Teach this" })).toHaveLength(2);
   });
 
+  it("offers no Teach this for an agent that keeps memory in conversation (issue #615)", async () => {
+    stubFetch({
+      "/api/agents/ward/chat": { reply: "Sure thing." },
+      "/api/": {},
+    });
+    renderWithClient(ChatPanel, { agentName: "ward", teach: false });
+
+    await sendMessage("remember that the rota changes on Friday");
+    await waitFor(() => {
+      expect(screen.getByText("Sure thing.")).not.toBeNull();
+    });
+
+    expect(screen.queryAllByRole("button", { name: "Teach this" })).toHaveLength(0);
+  });
+
   it("hides the affordance entirely while frozen, even with bubbles already present", async () => {
     stubFetch({
       "/api/agents/ward/chat": { reply: "Sure thing." },

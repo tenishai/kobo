@@ -295,6 +295,7 @@ import {
   setSlackWake,
   setSlackBotMentions,
   setSlackCommandPublic,
+  setAgentMemory,
   setSlackReading,
   setSlackWakeEmoji,
   type SlackBotMentions,
@@ -1855,6 +1856,16 @@ export function setSlackBotMentionsMutation(queryClient: QueryClient, name: stri
 export function setSlackReadingMutation(queryClient: QueryClient, name: string) {
   return {
     mutationFn: (on: boolean) => setSlackReading(name, on),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agents", name] });
+    },
+  };
+}
+
+/** Whether the agent keeps memory in conversation: its own route. */
+export function setAgentMemoryMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: (on: boolean) => setAgentMemory(name, on),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["agents", name] });
     },

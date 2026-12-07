@@ -760,6 +760,7 @@ def _sweep(session, config, clients, now: datetime) -> None:
     """
     import httpx
 
+    from kobo_api.agent_memory import memory_on
     from kobo_api.clients import (
         CabalError,
         _build_learnings_envelope,
@@ -777,10 +778,13 @@ def _sweep(session, config, clients, now: datetime) -> None:
     # per agent, every night, for as long as the agent exists. Filtered in
     # python rather than in the query so the one reader of the kind stays
     # `is_connected`, and so a future kind is included by default.
+    # An agent that keeps memory in conversation is left out too (tenishai/
+    # kobo#615): it keeps what is worth keeping as it goes, so there is
+    # nothing to propose and nobody is asked to approve anything.
     ready = [
         row.name
         for row in session.query(Agent).filter_by(status=AgentStatus.READY).all()
-        if not is_connected(row)
+        if not is_connected(row) and not memory_on(row, config.runtime_image)
     ]
     day = now.date().isoformat()
     for name in due_agents(session, ready, now):

@@ -50,6 +50,63 @@ describe("MemoryPanel", () => {
     });
   });
 
+  describe("memory in conversation (issue #615)", () => {
+    const OFF = { on: false, available: true, needs_runtime: "0.12.0" };
+
+    it("shows no switch on a room that does not report it", async () => {
+      renderWithClient(MemoryPanel, { agentName: "warden", canChangeMemory: true });
+
+      await screen.findByRole("button", { name: "Teach from a file" });
+      expect(screen.queryByText(/Memory in conversation/)).toBeNull();
+      expect(screen.getByText(/through Teach this in chat/)).not.toBeNull();
+    });
+
+    it("turns it on with one press, for someone who may", async () => {
+      renderWithClient(MemoryPanel, { agentName: "warden", memory: OFF, canChangeMemory: true });
+
+      expect(screen.getByText("Memory in conversation: off")).not.toBeNull();
+      await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+
+      await vi.waitFor(() => {
+        const calls = vi.mocked(fetch).mock.calls;
+        const put = calls.find(([url]) => String(url).endsWith("/api/agents/warden/memory"));
+        expect(put?.[1]?.method).toBe("PUT");
+        expect(put?.[1]?.body).toBe(JSON.stringify({ on: true }));
+      });
+    });
+
+    it("says how the agent learns once it is on, and offers the way back", async () => {
+      renderWithClient(MemoryPanel, {
+        agentName: "warden",
+        memory: { ...OFF, on: true },
+        canChangeMemory: true,
+      });
+
+      expect(screen.getByText("Memory in conversation: on")).not.toBeNull();
+      expect(screen.getByText(/Say "remember that" in chat and it saves it/)).not.toBeNull();
+      expect(screen.queryByText(/through Teach this in chat/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Turn off" })).not.toBeNull();
+    });
+
+    it("names the runtime it needs instead of a switch on an older one", async () => {
+      renderWithClient(MemoryPanel, {
+        agentName: "warden",
+        memory: { ...OFF, available: false },
+        canChangeMemory: true,
+      });
+
+      expect(screen.getByText(/Needs runtime 0\.12\.0 or newer/)).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+    });
+
+    it("shows the state without a switch to someone who may not change it", async () => {
+      renderWithClient(MemoryPanel, { agentName: "warden", memory: OFF });
+
+      expect(screen.getByText("Memory in conversation: off")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+    });
+  });
+
   describe("the panel shape", () => {
     it("keeps the upload form shut until it is asked for", async () => {
       renderWithClient(MemoryPanel, { agentName: "warden", frozen: false });

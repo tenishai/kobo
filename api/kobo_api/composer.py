@@ -2,9 +2,12 @@
 `agent.yaml` against a vendored copy of daedalus's `docs/bundle.schema.json`.
 
 The schema lives at `kobo_api/vendor/bundle.schema.json`, copied verbatim
-from the daedalus repo and never hand-edited. The current copy is daedalus
-v0.5.5's `docs/bundle.schema.json` (copied 2026-10-18; the copy before it
-was 0.4.0.dev0's, issue #152). When daedalus releases a schema change,
+from the daedalus repo and never hand-edited. The current copy is the
+`docs/bundle.schema.json` of the daedalus memory work (tenishai/daedalus#322
+at 69d0e0f, copied 2026-12-07 for tenishai/kobo#615; not yet released, so its
+own version stamp still reads 0.11.1, and it is to be re-copied from the
+release that carries memory). The copy before it was v0.5.5's (2026-10-18,
+issue #152). When daedalus releases a schema change,
 re-copy the file and re-run the composer tests: `compose()` validates every
 shape kobo writes against it, and `test_vendored_schema_is_the_current_copy`
 pins which copy this is.
@@ -1527,6 +1530,94 @@ def update_agent_yaml_slack_read(bundle_dir: Path, *, on: bool) -> bool:
     if tools == data["tools"]:
         return False
     _splice_tools_section(agent_yaml_path, text, tools)
+    return True
+
+
+# Memory in conversation (tenishai/kobo#615): the runtime's `memory.*`
+# switches and its two memory tools. Every switch needs `personal: techne`,
+# which every bundle the room composes has. A runtime that predates them
+# ignores the keys with a warning and offers neither tool (an allow entry no
+# provider offers matches nothing), so a bundle that says so runs anywhere;
+# what the switches do starts with the runtime that reads them.
+MEMORY_SWITCHES = ("record_turns", "remember", "weighted", "lookup", "filter")
+MEMORY_TOOLS = ("memory.remember", "memory.lookup")
+
+# The whole memory SECTION, the same shape as `_TOOLS_SECTION_RE`: the one
+# line the composer renders, or the block a re-dumped file carries.
+_MEMORY_SECTION_RE = re.compile(r"^memory:[^\n]*(?:\n(?:[ \t]*\n)*[ \t]+[^\n]*)*", re.MULTILINE)
+
+
+def agent_yaml_memory_on(data: dict) -> bool:
+    """Whether a parsed `agent.yaml` has every memory switch on."""
+    memory = data.get("memory") if isinstance(data, dict) else None
+    return isinstance(memory, dict) and all(memory.get(key) is True for key in MEMORY_SWITCHES)
+
+
+def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
+    """Turn memory in conversation on or off in an already-composed
+    `bundle_dir/agent.yaml`. Returns whether the file changed; every line
+    outside the memory and tools sections stays byte-identical.
+
+    On sets each of `MEMORY_SWITCHES` to true and admits the two tools, by
+    name where no pattern on the allow list already covers them. Off takes
+    the switches out, and the two names with them where the room wrote them
+    out, which is what the file said before. Every other key of the memory
+    section (`home`, `revision`, a `filter_model` somebody chose) rides
+    through. Raises `ClientError` when the file is missing, does not parse,
+    has no tools section, or has no techne store for the switches to act on.
+    """
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+    except OSError as exc:
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
+        raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    if not isinstance(data.get("memory"), dict) or data["memory"].get("personal") != "techne":
+        raise ClientError(f"agent.yaml has no memory store to turn on: {agent_yaml_path}")
+    memory = dict(data["memory"])
+    tools = dict(data["tools"])
+    allow = list(tools.get("allow") or [])
+    if on:
+        memory.update({key: True for key in MEMORY_SWITCHES})
+        allow += [
+            tool for tool in MEMORY_TOOLS
+            if not any(fnmatch(tool, str(pattern)) for pattern in allow)
+        ]
+    else:
+        for key in MEMORY_SWITCHES:
+            memory.pop(key, None)
+        allow = [entry for entry in allow if str(entry) not in MEMORY_TOOLS]
+    if allow != list(tools.get("allow") or []):
+        tools["allow"] = allow
+    if memory == data["memory"] and tools == data["tools"]:
+        return False
+    updated = text
+    if memory != data["memory"]:
+        rendered = yaml.dump(memory, default_flow_style=True, sort_keys=False, width=10**9).strip()
+        updated, count = _MEMORY_SECTION_RE.subn(lambda match: f"memory: {rendered}", updated, count=1)
+        if count == 0:
+            raise ClientError(f"agent.yaml has no memory section to update: {agent_yaml_path}")
+    if tools != data["tools"]:
+        rendered = yaml.dump(tools, default_flow_style=True, sort_keys=False, width=10**9).strip()
+        updated, count = _TOOLS_SECTION_RE.subn(lambda match: f"tools: {rendered}", updated, count=1)
+        if count == 0:
+            raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    # One write for both sections, and none unless the result says exactly
+    # what was meant: the same guard as `_splice_tools_section`.
+    try:
+        after = yaml.safe_load(updated)
+    except yaml.YAMLError:
+        after = None
+    if not isinstance(after, dict) or after.get("memory") != memory or after.get("tools") != tools:
+        raise ClientError(
+            f"agent.yaml's memory or tools section is laid out in a way the room cannot rewrite: {agent_yaml_path}"
+        )
+    agent_yaml_path.write_text(updated)
     return True
 
 

@@ -254,10 +254,20 @@ export type AgentDetail = AgentSummary & {
   /** Whether the agent may consult its colleagues (issue #131): `default`,
    * `roster-only` or `none`. Absent on an older server. */
   colleague_mode?: ColleagueMode;
+  /** Memory in conversation (issue #615): whether the agent keeps what
+   * people tell it in chat, whether its runtime can, and the first runtime
+   * that does. Absent on an older server. */
+  memory?: AgentMemory;
   /** The identity the agent runs as: its Kubernetes service account and
    * the Google service account bound to it, plus the room's project. What
    * an access request to another project names. Absent on an older server. */
   identity?: AgentIdentity;
+};
+
+export type AgentMemory = {
+  on: boolean;
+  available: boolean;
+  needs_runtime: string;
 };
 
 export type AgentIdentity = {
@@ -3081,6 +3091,27 @@ export async function setSlackReading(name: string, on: boolean): Promise<SlackR
     body: JSON.stringify({ on }),
   });
   return parse<SlackReadingResult>(res);
+}
+
+/**
+ * `PUT /api/agents/{name}/memory`: whether the agent keeps memory in
+ * conversation. `applied_now` reads as it does for Slack reading above.
+ */
+export type AgentMemoryResult = {
+  on: boolean;
+  previous_on: boolean;
+  sha: string;
+  applied_now: boolean;
+  applied_at: string | null;
+};
+
+export async function setAgentMemory(name: string, on: boolean): Promise<AgentMemoryResult> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/memory`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  });
+  return parse<AgentMemoryResult>(res);
 }
 
 /** The same route with `emoji` alone: the emoji whose reaction also wakes

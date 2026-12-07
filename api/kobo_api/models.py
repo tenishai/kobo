@@ -232,6 +232,14 @@ class Agent(Base):
     slack_read: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # Whether the agent keeps memory in conversation (tenishai/kobo#615): the
+    # runtime's memory switches and its two memory tools in the bundle,
+    # written by the room when its owner turns this on. Off for every agent
+    # until then. Read through `kobo_api.agent_memory.memory_on`, which also
+    # asks whether the agent's runtime is new enough to act on it.
+    memory_on: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Colleague mode (issue #131), set by the owner: "default", "roster-only"
     # or "none" (`kobo_api.composer.COLLEAGUE_MODES`). NULL reads as
     # "default", which is what every agent had before the setting existed.

@@ -303,7 +303,10 @@
       if (
         fromHash === "harness" &&
         isHarnessSection(route.section) &&
-        harnessSections(data.kind, { canAdminister: invites.isSuccess }).includes(route.section)
+        harnessSections(data.kind, {
+          canAdminister: invites.isSuccess,
+          memoryOn: data.memory?.on === true,
+        }).includes(route.section)
       ) {
         harnessSection = route.section;
       }
@@ -1069,7 +1072,12 @@
           {:else if tab === "chat"}
             <!-- The agent's first reply opens the conversation, as its first
                  message, rather than sitting in a card of its own. -->
-            <ChatPanel agentName={data.name} frozen={frozen} firstReply={data.first_reply} />
+            <ChatPanel
+              agentName={data.name}
+              frozen={frozen}
+              firstReply={data.first_reply}
+              teach={!data.memory?.on}
+            />
             <div class="agent-detail__pair">
               <ThreadPanel agentName={data.name} frozen={frozen} />
               <ColleagueConversations agentName={data.name} />
@@ -1090,6 +1098,7 @@
               roomRuntimeImage={data.room_runtime_image}
               canUpdateRuntime={data.destroy_visible}
               colleagueMode={data.colleague_mode}
+              memory={data.memory}
               pendingLearnings={data.pending_learnings}
               canDecideLearnings={data.can_decide_learnings}
               capability={data.capability}

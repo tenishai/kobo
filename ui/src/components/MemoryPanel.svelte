@@ -76,7 +76,12 @@
   import ErrorState from "./ErrorState.svelte";
   import Modal from "./Modal.svelte";
   import Skeleton from "./Skeleton.svelte";
-  import { errorMessage, type IntakeFile, type KnowledgeFile } from "../lib/api";
+  import {
+    errorMessage,
+    type AgentMemory,
+    type IntakeFile,
+    type KnowledgeFile,
+  } from "../lib/api";
   import { lineDiff, type DiffLine } from "../lib/diff";
   import {
     deleteIntakeMutation,
@@ -85,12 +90,48 @@
     intakeQuery,
     knowledgeQuery,
     saveKnowledgeMutation,
+    setAgentMemoryMutation,
     uploadIntakeMutation,
   } from "../lib/queries";
+  import { toast } from "../lib/toast.svelte";
 
-  let { agentName, frozen = false }: { agentName: string; frozen?: boolean } = $props();
+  let {
+    agentName,
+    frozen = false,
+    memory = undefined,
+    canChangeMemory = false,
+  }: {
+    agentName: string;
+    frozen?: boolean;
+    /** Memory in conversation (issue #615): `AgentDetail.memory`. Absent on
+     * an older server, and then the row below is not shown. */
+    memory?: AgentMemory;
+    /** Whether the switch is this caller's to press: the agent's owner or
+     * an operator. The route's own gate stays the real enforcement. */
+    canChangeMemory?: boolean;
+  } = $props();
 
   const queryClient = useQueryClient();
+  // svelte-ignore state_referenced_locally
+  const setMemory = createMutation(() => setAgentMemoryMutation(queryClient, agentName));
+
+  function handleSetMemory(on: boolean): void {
+    if (setMemory.isPending) {
+      return;
+    }
+    setMemory.mutate(on, {
+      onSuccess: (result) => {
+        const when = result.applied_now ? "restarts with the change now" : "has the change in a few minutes";
+        toast.success(
+          on ? "Memory in conversation is on" : "Memory in conversation is off",
+          `${agentName} ${when}.`,
+        );
+      },
+      onError: (err: unknown) => {
+        toast.error("Couldn't change that", errorMessage(err, "Try again."));
+      },
+    });
+  }
   // `agentName` is read once here rather than tracked reactively: same
   // reasoning as ChatPanel's `chatMutation(agentName)` — AgentDetail (the
   // only caller) remounts this component via `{#key route.name}` whenever
@@ -631,12 +672,55 @@
 <section class="panel" aria-labelledby="memory-panel-heading">
   <div class="panel__header">
     <h2 id="memory-panel-heading" class="panel__heading">Memory</h2>
-    <p class="panel__lead">
-      Your agent remembers what you teach it, through Teach this in chat or file uploads here. It
-      also keeps what colleague agents tell it, with provenance and cross-checking. It does not yet
-      learn on its own from ordinary conversation.
-    </p>
+    {#if memory?.on}
+      <p class="panel__lead">
+        Your agent keeps memory in conversation. Say "remember that" in chat and it saves it. It
+        also keeps what matters from what people tell it, and looks up what it knows when it
+        answers. File uploads here still work.
+      </p>
+    {:else}
+      <p class="panel__lead">
+        Your agent remembers what you teach it, through Teach this in chat or file uploads here. It
+        also keeps what colleague agents tell it, with provenance and cross-checking. It does not yet
+        learn on its own from ordinary conversation.
+      </p>
+    {/if}
   </div>
+
+  {#if memory}
+    <div class="memory-switch">
+      <div class="memory-switch__text">
+        <span class="memory-switch__label">
+          Memory in conversation: {memory.on ? "on" : "off"}
+        </span>
+        {#if memory.on}
+          <span class="memory-switch__help">
+            Nothing waits for your approval. Turn it off to go back to Teach this and Learnings.
+          </span>
+        {:else if memory.available}
+          <span class="memory-switch__help">
+            On, the agent saves what people ask it to remember and learns from its conversations
+            on its own. Teach this and Learnings go away, since nothing waits for approval.
+          </span>
+        {:else}
+          <span class="memory-switch__help">
+            Needs runtime {memory.needs_runtime} or newer. Update the runtime under Model and
+            runtime first.
+          </span>
+        {/if}
+      </div>
+      {#if canChangeMemory && (memory.on || memory.available)}
+        <button
+          type="button"
+          class="btn"
+          disabled={frozen || setMemory.isPending}
+          onclick={() => handleSetMemory(!memory.on)}
+        >
+          {setMemory.isPending ? "Saving…" : memory.on ? "Turn off" : "Turn on"}
+        </button>
+      {/if}
+    </div>
+  {/if}
 
   <!-- The disclosure stays usable while frozen: it reveals a form, it
        changes nothing. Everything inside it is dead. -->
@@ -1036,6 +1120,37 @@
 </Modal>
 
 <style>
+  /* Memory in conversation (issue #615): one row, the state and what it
+     means on the left, the switch on the right. Descriptions read in ink. */
+  .memory-switch {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-md);
+    padding: var(--space-sm) var(--space-md);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+  }
+
+  .memory-switch__text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  .memory-switch__label {
+    color: var(--ink);
+    font-size: 0.9rem;
+    font-weight: 500;
+  }
+
+  .memory-switch__help {
+    color: var(--ink);
+    font-size: 0.9rem;
+  }
+
   .memory-panel__sr-only {
     position: absolute;
     width: 1px;

@@ -19,11 +19,16 @@ import yaml
 from kobo_api.clients import ClientError, Clients
 from kobo_api.composer import (
     _VENDOR_SCHEMA_PATH,
+    MEMORY_SWITCHES,
+    MEMORY_TOOLS,
     SLACK_READ_TOOLS,
     BundleSpec,
     ComposeError,
     _splice_tools_section,
+    agent_yaml_memory_on,
     compose,
+    update_agent_yaml_allow,
+    update_agent_yaml_memory,
     update_agent_yaml_slack_read,
     validate_agent_yaml,
 )
@@ -294,7 +299,7 @@ def test_liminal_block_composes_when_both_coordinates_exist():
 def test_vendored_schema_is_the_current_copy():
     """Wire shape: Vendored schema is the current copy.
 
-    The vendored daedalus schema is the v0.5.x copy, not the 0.4.0.dev0 one
+    The vendored daedalus schema is a copy newer than the 0.4.0.dev0 one
     kobo carried until 2026-10-18 (issue #152). The newer schema adds the
     `engine` block and the GitHub, CloudTrail, Jira and Slack-read tool specs,
     allows `${VAR}` placeholders, and no longer requires a skill `id`; a stale
@@ -303,6 +308,12 @@ def test_vendored_schema_is_the_current_copy():
     assert "engine" in schema["properties"]
     for spec in ("EngineSpec", "GitHubSpec", "CloudTrailSpec", "JiraSpec", "SlackReadSpec"):
         assert spec in schema["$defs"], spec
+    # Since 2026-12-07 it is the copy that names the memory switches the room
+    # writes (tenishai/kobo#615), so a switch with the wrong kind of value is
+    # refused here before it reaches an agent.
+    memory = schema["$defs"]["MemorySpec"]["properties"]
+    for switch in MEMORY_SWITCHES:
+        assert {"type": "boolean"} in memory[switch]["anyOf"], switch
 
 
 # --- from test_colleague_mode.py ---
@@ -421,6 +432,60 @@ def test_the_slack_reading_block_goes_in_and_comes_out_without_moving_anything_e
     with pytest.raises(ClientError):
         update_agent_yaml_slack_read(bundle, on=False)
     assert agent_yaml.read_text() == broken_up
+
+
+def test_the_memory_switches_go_in_and_come_out_without_moving_anything_else(tmp_path):
+    """Wire shape: memory in conversation is the runtime's five switches on
+    the memory section and its two tools on the allow list (tenishai/kobo
+    #615). The file still validates; off is what the file said before; a key
+    somebody chose and a later change to the allow list both keep what the
+    switch wrote; a file dumped in block style is edited too."""
+    bundle = _compose(tmp_path / "on", _spec())
+    agent_yaml = bundle / "agent.yaml"
+    composed = agent_yaml.read_text()
+    before = yaml.safe_load(composed)
+    assert agent_yaml_memory_on(before) is False
+
+    assert update_agent_yaml_memory(bundle, on=False) is False
+    assert update_agent_yaml_memory(bundle, on=True) is True
+    assert update_agent_yaml_memory(bundle, on=True) is False
+    after = yaml.safe_load(agent_yaml.read_text())
+    assert after == {
+        **before,
+        "memory": {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}},
+        "tools": {**before["tools"], "allow": [*before["tools"]["allow"], *MEMORY_TOOLS]},
+    }
+    assert agent_yaml_memory_on(after) is True
+    validate_agent_yaml(bundle)
+
+    # A permission approved later adds its own entry and keeps the two tools.
+    assert update_agent_yaml_allow(bundle, entries=["datadog-mcp.*"]) is True
+    assert update_agent_yaml_allow(bundle, entries=[], remove=["datadog-mcp.*"]) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == after
+
+    assert update_agent_yaml_memory(bundle, on=False) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == before
+
+    # A filter model somebody chose is theirs: it rides through both ways.
+    agent_yaml.write_text(composed.replace("revision: operator}", "revision: operator, filter_model: small}"))
+    assert update_agent_yaml_memory(bundle, on=True) is True
+    assert yaml.safe_load(agent_yaml.read_text())["memory"]["filter_model"] == "small"
+    assert update_agent_yaml_memory(bundle, on=False) is True
+    assert yaml.safe_load(agent_yaml.read_text())["memory"] == {**before["memory"], "filter_model": "small"}
+
+    # Block style, the shape a re-dumped file has.
+    agent_yaml.write_text(yaml.safe_dump(before, sort_keys=False))
+    assert update_agent_yaml_memory(bundle, on=True) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == after
+    assert update_agent_yaml_memory(bundle, on=False) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == before
+
+    # No store, nothing to turn on: refused, and the file is left as it was.
+    no_store = composed.replace("personal: techne", "personal: none")
+    agent_yaml.write_text(no_store)
+    with pytest.raises(ClientError):
+        update_agent_yaml_memory(bundle, on=True)
+    assert agent_yaml.read_text() == no_store
 
 
 # --- from test_steps_wire.py ---
