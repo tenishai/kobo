@@ -11,7 +11,7 @@ Kobo is one piece of a set of sibling projects. Each owns one job, and the room 
 
 - **daedalus** (required). Every agent the room builds is a daedalus bundle (persona, skills, guardrails, checks, wiring) running on one shared daedalus runtime image the room names in its config.
 - **gojira** (required for deployed agents). The deploy service. The room hands it each new agent's repository; it sets up the agent's build pipeline and runs the agent on the cluster. A room set to deliver agents into a folder instead (see below) does not use it.
-- **techne** (comes with every agent). Each agent's own memory store, inside the runtime. Teach this, uploads and approved learnings land there. The room never calls techne itself; it writes notes the agent's store takes in.
+- **techne** (comes with every agent). Each agent's own memory store, inside the runtime. What it is told to remember, Teach this, uploads and approved learnings land there. The room never calls techne itself; it writes notes the agent's store takes in.
 - **cabal** (optional, but most of the room needs it). The switchboard. With it, chat and teaching reach the agent in seconds, the nightly learnings pass runs, agents can ask each other, the agent directory exists, and the room can mint its own token for the tool gateway. Without it, the room talks to agents directly and agents have no colleagues.
 - **liminal** (optional). The tool gateway agents call for real tools: cloud accounts, vendors, other MCP servers. An agent with no grant there sees no tools. With the gateway's admin plane wired too, grants apply at once and the Activity view can read what each agent did.
 - **sero** (optional). The secrets service. With it, secrets you add to an agent are stored there and delivered to the agent. Without it, you can still set plain variables, but the room cannot store new secrets for you.
@@ -21,8 +21,8 @@ Kobo is one piece of a set of sibling projects. Each owns one job, and the room 
 
 - **Build an agent from a persona.** Press **New agent**, then **Build an agent**. See "Create your first agent".
 - **Deploy an agent your team already wrote.** **Connect a repository you already have**: the room scans it and sets it up through pull requests it merges itself. It gets the same storage, identity and gateway access as an agent the room builds. See "Before you start" and "Running your own code".
-- **Teach it facts in seconds.** Press **Teach this** on any chat message, or upload documents under **Harness, Memory**. See "Talk to it and teach it".
-- **Review what it learned.** Each night it proposes one-line learnings; nothing is kept until you press **Remember**.
+- **Teach it facts in seconds.** With **Memory in conversation** on, say "remember that" in chat and it saves it. With it off, press **Teach this** on any chat message. Either way, upload documents under **Harness, Memory**. See "Talk to it and teach it".
+- **Review what it learned.** With memory in conversation off, each night it proposes one-line learnings; nothing is kept until you press **Remember**. With it on, it keeps what it learns itself and nothing waits for you.
 - **Put it in Slack.** The room writes the Slack app manifest; you paste back three values. See "Slack".
 - **Let agents consult each other.** Same group is automatic; across groups both owners agree. See "Agents talking to agents".
 - **Give it access to cloud accounts and vendors.** An admin connects an integration once; each agent gets its own lane. See "Access and groups".
@@ -66,6 +66,7 @@ One of them has a setting: **Answer its slash command in any public channel**. O
 
 ### Teaching
 
+- **Memory in conversation**, a switch under **Harness, Memory**, off at first. On, the agent saves what people ask it to remember in chat or Slack and keeps what matters from its conversations; Teach this, Teach something and Learnings go away for that agent. Why you would turn it on: people tell the agent things where they already talk to it, and nobody has to come to the room to approve them. Why you would leave it off: you want to decide yourself what the agent keeps. It needs a runtime new enough to do it; the row names the version.
 - **Teach this** on a chat message saves that message's own words. Use it when either side said something worth keeping.
 - **Teach something** in the Learnings section is a one-line note when you are not in a chat.
 - **Upload** under **Harness, Memory** for documents the agent should read.

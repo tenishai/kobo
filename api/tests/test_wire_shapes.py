@@ -2572,6 +2572,80 @@ def test_put_slack_reading_writes_the_reading_block_into_the_bundle(
     assert client.get(f"/api/agents/{AGENT_NAME}").json()["slack"]["reads_channels"] is True
 
 
+def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_queue(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Wire shape: memory in conversation is the runtime's switches and its
+    two tools in the agent's bundle (tenishai/kobo#615). The file still
+    passes the runtime's own schema; the agent's page then reads `memory.on`
+    and counts no learnings waiting, since nothing waits on a person. On a
+    runtime older than the first that reads the switches, on is refused and
+    the agent reads as off whatever its row says; off is never refused."""
+    from kobo_api.agent_memory import MEMORY_MIN_RUNTIME_LABEL
+    from kobo_api.composer import (
+        MEMORY_SWITCHES,
+        MEMORY_TOOLS,
+        BundleSpec,
+        compose,
+        validate_agent_yaml,
+    )
+    from kobo_api.models import LEARNING_PENDING, AgentLearning
+
+    composed = tmp_path / "composed"
+    compose(
+        BundleSpec(
+            name=AGENT_NAME, persona_body="You are clio.\n", model_id="vertex_ai/claude-sonnet-4-5", skills=[],
+            runtime_image="registry.example/agents/daedalus-runtime:v1", vertex_project="p",
+            vertex_location="us-east5", cabal_url="https://cabal.example",
+        ),
+        composed,
+    )
+    tree = {p.relative_to(composed).as_posix(): p.read_text() for p in composed.rglob("*") if p.is_file()}
+    before = yaml.safe_load(tree["bundle/agent.yaml"])
+    github = FakeGitHub(clone_tree=tree)
+    client = _make_client__api_slack(session_factory__api_slack, config__api_slack, github=github)
+    _seed_agent__api_slack(session_factory__api_slack, config__api_slack)
+    with session_factory__api_slack() as session:
+        session.add(
+            AgentLearning(
+                agent_name=AGENT_NAME, content="The freeze starts on Thursday.", content_hash="h1",
+                kind="fact", source="chat", said_by="lee", day="2026-12-01", status=LEARNING_PENDING,
+            )
+        )
+        session.commit()
+    detail = client.get(f"/api/agents/{AGENT_NAME}").json()
+    assert detail["memory"] == {"on": False, "available": True, "needs_runtime": MEMORY_MIN_RUNTIME_LABEL}
+    assert detail["pending_learnings"] == 1
+
+    response = client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": True})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["on"], body["previous_on"], body["applied_now"], body["applied_at"]) == (True, False, False, None)
+    assert set(body) == {"on", "previous_on", "sha", "applied_now", "applied_at"}
+    pushed = github.pushed_file("bundle/agent.yaml")
+    after = yaml.safe_load(pushed)
+    assert after["memory"] == {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}}
+    assert after["tools"]["allow"] == [*before["tools"]["allow"], *MEMORY_TOOLS]
+    (tmp_path / "pushed").mkdir()
+    (tmp_path / "pushed" / "agent.yaml").write_text(pushed)
+    validate_agent_yaml(tmp_path / "pushed")
+    detail = client.get(f"/api/agents/{AGENT_NAME}").json()
+    assert (detail["memory"]["on"], detail["pending_learnings"]) == (True, 0)
+
+    # Moved back to a released runtime that predates the switches.
+    with session_factory__api_slack() as session:
+        agent = session.query(Agent).filter_by(name=AGENT_NAME).one()
+        agent.built_runtime_image = "registry.example/agents/daedalus-runtime:0.11.1"
+        session.commit()
+    detail = client.get(f"/api/agents/{AGENT_NAME}").json()
+    assert (detail["memory"]["on"], detail["memory"]["available"], detail["pending_learnings"]) == (False, False, 1)
+    refused = client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": True})
+    assert refused.status_code == 409
+    assert MEMORY_MIN_RUNTIME_LABEL in refused.json()["error"]
+    assert client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": False}).status_code == 200
+
+
 def test_put_wake_says_applied_now_false_when_the_live_apply_fails(session_factory__api_slack, config__api_slack):
     """Wire shape: the commit landed, so a cluster that refuses the live
     change is reported as `applied_now: false` on a 200, never a 5xx."""

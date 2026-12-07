@@ -119,10 +119,14 @@ export const DEFAULT_HARNESS_SECTION: HarnessSectionId = "runtime";
  * so both kinds have the section -- but only for a caller who may
  * administer the agent (`canAdminister`, the same invites probe that shows
  * the Access tab), since the routes behind it answer nobody else.
+ *
+ * Learnings is the queue of things waiting for a yes or no. An agent that
+ * keeps memory in conversation (`memoryOn`, issue #615) has no queue, so
+ * the section goes.
  */
 export function harnessSections(
   kind: string = KIND_COMPOSED,
-  opts: { accessOn?: boolean; canAdminister?: boolean } = {},
+  opts: { accessOn?: boolean; canAdminister?: boolean; memoryOn?: boolean } = {},
 ): HarnessSectionId[] {
   // Identity is true of any agent the room deploys, connected included:
   // both kinds run as the service account the room made for them. With the
@@ -136,7 +140,10 @@ export function harnessSections(
       ? [DEFAULT_HARNESS_SECTION, "identity", "a2a", "activity"]
       : [...HARNESS_SECTION_IDS];
   return all.filter(
-    (id) => !(opts.accessOn && id === "identity") && !(!opts.canAdminister && id === "a2a"),
+    (id) =>
+      !(opts.accessOn && id === "identity") &&
+      !(!opts.canAdminister && id === "a2a") &&
+      !(opts.memoryOn && id === "learnings"),
   );
 }
 

@@ -4398,6 +4398,29 @@ def test_run_nightly_never_asks_a_connected_agent_what_it_learned(session, monke
     assert session.query(AgentLearning).count() == 0
 
 
+def test_run_nightly_never_asks_an_agent_that_keeps_memory_in_conversation(session, monkeypatch):
+    """Data integrity: Run nightly never asks an agent that keeps memory in
+    conversation what it learned.
+
+    Such an agent keeps what is worth keeping as it goes, so nothing is
+    proposed and nobody is asked to approve anything (tenishai/kobo#615).
+    One whose runtime is older than the switches is still asked: there the
+    switch does nothing, and the nightly pass is all it has."""
+    monkeypatch.setattr(session, "close", lambda: None)
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    _seed_ready(session, name="wren")
+    _seed_ready(session, name="ledger")
+    for agent in session.query(Agent).all():
+        agent.memory_on = True
+    session.query(Agent).filter_by(name="ledger").one().built_runtime_image = "registry.example/runtime:0.11.1"
+    session.commit()
+    cabal = StubCabal(json.dumps({"candidates": [_candidate()]}))
+
+    run_nightly(_app(lambda: session, cabal, _cabal_enabled_config()))
+
+    assert [call[0] for call in cabal.calls] == ["ledger"]
+
+
 def test_single_sweeper_on_postgres_acquires_on_a_dedicated_connection():
     """Data integrity: Single sweeper on postgres acquires on a dedicated connection."""
     engine = _FakePostgresEngine(acquired=True)

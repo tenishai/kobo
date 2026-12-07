@@ -20,6 +20,79 @@
       "title": "ApprovalsSpec",
       "type": "object"
     },
+    "AuditTraceSpec": {
+      "additionalProperties": true,
+      "description": "`audit.trace` (2026-11-04): the access-provenance evidence chain run in\na fixed order over the agent's own `cloudtrail` and `slack_read` lanes and\nthe gateway's issue-tracker tools, so an auditing agent starts from one\nevidence pack instead of choosing (and sometimes skipping) the steps.\nEverything org-specific lives here. On when the tracker site and project\nare set and both the cloudtrail and slack_read blocks are on.",
+      "properties": {
+        "tracker_site": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tracker Site"
+        },
+        "tracker_project": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tracker Project"
+        },
+        "tracker_tools": {
+          "default": "atlassian",
+          "title": "Tracker Tools",
+          "type": "string"
+        },
+        "group_prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Group Prefixes",
+          "type": "array"
+        },
+        "group_noise_words": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Group Noise Words",
+          "type": "array"
+        },
+        "thread_marker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Thread Marker"
+        },
+        "approval_phrase": {
+          "default": "Approved by",
+          "title": "Approval Phrase",
+          "type": "string"
+        },
+        "approver_field": {
+          "default": "Approver",
+          "title": "Approver Field",
+          "type": "string"
+        }
+      },
+      "title": "AuditTraceSpec",
+      "type": "object"
+    },
     "BudgetSpec": {
       "additionalProperties": true,
       "properties": {
@@ -179,6 +252,18 @@
           ],
           "default": null,
           "title": "Config Dir"
+        },
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
         }
       },
       "title": "ClaudeCodeSpec",
@@ -186,7 +271,7 @@
     },
     "CloudTrailSpec": {
       "additionalProperties": true,
-      "description": "A cloud-lane SIDECAR block (2026-09-03 cloud-access ruling): the\npod's own workload identity federates into an AWS role scoped to one\nCloudTrail Lake event data store -- no stored credential anywhere, and\nthe scoping lives in AWS IAM, not here. Stacks alongside the primary\nprovider exactly like `github`. Absent role_arn = the block is off.",
+      "description": "A cloud-lane SIDECAR block (2026-09-03 cloud-access ruling): the\npod's own workload identity federates into an AWS role scoped to one\nCloudTrail Lake event data store -- no stored credential anywhere, and\nthe scoping lives in AWS IAM, not here. Stacks alongside the primary\nprovider exactly like `github`.\n\nTwo ways to a credential. `role_arn`: the pod assumes the role itself\nwith its own cloud identity. `bab_url` + `bab_integration`: the pod asks\nthe room's permission service for a one-hour lease, proving itself with\nthe service account token projected at `bab_token_file` (audience\n`bab`); the service holds the role, checks what this agent was granted\nand names the agent in the session. With both set the lease wins. With\nneither, the block is off.",
       "properties": {
         "role_arn": {
           "anyOf": [
@@ -220,6 +305,35 @@
         "group_prefix": {
           "default": "engineering_",
           "title": "Group Prefix",
+          "type": "string"
+        },
+        "bab_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bab Url"
+        },
+        "bab_integration": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bab Integration"
+        },
+        "bab_token_file": {
+          "default": "/var/run/secrets/bab/token",
+          "title": "Bab Token File",
           "type": "string"
         }
       },
@@ -267,6 +381,77 @@
         }
       },
       "title": "ColleaguesSpec",
+      "type": "object"
+    },
+    "CompactSpec": {
+      "additionalProperties": true,
+      "description": "tools.compact: stub out old tool results once the prompt grows (litellm engine).\n\nAbsent (the default), the loop sends every tool result back on every call, as it\nalways has. Set, a call whose prompt reaches at_tokens replaces each tool result\nolder than the newest keep_recent, and longer than min_chars, with a one-line stub\nnaming the call. Message order and tool_call ids are kept, so any OpenAI-compatible\nserver accepts the result. The prompt cache breaks once at each compaction.",
+      "properties": {
+        "at_tokens": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "At Tokens",
+          "description": "Compact once a model call's prompt reaches this many input tokens."
+        },
+        "keep_recent": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Keep Recent",
+          "description": "The newest tool results, which are never stubbed.",
+          "default": 4
+        },
+        "min_chars": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Min Chars",
+          "description": "Results this short or shorter are kept whole (a stub would not save).",
+          "default": 1000
+        },
+        "target_ratio": {
+          "anyOf": [
+            {
+              "exclusiveMaximum": 1,
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Target Ratio",
+          "description": "Stop stubbing once the prompt is estimated under this share of at_tokens. Stale file views go first, then the oldest results.",
+          "default": 0.5
+        }
+      },
+      "required": [
+        "at_tokens"
+      ],
+      "title": "CompactSpec",
       "type": "object"
     },
     "EngineSpec": {
@@ -478,6 +663,90 @@
           "default": null,
           "title": "Home"
         },
+        "recall_sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Recall Sources",
+          "type": "array"
+        },
+        "record_turns": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Record Turns",
+          "default": false
+        },
+        "remember": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Remember",
+          "default": false
+        },
+        "weighted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Weighted",
+          "default": false
+        },
+        "lookup": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Lookup",
+          "default": false
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Filter",
+          "default": false
+        },
+        "filter_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter Model"
+        },
         "team": {
           "const": "none",
           "default": "none",
@@ -518,6 +787,7 @@
         "max_tokens": {
           "anyOf": [
             {
+              "exclusiveMinimum": 0,
               "type": "integer"
             },
             {
@@ -526,7 +796,35 @@
             }
           ],
           "title": "Max Tokens",
+          "description": "The visible reply's ceiling in tokens; thinking is budgeted separately under thinking.budget_tokens.",
           "default": 8192
+        },
+        "thinking": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThinkingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Thinking budget, kept apart from max_tokens (litellm engine only)."
+        },
+        "request_timeout": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Request Timeout",
+          "description": "Seconds one model call may take (litellm engine only).",
+          "default": 120.0
         },
         "api_base": {
           "anyOf": [
@@ -554,6 +852,40 @@
         },
         "budget": {
           "$ref": "#/$defs/BudgetSpec"
+        },
+        "sampling": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SamplingSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sampling sent with every call (litellm engine only); unset fields are not sent."
+        },
+        "sampling_by_thinking": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/SamplingSpec"
+              },
+              "propertyNames": {
+                "enum": [
+                  "on",
+                  "off"
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sampling for thinking.mode on or off, applied over `sampling`. Not used when thinking.mode is auto.",
+          "title": "Sampling By Thinking"
         }
       },
       "title": "ModelSpec",
@@ -572,6 +904,138 @@
           }
         ]
       }
+    },
+    "SamplingSpec": {
+      "additionalProperties": true,
+      "description": "Sampling sent with every model call (litellm engine only). Every field is\noptional, and an unset one is not sent, so the model's server keeps its own\ndefault for it. Open models publish different values for thinking and\nnon-thinking modes; `model.sampling_by_thinking` carries those.",
+      "properties": {
+        "temperature": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Temperature"
+        },
+        "top_p": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Top P"
+        },
+        "top_k": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Top K"
+        },
+        "min_p": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Min P"
+        },
+        "presence_penalty": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Presence Penalty"
+        },
+        "frequency_penalty": {
+          "anyOf": [
+            {
+              "maximum": 2,
+              "minimum": -2,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Frequency Penalty"
+        },
+        "repetition_penalty": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "title": "Repetition Penalty"
+        }
+      },
+      "title": "SamplingSpec",
+      "type": "object"
     },
     "SlackReadSpec": {
       "additionalProperties": true,
@@ -612,6 +1076,51 @@
         }
       },
       "title": "SlackReadSpec",
+      "type": "object"
+    },
+    "ThinkingSpec": {
+      "additionalProperties": true,
+      "description": "How much the model may think before it answers, kept apart from the visible\nreply's `max_tokens` (tenishai/daedalus#240). Providers that count thinking against\n`max_tokens` could spend the whole reply budget on it: a one-line answer came back\nas `[reply truncated ...]` twice on the same day. The litellm engine only; the\nprovider table in daedalus.llm says what each route is sent.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "off",
+                "on"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Mode",
+          "description": "auto asks known reasoning models to think; on always asks; off turns it off where the route can.",
+          "default": "auto"
+        },
+        "budget_tokens": {
+          "anyOf": [
+            {
+              "minimum": 1024,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "description": "Thinking tokens added on top of max_tokens (default 4096, floor 1024).",
+          "title": "Budget Tokens"
+        }
+      },
+      "title": "ThinkingSpec",
       "type": "object"
     },
     "ToolsSpec": {
@@ -662,11 +1171,15 @@
         "jira": {
           "$ref": "#/$defs/JiraSpec"
         },
+        "audit_trace": {
+          "$ref": "#/$defs/AuditTraceSpec"
+        },
         "builtin": {
           "additionalProperties": {
             "additionalProperties": true,
             "type": "object"
           },
+          "description": "Built-in tool groups. files: {roots: [...], max_bytes} for files.read, files.list and files.search; exec: {roots: [...], commands, env, timeout, max_output} for exec.run, which needs approvals.ceiling.exec: true. A files root fails the bundle at load when it is /, at or under /proc, /sys, /dev, /run or /etc, $HOME or a directory above it, or at or under $TECHNE_HOME. Symlinks are resolved before the check.",
           "title": "Builtin",
           "type": "object"
         },
@@ -677,18 +1190,36 @@
           "title": "Allow",
           "type": "array"
         },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceSpec"
+        },
+        "bind": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "description": "Tool arguments filled from task metadata on every call (#247), as {tool: {argument: dotted.metadata.path}}. The model is not shown bound arguments, and a call whose bound value is missing fails.",
+          "title": "Bind",
+          "type": "object"
+        },
         "max_steps": {
           "anyOf": [
             {
+              "minimum": 1,
               "type": "integer"
+            },
+            {
+              "type": "null"
             },
             {
               "type": "string",
               "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
             }
           ],
-          "title": "Max Steps",
-          "default": 10
+          "default": null,
+          "title": "Max Steps"
         },
         "on_exhausted": {
           "anyOf": [
@@ -705,7 +1236,26 @@
             }
           ],
           "title": "On Exhausted",
-          "default": "stop"
+          "default": "wrap_up"
+        },
+        "on_truncated": {
+          "anyOf": [
+            {
+              "enum": [
+                "reply",
+                "fail",
+                "continue"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "On Truncated",
+          "description": "A reply cut off by max_tokens with no tool call: reply (as before), fail (FAILED, reason 702), or continue (ask the model to carry on).",
+          "default": "reply"
         },
         "context_tokens": {
           "anyOf": [
@@ -724,6 +1274,17 @@
           "default": null,
           "title": "Context Tokens"
         },
+        "compact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompactSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "max_repeats": {
           "anyOf": [
             {
@@ -738,8 +1299,41 @@
               "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
             }
           ],
-          "default": null,
+          "default": 5,
           "title": "Max Repeats"
+        },
+        "retry_malformed": {
+          "anyOf": [
+            {
+              "maximum": 5,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "title": "Retry Malformed",
+          "description": "Re-ask up to this many times, off the record, when a reply's tool calls name no offered tool, carry non-JSON arguments or miss a required one. 0 = never (litellm engine only).",
+          "default": 0
+        },
+        "salvage_text_calls": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+            }
+          ],
+          "default": null,
+          "description": "Run tool calls written as <tool_call>/<tools> text. null = on only when model.api_base is set.",
+          "title": "Salvage Text Calls"
         }
       },
       "title": "ToolsSpec",
@@ -758,6 +1352,27 @@
         "kind"
       ],
       "title": "TransportSpec",
+      "type": "object"
+    },
+    "WorkspaceSpec": {
+      "additionalProperties": true,
+      "description": "Per-task workspaces (#247): a task's metadata names one folder under `parent`.",
+      "properties": {
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Directory holding the per-task workspaces. A builtin root written as {workspace} or {workspace}/sub is filled per task from the folder that task metadata daedalus_workspace names: one directory name, never a path. A task with no valid workspace fails.",
+          "title": "Parent"
+        }
+      },
+      "title": "WorkspaceSpec",
       "type": "object"
     }
   },
@@ -816,6 +1431,21 @@
     },
     "engine": {
       "$ref": "#/$defs/EngineSpec"
+    },
+    "task_timeout": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\\}$"
+        }
+      ],
+      "title": "Task Timeout",
+      "description": "Seconds a task's engine run may take; past it the task fails 704.",
+      "default": 900.0
     }
   },
   "required": [
@@ -826,5 +1456,5 @@
   "type": "object",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tenishai/daedalus/blob/main/docs/bundle.schema.json",
-  "version": "0.5.5"
+  "version": "0.11.1"
 }

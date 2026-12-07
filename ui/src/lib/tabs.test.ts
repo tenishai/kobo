@@ -130,6 +130,14 @@ describe("harnessSections", () => {
     );
   });
 
+  it("drops Learnings for an agent that keeps memory in conversation (issue #615)", () => {
+    // Nothing waits for a yes or no there, so there is no queue to show.
+    const sections = harnessSections("composed", { memoryOn: true });
+    expect(sections).not.toContain("learnings");
+    expect(sections).toContain("memory");
+    expect(harnessSections("composed", { memoryOn: false })).toContain("learnings");
+  });
+
   it("is model and runtime alone for a connected agent: there is no bundle behind the rest", () => {
     expect(harnessSections("connected")).toEqual(["runtime", "identity", "activity"]);
   });

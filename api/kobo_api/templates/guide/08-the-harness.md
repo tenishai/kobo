@@ -59,11 +59,13 @@ Every agent the room builds also keeps keys and tokens out of its replies: anyth
 
 ## Memory
 
-The notes you have taught the agent and the files you have uploaded for it to learn from. Upload a document here and the agent reads it. See "Talk to it and teach it".
+What the agent has been taught or told to keep, and the files you have uploaded for it to learn from. Upload a document here and the agent reads it.
+
+**Memory in conversation** is the switch for learning in chat. On, the agent saves what people ask it to remember and keeps what matters from its conversations, and nothing waits for approval. The owner or an operator turns it on or off, and the agent restarts with the change. On a runtime too old for it, the row names the version it needs. See "Talk to it and teach it".
 
 ## Learnings
 
-What the agent proposes from its own conversations each day, waiting for your decision. The badge on the Harness tab is the count. Nothing is kept until you press Remember.
+What the agent proposes from its own conversations each day, waiting for your decision. The badge on the Harness tab is the count. Nothing is kept until you press Remember. An agent with **Memory in conversation** on has no Learnings section: it keeps what it learns itself.
 
 ## Activity
 

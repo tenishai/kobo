@@ -9,6 +9,11 @@ All notable changes to kobo are documented here. The format follows
 ### Added
 
 - A release tag publishes the wheel and sdist to pypi.org as `tenish-kobo` by Trusted Publishing, from a `pypi` job at the end of `release.yml` that holds the upload token and only downloads the release job's files and publishes them (RELEASING.md). A merge to main publishes nothing.
+- **An agent can keep memory in conversation.** **Harness, Memory** has a **Memory in conversation** switch, off at first, for the agent's owner or an operator. On, the agent saves what people ask it to remember in chat or Slack, keeps what matters from its conversations, and looks it up when it answers; nothing waits for approval. For that agent **Teach this**, **Teach something** and the **Learnings** section go away, and the room no longer asks it each night what it picked up. The room writes the runtime's memory switches and its two memory tool names into the agent's own files and the agent restarts with them. It needs a runtime that carries memory, expected to be daedalus 0.12.0: on an older one the row names the version and turning it on is refused, and such an agent keeps Teach this and Learnings as they are. A team guide and an agent that runs its team's own code do not have the switch. (tenishai/kobo#615)
+
+### Changed
+
+- **The bundle schema the room checks agents against is the one that names the memory switches.** It is the copy from the runtime's memory work, which is not released yet, and is to be copied again from the release that carries it.
 
 ## [0.3.95] - 2026-12-02
 

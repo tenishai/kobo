@@ -26,7 +26,7 @@
     learnings: Lightbulb,
     activity: ClockCounterClockwise,
   } as const;
-  import type { AgentIdentity } from "../lib/api";
+  import type { AgentIdentity, AgentMemory } from "../lib/api";
   // The Harness tab (harness wave, 2026-09-23): what runs the agent.
   //
   // "People think of Harness as what runs the agent: the tooling, the
@@ -85,6 +85,7 @@
     roomRuntimeImage = undefined,
     canUpdateRuntime = false,
     colleagueMode = undefined,
+    memory = undefined,
     pendingLearnings = 0,
     canDecideLearnings = false,
     capability = null,
@@ -122,6 +123,10 @@
     /** Whether the agent may consult its colleagues (issue #131). `undefined`
      * on a room whose API predates the field: the row is then not shown. */
     colleagueMode?: ColleagueMode;
+    /** Memory in conversation (issue #615). On, the Learnings section goes
+     * and the Memory section says how the agent learns now. `undefined` on
+     * a room whose API predates the field: nothing changes. */
+    memory?: AgentMemory;
     pendingLearnings?: number;
     canDecideLearnings?: boolean;
     capability?: string | null;
@@ -197,7 +202,9 @@
   // The permission service on means no Identity and access section (#292).
   const who = createQuery(() => (whoamiQuery()));
   const accessOn = $derived(who.data?.access_on === true);
-  const sections = $derived(harnessSections(kind, { accessOn, canAdminister }));
+  const sections = $derived(
+    harnessSections(kind, { accessOn, canAdminister, memoryOn: memory?.on === true }),
+  );
 
   /** The version half of an image ref: the digest after an `@`, else the
    * tag after the last `:`, else (an untagged ref) the ref itself. Used
@@ -565,7 +572,7 @@
         {:else if id === "a2a"}
           <AgentToAgentPanel {agentName} {frozen} />
         {:else if id === "memory"}
-          <MemoryPanel {agentName} {frozen} />
+          <MemoryPanel {agentName} {frozen} {memory} canChangeMemory={canChangeModel} />
         {:else if id === "learnings"}
           <LearningsPanel {agentName} canDecide={canDecideLearnings} {frozen} />
         {:else if id === "activity"}

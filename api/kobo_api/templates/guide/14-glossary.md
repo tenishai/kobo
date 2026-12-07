@@ -15,7 +15,8 @@
 - **Skill.** An ability from your organization's catalog that an agent picks up on its next build.
 - **Guardrails.** The rules an agent follows on every task, one per line, each saying where it came from. A rule can name the people, emoji, Slack channels and repositories it is about. Rules guide; Access and checks enforce.
 - **Check.** A small program that runs on every task and can stop a request or change a reply. Every agent keeps keys and tokens out of its replies this way; checks written for one agent are listed under Always on.
-- **Memory.** Notes taught to an agent and files uploaded for it. Stays with the agent.
+- **Memory.** What an agent has been taught or told to keep, and files uploaded for it. Stays with the agent.
+- **Memory in conversation.** The switch under Harness, Memory. On, the agent saves what people ask it to remember and keeps what matters from its conversations. Teach this and Learnings are for agents with it off.
 - **Teach this.** The link on any chat message that files it into the agent's memory.
 - **Learnings.** One-line statements an agent proposes daily from its conversations, kept only when you press Remember.
 - **Secret.** A sensitive value stored in the secrets service and delivered to the agent as an environment variable. Shown only as a lock.

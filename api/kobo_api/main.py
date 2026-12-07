@@ -98,6 +98,13 @@ from kobo_api.agent_env import (
     wire_env_secret,
     write_refusal,
 )
+from kobo_api.agent_memory import (
+    MEMORY_MIN_RUNTIME_LABEL,
+    agent_runtime_image,
+    commit_memory,
+    memory_on,
+    runtime_carries_memory,
+)
 from kobo_api.archetypes import (
     ARCHETYPE_TEAM_GUIDE,
     TEAM_GUIDE_TAG,
@@ -988,6 +995,12 @@ class SlackWakeRequest(BaseModel):
 class SlackReadingRequest(BaseModel):
     """PUT .../slack/reading body: whether the agent may read the channels
     its Slack app has been invited to."""
+
+    on: bool
+
+
+class AgentMemoryRequest(BaseModel):
+    """PUT .../memory body: whether the agent keeps memory in conversation."""
 
     on: bool
 
@@ -7786,6 +7799,8 @@ def create_app(
             "legacy": agent.slack_app_id is not None and relay_row is None,
         }
 
+        keeps_memory = memory_on(agent, cfg.runtime_image)
+
         return JSONResponse(
             {
                 "name": agent.name,
@@ -7854,7 +7869,24 @@ def create_app(
                 # The owner's colleague mode (issue #131), NULL read as
                 # `default` for the same reason as the runtime fallback above.
                 "colleague_mode": effective_colleague_mode(agent.colleague_mode),
-                "pending_learnings": session.query(AgentLearning)
+                # Memory in conversation (tenishai/kobo#615). `on` is what
+                # the page acts on: with it the agent is taught by telling
+                # it, so Teach and the learnings queue are not shown.
+                # `available` is whether the switch can be turned on here:
+                # false on a runtime older than `needs_runtime`, for an
+                # agent that runs its team's own code, and for a team guide.
+                "memory": {
+                    "on": keeps_memory,
+                    "available": (
+                        not is_connected(agent)
+                        and agent.archetype != ARCHETYPE_TEAM_GUIDE
+                        and runtime_carries_memory(agent_runtime_image(agent, cfg.runtime_image))
+                    ),
+                    "needs_runtime": MEMORY_MIN_RUNTIME_LABEL,
+                },
+                # Nothing waits on a person where memory is on: the queue is
+                # the nightly pass's, and that pass leaves such an agent out.
+                "pending_learnings": 0 if keeps_memory else session.query(AgentLearning)
                 .filter_by(agent_name=agent.name, status=LEARNING_PENDING)
                 .count(),
                 "can_decide_learnings": _decider_or_403(agent, request, session) is None,
@@ -11405,6 +11437,90 @@ def create_app(
             {
                 "reads_channels": payload.on,
                 "previous_reads_channels": previous,
+                "sha": sha,
+                "applied_now": applied_now,
+                "applied_at": rfc3339(datetime.now(UTC)) if applied_now else None,
+            }
+        )
+
+    @app.put("/api/agents/{name}/memory")
+    def set_agent_memory(
+        name: str,
+        payload: AgentMemoryRequest,
+        request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Whether this agent keeps memory in conversation (tenishai/kobo
+        #615): it records its conversations, keeps what is worth keeping
+        from them by itself, saves what a person asks it to remember, and
+        looks up what was said before. With it on the page drops Teach and
+        the learnings queue for this agent, and the nightly learnings pass
+        leaves it out.
+
+        The runtime takes this from the bundle's `memory` section and allow
+        list, so the change is one commit to the agent's repository
+        (`commit_memory`), then the row: the same two stores, the same
+        repair on asking again, and the same `applied_now` as Slack reading.
+
+        Turning it on is refused on a runtime older than the first that
+        reads the switches: the bundle would be harmless there and the page
+        would promise what the agent cannot do. Turning it off is never
+        refused. Owner or operator, READY, composed only. A team guide is
+        refused: it answers from what its owner taught it, and anyone who
+        talks to it could otherwise change that.
+        """
+        agent = _ready_agent_or_error(
+            session, request, name, not_ready_message="agent is not ready for memory changes yet"
+        )
+        if isinstance(agent, JSONResponse):
+            return agent
+        blocked = _room_edits_this_agent_or_409(agent)
+        if blocked is not None:
+            return blocked
+        gate = _owner_or_operator_or_403(agent, request)
+        if gate is not None:
+            return gate
+        if agent.archetype == ARCHETYPE_TEAM_GUIDE:
+            return JSONResponse(
+                {"error": "a team guide answers from what it has been taught and keeps no memory of its own"},
+                status_code=409,
+            )
+        cfg = app.state.config
+        if payload.on and not runtime_carries_memory(agent_runtime_image(agent, cfg.runtime_image)):
+            return JSONResponse(
+                {
+                    "error": (
+                        f"this agent's runtime is older than {MEMORY_MIN_RUNTIME_LABEL}, the first that keeps "
+                        "memory in conversation. Update its runtime first."
+                    )
+                },
+                status_code=409,
+            )
+        previous = bool(agent.memory_on)
+        try:
+            sha, applied_now = commit_memory(
+                app.state.clients.github, agent.repo_full_name, on=payload.on,
+                redeliver=previous != payload.on,
+            )
+        except ClientError as exc:
+            log.warning("memory commit failed for agent %s (%s)", agent.name, type(exc).__name__)
+            return JSONResponse({"error": "couldn't save that. Try again."}, status_code=502)
+        agent.memory_on = payload.on
+        audit.record(
+            session, request=request, action="agent.memory", target_kind="agent", target_id=agent.name,
+            agent_name=agent.name, detail={"on": payload.on, "previous": previous},
+            summary=(
+                f"{audit.who(request)} turned on memory in conversation for agent {agent.name}"
+                if payload.on
+                else f"{audit.who(request)} turned off memory in conversation for agent {agent.name}"
+            ),
+        )
+        session.commit()
+        log.info("agent %s keeps memory in conversation: %s (was %s)", agent.name, payload.on, previous)
+        return JSONResponse(
+            {
+                "on": payload.on,
+                "previous_on": previous,
                 "sha": sha,
                 "applied_now": applied_now,
                 "applied_at": rfc3339(datetime.now(UTC)) if applied_now else None,

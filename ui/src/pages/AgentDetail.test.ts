@@ -165,6 +165,23 @@ describe("AgentDetail tabs", () => {
     expect(document.getElementById("harness-memory")?.hasAttribute("hidden")).toBe(false);
   });
 
+  it("has no Learnings section for an agent that keeps memory in conversation (issue #615)", async () => {
+    stubFetch({
+      ...BASE_ROUTES,
+      "/api/agents/warden": {
+        ...READY_AGENT,
+        can_decide_learnings: true,
+        memory: { on: true, available: true, needs_runtime: "0.12.0" },
+      },
+    });
+    renderWithClient(AgentDetail);
+
+    await fireEvent.click(await screen.findByRole("tab", { name: "Harness" }));
+    expect(harnessItem("Memory")).not.toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Harness sections" });
+    expect(within(nav).queryByRole("button", { name: /^Learnings/ })).toBeNull();
+  });
+
   it("selects no tab while provisioning and shows the checklist above the tabs", async () => {
     stubFetch({
       ...BASE_ROUTES,
