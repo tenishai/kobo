@@ -213,6 +213,11 @@ class SignInConfig(BaseModel):
     session_days: int = Field(default=7, ge=1, le=30)
     # What the sign-in pages call the provider ("Sign in with Okta").
     provider: str = "your organization"
+    # Ask the provider for the person's name as well (the `profile` scope), so
+    # an agent can know people by name and not only by address. A sign-in
+    # that gets no name still works. Turn it off for an application that is
+    # not allowed the `profile` scope.
+    ask_name: bool = True
 
 
 class SkillsFrontmatterConfig(BaseModel):

@@ -225,11 +225,14 @@ Upgrading a room that ran open without saying so: add one of the two before the 
 
 **The room's own sign-in** (`sign_in` in the config): people sign in through the org's identity
 provider over OpenID Connect, on any cloud, with no identity proxy needed. In the provider, create
-a web application: authorization code grant, scopes `openid email`, sign-in redirect address
+a web application: authorization code grant, scopes `openid email profile`, sign-in redirect address
 `<room_url>/auth/callback`, assigned to the people who may use the room. Put its issuer and client
 id in `sign_in`, its client secret in `KOBO_SIGN_IN_CLIENT_SECRET`, and a session key (base64 of
 32 or more random bytes, the same on every replica) in `KOBO_SESSION_KEY`; the room does not boot
-with `sign_in` set and either one empty. What then happens:
+with `sign_in` set and either one empty. The `profile` scope is asked so the room can tell an
+agent the name of the person it is talking to; a sign-in that brings no name works the same. For
+an application that may not be given that scope, set `sign_in.ask_name: false` and the room asks
+for `openid email` alone. What then happens:
 
 - A page load with no session goes to `/auth/login`, on to the provider, and back to where the
   person was going. An API call with no session is a 401 that names `/auth/login`, and the UI

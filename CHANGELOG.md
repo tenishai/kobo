@@ -6,6 +6,21 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Upgrading
+
+- A room with its own sign-in now asks the identity provider for the `profile` scope as well as
+  `openid email`. Most applications allow it as they are. For one that may not be given it, set
+  `sign_in.ask_name: false` before the new image rolls and the room asks as it did before.
+
+### Added
+
+- **The room tells an agent the name of the person it is talking to** (tenishai/kobo#637). A room with its own sign-in
+  keeps the person's name from the provider in their session and sends it beside their sign-in
+  address with each chat message. A runtime that reads it can know people by name; an older one
+  ignores it. A sign-in that brings no name works the same, and so does a room behind an identity
+  proxy or with no sign-in, which send no name. People already signed in are named from their next
+  sign-in. New setting `sign_in.ask_name` (default true).
+
 ## [0.3.99] - 2026-12-08
 
 ### Added

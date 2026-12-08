@@ -160,12 +160,14 @@ class OidcProvider:
         redirect_uri: str,
         nonce: str | None = None,
         code_challenge: str | None = None,
+        name: bool = False,
     ) -> str:
         params = {
             "client_id": self._client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": "openid email",
+            # `profile` is where a provider keeps the person's name.
+            "scope": "openid email profile" if name else "openid email",
             "state": state,
         }
         if nonce:
@@ -184,9 +186,12 @@ class OidcProvider:
         redirect_uri: str,
         nonce: str | None = None,
         code_verifier: str | None = None,
+        name: bool = False,
     ) -> dict:
         """Trade an authorization `code` for the person's verified claims.
-        Raises `OidcError` for every way that can fail."""
+        Raises `OidcError` for every way that can fail. With `name` the
+        person's name is looked for as well, and not finding one is never a
+        failure."""
         document = self._discovery()
         try:
             tokens = self._token_request(document, code, redirect_uri, code_verifier)
@@ -202,6 +207,8 @@ class OidcProvider:
                 info = self._userinfo(document, tokens.get("access_token"), claims["sub"])
                 if "email" in info and "email_verified" in info:
                     claims = {**claims, **info}
+            elif name and not person_name(claims):
+                claims = {**self._name_from_userinfo(document, tokens, claims["sub"]), **claims}
             return claims
         except OidcError:
             raise
@@ -255,7 +262,17 @@ class OidcProvider:
         # The two answers must be about the same person.
         if info.get("sub") != subject:
             raise OidcError("the provider's two answers name different people")
-        return {key: info[key] for key in ("email", "email_verified") if key in info}
+        return {key: info[key] for key in ("email", "email_verified", *_NAME_CLAIMS) if key in info}
+
+    def _name_from_userinfo(self, document: dict, tokens: dict, subject: str) -> dict:
+        """The name claims of the userinfo answer, or {} when it has none or
+        cannot be asked: a name is a courtesy and never stops a sign-in."""
+        try:
+            info = self._userinfo(document, tokens.get("access_token"), subject)
+        except Exception as exc:  # noqa: BLE001 -- a name is never worth a failed sign-in
+            log.info("sign-in: no name from the provider's userinfo: %s", type(exc).__name__)
+            return {}
+        return {key: info[key] for key in _NAME_CLAIMS if key in info}
 
 
 @lru_cache(maxsize=8)
@@ -263,6 +280,21 @@ def provider_for(issuer: str, client_id: str, client_secret_env: str) -> OidcPro
     """One provider object per registered application for the life of the
     process, so its discovery document and keys are fetched once."""
     return OidcProvider(issuer=issuer, client_id=client_id, client_secret_env=client_secret_env)
+
+
+# Where a provider puts a person's name, and how much of one the room keeps.
+_NAME_CLAIMS = ("name", "given_name", "family_name")
+_NAME_MAX = 80
+
+
+def person_name(claims: dict) -> str | None:
+    """The person's name as the provider gave it (`name`, else the given and
+    family names), on one line, or None when it gave none."""
+    name = claims.get("name")
+    if not isinstance(name, str) or not name.strip():
+        parts = [claims.get(key) for key in ("given_name", "family_name")]
+        name = " ".join(part for part in parts if isinstance(part, str))
+    return " ".join(name.split())[:_NAME_MAX].strip() or None
 
 
 def email_is_verified(claims: dict) -> bool:
@@ -302,19 +334,31 @@ def _login_cookie_name(cfg: Config) -> str:
     return "__Host-kobo-sign-in" if _secure(cfg) else "kobo-sign-in"
 
 
-def mint_session(cfg: Config, email: str) -> str:
-    return mint(_SESSION_TYP, email.lower(), _AUDIENCE, cfg.sign_in.session_days * 86400, key=_key(cfg))
+def mint_session(cfg: Config, email: str, name: str | None = None) -> str:
+    named = {"name": name} if name else {}
+    return mint(
+        _SESSION_TYP, email.lower(), _AUDIENCE, cfg.sign_in.session_days * 86400, key=_key(cfg), **named
+    )
 
 
-def session_email(cfg: Config, token: str | None) -> str | None:
-    """Whose session `token` is, or None when it is missing, expired, signed
-    with another key or not a session at all."""
+def session_person(cfg: Config, token: str | None) -> tuple[str, str | None] | None:
+    """Whose session `token` is, as (email, name), or None when it is
+    missing, expired, signed with another key or not a session at all. The
+    name is None for a session made without one."""
     if not token:
         return None
     try:
-        return verify(token, _SESSION_TYP, _AUDIENCE, key=_key(cfg))["sub"]
+        claims = verify(token, _SESSION_TYP, _AUDIENCE, key=_key(cfg))
     except TokenError:
         return None
+    name = claims.get("name")
+    return claims["sub"], name if isinstance(name, str) and name else None
+
+
+def session_email(cfg: Config, token: str | None) -> str | None:
+    """The email of `session_person`, or None."""
+    person = session_person(cfg, token)
+    return person[0] if person else None
 
 
 def _set_cookie(response: Response, cfg: Config, name: str, value: str, max_age: int) -> None:
@@ -400,7 +444,11 @@ def login(request: Request, next: str = "/") -> Response:
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     try:
         location = _provider(request).auth_url(
-            state=state, redirect_uri=_redirect_uri(cfg), nonce=nonce, code_challenge=challenge
+            state=state,
+            redirect_uri=_redirect_uri(cfg),
+            nonce=nonce,
+            code_challenge=challenge,
+            name=cfg.sign_in.ask_name,
         )
     except OidcError as exc:
         log.warning("sign-in: %s", exc)
@@ -440,7 +488,11 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
 
     try:
         claims = _provider(request).exchange(
-            code=code, redirect_uri=_redirect_uri(cfg), nonce=pending["nonce"], code_verifier=pending["verifier"]
+            code=code,
+            redirect_uri=_redirect_uri(cfg),
+            nonce=pending["nonce"],
+            code_verifier=pending["verifier"],
+            name=cfg.sign_in.ask_name,
         )
     except OidcError as exc:
         log.warning("sign-in: %s", exc)
@@ -456,7 +508,8 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
         return _could_not_sign_in(cfg, "Your account is no longer active in the directory.", 403)
 
     response = RedirectResponse(_safe_next(pending.get("next")), status_code=302)
-    _set_cookie(response, cfg, session_cookie_name(cfg), mint_session(cfg, email), cfg.sign_in.session_days * 86400)
+    session = mint_session(cfg, email, person_name(claims) if cfg.sign_in.ask_name else None)
+    _set_cookie(response, cfg, session_cookie_name(cfg), session, cfg.sign_in.session_days * 86400)
     _drop_cookie(response, cfg, _login_cookie_name(cfg))
     return response
 
@@ -522,9 +575,10 @@ class SessionMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         cfg = self._config
-        email = session_email(cfg, request.cookies.get(session_cookie_name(cfg)))
-        if email is None:
+        person = session_person(cfg, request.cookies.get(session_cookie_name(cfg)))
+        if person is None:
             return self._turn_away(request)
+        email, name = person
         if request.method.upper() in _UNSAFE_METHODS and not self._same_origin(request):
             log.warning("sign-in: refused a %s to %s from another origin", request.method, path)
             return JSONResponse({"error": "this request did not come from the room"}, status_code=403)
@@ -539,6 +593,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
             self._mismatches.add((proxied, email))
             log.warning("sign-in: the identity proxy named %s, the room's session is %s", proxied, email)
         request.state.iap_email = email
+        request.state.person_name = name
         return await call_next(request)
 
     def _turn_away(self, request: Request) -> Response:

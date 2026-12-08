@@ -2223,6 +2223,13 @@ def _signed_in_room(session_factory, cfg, *, directory=None, iap_fetcher=None):
     def change(request: Request) -> dict:
         return {"email": getattr(request.state, "iap_email", None)}
 
+    @app.get("/who")
+    def who(request: Request) -> dict:
+        return {
+            "email": getattr(request.state, "iap_email", None),
+            "name": getattr(request.state, "person_name", None),
+        }
+
     return TestClient(app, base_url=ROOM_URL, follow_redirects=False), provider
 
 
@@ -2268,6 +2275,48 @@ def test_a_room_with_its_own_sign_in_lets_in_only_a_session(session_factory, sig
     out = client.get("/auth/logout")
     assert out.status_code == 200 and "signed out" in out.text
     assert client.get("/api/whoami").status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("claims", "userinfo", "name"),
+    [
+        ({"name": " Ada  Lovelace\n"}, None, "Ada Lovelace"),
+        ({"given_name": "Ada", "family_name": "Lovelace"}, None, "Ada Lovelace"),
+        # A provider that keeps the name out of the ID token serves it from userinfo.
+        ({}, {"sub": "00u1", "name": "Ada Lovelace"}, "Ada Lovelace"),
+        # No name anywhere, or a userinfo answer about somebody else: signed in, unnamed.
+        ({}, None, None),
+        ({}, {"sub": "someone-else", "name": "Mallory"}, None),
+    ],
+)
+def test_a_sign_in_carries_the_person_s_name_when_the_provider_gives_one(
+    session_factory, sign_in_config, claims, userinfo, name
+):
+    """Wire shape (2026-12-08): the room asks the provider for the person's
+    name beside their email and keeps it in the session, so a chat turn can
+    say who is asking by name. A name is never needed: a sign-in without one
+    is the same sign-in."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    provider.claims, provider.userinfo = claims, userinfo
+
+    assert _sign_in(client, provider).status_code == 302
+    assert provider.asked["scope"] == "openid email profile"
+    assert client.get("/who").json() == {"email": "person@example.com", "name": name}
+
+
+def test_a_room_told_not_to_ask_for_names_asks_for_none(session_factory, sign_in_config):
+    """Config (2026-12-08): `sign_in.ask_name: false` is for an application
+    that is not allowed the `profile` scope. The room then asks for the email
+    alone and keeps no name, even one the provider sent anyway."""
+    cfg = sign_in_config.model_copy(
+        update={"sign_in": sign_in_config.sign_in.model_copy(update={"ask_name": False})}
+    )
+    client, provider = _signed_in_room(session_factory, cfg)
+    provider.claims = {"name": "Ada Lovelace"}
+
+    assert _sign_in(client, provider).status_code == 302
+    assert provider.asked["scope"] == "openid email"
+    assert client.get("/who").json() == {"email": "person@example.com", "name": None}
 
 
 @pytest.mark.parametrize(
