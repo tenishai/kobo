@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.97] - 2026-12-08
+
 ### Changed
 
 - **Memory in conversation is on without anybody pressing a switch.** A new agent is born with the
