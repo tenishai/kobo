@@ -23,6 +23,13 @@ All notable changes to kobo are documented here. The format follows
   proxy or with no sign-in, which send no name. People already signed in are named from their next
   sign-in. New setting `sign_in.ask_name` (default true).
 
+### Changed
+
+- **The release image no longer stores gcloud twice** (tenishai/kobo#636). The step that upgrades
+  packages holds the base image's copy, so the pull is about 128 MB smaller (amd64, compressed)
+  with the same tools inside. gcloud now moves when the base image is rebuilt. Building the base
+  with `--build-arg GCLOUD=` leaves gcloud out, for a room that never talks to Google Cloud.
+
 ## [0.3.99] - 2026-12-08
 
 ### Added
