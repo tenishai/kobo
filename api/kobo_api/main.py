@@ -229,6 +229,7 @@ from kobo_api.learnings import (
     clean_edited_statement,
     learning_concerns,
     record_taught,
+    single_sweeper,
     system_task_status,
 )
 from kobo_api.learnings import nightly_loop as learnings_nightly_loop
@@ -338,7 +339,13 @@ from kobo_api.roles import (
     runs_pipelines,
     serves_requests,
 )
-from kobo_api.runtime import commit_runtime_image, validate_runtime_image
+from kobo_api.runtime import (
+    RUNTIME_MOVE_LOCK_ID,
+    agents_off_the_room_runtime,
+    move_agent,
+    move_every_agent,
+    validate_runtime_image,
+)
 from kobo_api.runtime_truth import backfill_built_runtime, record_built_runtime
 from kobo_api.sealed import seal_stored
 from kobo_api.search import (
@@ -3837,6 +3844,47 @@ def _bab_boot_push(app: FastAPI) -> None:
                 log.info("repository access migration: %s", out)
 
 
+def _runtime_move_running(app: FastAPI) -> bool:
+    """Whether THIS instance is moving every agent right now. Another
+    instance's pass is not seen here; the lock in `_move_every_agent` is
+    what keeps two from running at once."""
+    thread = getattr(app.state, "runtime_move_thread", None)
+    return thread is not None and thread.is_alive()
+
+
+def _move_every_agent(app: FastAPI, actor: str) -> None:
+    """Move every agent behind the room onto the room's runtime, off the
+    request path (one clone and push per agent), on one instance
+    (`single_sweeper` with the move's own lock). One record for the whole
+    press when it ends, beside each agent's own; one summary line in the
+    log at WARNING, because INFO from here never reaches the pod's log."""
+    clients, cfg = app.state.clients, app.state.config
+    try:
+        with app.state.session_factory() as session, \
+                single_sweeper(session.get_bind(), RUNTIME_MOVE_LOCK_ID) as acquired:
+            if not acquired:
+                log.warning("runtime: another instance is moving the agents; left to that one")
+                return
+            out = move_every_agent(session, clients.github, cfg.runtime_image, actor=actor)
+            moved, failed = out["moved"], out["failed"]
+            audit.record(
+                session, action="room.runtime.update_all", target_kind="room", target_id="runtime", actor=actor,
+                outcome=audit.OUTCOME_FAILED if failed else audit.OUTCOME_OK,
+                summary=(
+                    f"{actor.split('@', 1)[0]} moved {len(moved)} agent(s) to the room's runtime"
+                    + (f"; {len(failed)} could not be moved" if failed else "")
+                ),
+                detail={"runtime_image": cfg.runtime_image, **out},
+            )
+            session.commit()
+            log.warning("runtime: moved %d agent(s) to the room's runtime, %d failed", len(moved), len(failed))
+            # Each card names the runtime (issue #147), and the commits moved it.
+            for agent in session.query(Agent).filter(Agent.name.in_(moved)).all() if moved else []:
+                _sync_directory_best_effort(clients, cfg, agent)
+    except Exception:  # a background pass never dies loudly; what is left stays behind
+        log.exception("runtime: moving every agent stopped; the agents left are still behind")
+
+
 def _backfill_built_runtime(app: FastAPI) -> None:
     """Fill `Agent.built_runtime_image` for the rows that have none, from
     each agent repository's Dockerfile, once per boot on a daemon thread
@@ -4432,6 +4480,61 @@ def create_app(
                 "delivery_backend": cfg.delivery_backend,
             }
         )
+
+    # --- Every agent to the room's runtime (2026-12-08) -----------------------
+    # The room's runtime moves in the org config; agents follow one press at a
+    # time on their own pages, or all at once here. An operator action rather
+    # than something the room does by itself when the pin changes: every moved
+    # agent restarts, and when that happens is a person's call.
+
+    @app.get("/api/admin/runtime")
+    def admin_runtime(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Which agents are off the room's runtime: those that follow the
+        room and are behind it (the ones the press below moves), and those
+        that hold a runtime of their own (left alone)."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        cfg: Config = app.state.config
+        behind, held = agents_off_the_room_runtime(session, cfg.runtime_image)
+        return JSONResponse(
+            {
+                "room_runtime_image": cfg.runtime_image,
+                "behind": [a.name for a in behind],
+                "held": [a.name for a in held],
+                "running": _runtime_move_running(app),
+            }
+        )
+
+    @app.post("/api/admin/runtime/update-all")
+    def admin_update_every_agent(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Move every agent that follows the room and is behind it onto the
+        room's runtime (`kobo_api.runtime.move_every_agent`). Answers at
+        once with the agents it will move; the moves run one after another
+        in the background, each a commit to the agent's repository and a
+        restart, and `GET /api/admin/runtime` counts down as they land (202;
+        200 with nothing started when no agent is behind). An
+        agent that could not be moved stays behind and the next press takes
+        it. 409 while a press is already being worked through here."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        clients: Clients | None = app.state.clients
+        if clients is None or getattr(clients, "github", None) is None:
+            return JSONResponse({"error": "this room cannot reach its agents' files"}, status_code=409)
+        if _runtime_move_running(app):
+            return JSONResponse(
+                {"error": "agents are already being moved to the room's runtime"}, status_code=409
+            )
+        behind, _held = agents_off_the_room_runtime(session, app.state.config.runtime_image)
+        names = [a.name for a in behind]
+        if not names:
+            return JSONResponse({"started": False, "agents": []})
+        actor, _kind = audit.actor_from(request)
+        thread = threading.Thread(target=_move_every_agent, args=(app, actor), daemon=True, name="runtime-move")
+        app.state.runtime_move_thread = thread
+        thread.start()
+        return JSONResponse({"started": True, "agents": names}, status_code=202)
 
     @app.get("/api/admin/addons")
     def admin_addons(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
@@ -12818,39 +12921,23 @@ def create_app(
         # a delivery failure and `get_session`'s rollback-on-close discards
         # the in-memory mutation, so a failed push leaves both stores at the
         # value they already agreed on.
-        previous = agent.runtime_image
-        # Both columns move (2026-11-01): the fact, because the commit below
-        # writes exactly this ref on the FROM line; and the choice. Asking
-        # for the room's own runtime means "follow the room" (the Harness
-        # page's Update to current and Move to the room's runtime both ask
-        # for it), so the choice clears and the next room move carries this
-        # agent on its next commit, instead of pinning it to today's pin for
-        # good. Any other ref is a deliberate hold and is kept.
-        agent.runtime_image = None if runtime_image == cfg.runtime_image else runtime_image
-        agent.built_runtime_image = runtime_image
-        # Memory in conversation comes with a runtime that keeps it
-        # (2026-12-08): the switches ride this same commit, so the agent
-        # restarts once and comes back with both, and nobody has to press a
-        # second thing. Only where the room can read the version off the
-        # ref, and never for an agent whose owner turned memory off.
-        brings_memory = not agent.memory_on and takes_memory_by_default(agent, runtime_image)
+        # The move itself (the choice, the fact, memory riding the same
+        # commit) is `kobo_api.runtime.move_agent`, shared with the admin
+        # panel's move of every agent.
         try:
-            sha = commit_runtime_image(
-                app.state.clients.github, agent.repo_full_name, runtime_image, memory=brings_memory
-            )
+            move = move_agent(app.state.clients.github, agent, runtime_image, room_runtime=cfg.runtime_image)
         except ClientError as exc:
             log.warning("runtime image commit failed for %s: %s", name, exc)
             return JSONResponse(
                 {"error": "couldn't change the runtime image. Try again."}, status_code=502
             )
+        previous, sha, brings_memory = move.previous, move.sha, move.memory_turned_on
 
         audit.record(
             session, request=request, action="agent.runtime.change", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, summary=f"{audit.who(request)} changed agent {agent.name}'s runtime",
             detail={"runtime_image": runtime_image, "previous": previous, "memory_turned_on": brings_memory},
         )
-        if brings_memory:
-            agent.memory_on = True
         session.commit()
         # The card names the runtime (issue #147), and the commit moved it.
         directory = _sync_directory_best_effort(app.state.clients, app.state.config, agent)

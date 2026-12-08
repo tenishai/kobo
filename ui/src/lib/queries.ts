@@ -194,6 +194,7 @@ import {
   fetchAdminPeople,
   fetchAdminRoles,
   fetchAdminRoom,
+  fetchAdminRuntime,
   fetchAgentAccess,
   fetchGithubRepositories,
   fetchAgentLeases,
@@ -312,6 +313,7 @@ import {
   type ToolingFile,
   type ToolingListResponse,
   unarchivePersona,
+  updateEveryAgentRuntime,
   updatePersona,
   updateSlackApp,
   uploadAvatar,
@@ -917,6 +919,25 @@ export function adminRoomQuery() {
     queryKey: ["admin", "room"],
     queryFn: fetchAdminRoom,
     staleTime: 60_000,
+  };
+}
+
+export function adminRuntimeQuery() {
+  return queryOptions({
+    queryKey: ["admin", "runtime"] as const,
+    queryFn: fetchAdminRuntime,
+    staleTime: 15_000,
+  });
+}
+
+export function updateEveryAgentRuntimeMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: () => updateEveryAgentRuntime(),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "runtime"] });
+      // Every moved agent's own page and row now say something new.
+      queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
   };
 }
 

@@ -1,19 +1,83 @@
 <script lang="ts">
   // What the room runs on, one row each, read from the org keys that turn
-  // each part on. Nothing here is edited; the org config is. One action,
-  // behind a confirmation that says what it does: reloading that config.
+  // each part on. Nothing here is edited; the org config is. Two actions,
+  // each behind a confirmation that says what it does: reloading that
+  // config, and moving every agent that follows the room onto the room's
+  // runtime (an admin picks the moment, because each agent restarts once).
   // (Repairs and sweeps are not buttons: the room does its own housekeeping
   // nightly, and a migration is done by hand, once.)
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import Modal from "../Modal.svelte";
-  import { errorMessage } from "../../lib/api";
+  import { errorMessage, versionOf } from "../../lib/api";
   import { toast } from "../../lib/toast.svelte";
-  import { adminAddonsQuery, reloadAdminOrgMutation } from "../../lib/queries";
+  import {
+    adminAddonsQuery,
+    adminRuntimeQuery,
+    reloadAdminOrgMutation,
+    updateEveryAgentRuntimeMutation,
+  } from "../../lib/queries";
 
   const queryClient = useQueryClient();
   const addons = createQuery(() => (adminAddonsQuery()));
   const reload = createMutation(() => (reloadAdminOrgMutation(queryClient)));
   let confirming = $state(false);
+
+  // The press answers at once and the agents land one after another, so the
+  // page keeps reading until none is left behind (or the room says it is no
+  // longer working through them and a quiet spell has passed).
+  let landing = $state(false);
+  const runtime = createQuery(() => ({ ...adminRuntimeQuery(), refetchInterval: landing ? 4_000 : false as const }));
+  const moveAll = createMutation(() => (updateEveryAgentRuntimeMutation(queryClient)));
+  let confirmingMove = $state(false);
+  const behind = $derived(runtime.data?.behind ?? []);
+  const held = $derived(runtime.data?.held ?? []);
+  const busy = $derived(moveAll.isPending || landing || (runtime.data?.running ?? false));
+
+  // An agent that could not be moved stays behind, so the reading also stops
+  // when the count has not changed for two minutes, and says who is left.
+  const QUIET_MS = 120_000;
+  let lastCount = -1;
+  let quietSince = 0;
+
+  $effect(() => {
+    void runtime.dataUpdatedAt;
+    if (!landing || !runtime.data) {
+      return;
+    }
+    if (behind.length === 0) {
+      landing = false;
+      toast.success("Every agent is on the room's runtime");
+    } else if (behind.length !== lastCount) {
+      lastCount = behind.length;
+      quietSince = Date.now();
+    } else if (Date.now() - quietSince > QUIET_MS) {
+      landing = false;
+      toast.error("Some agents did not move", `${names(behind)}. Press again to retry.`);
+    }
+  });
+
+  function names(list: string[]): string {
+    return list.join(", ");
+  }
+
+  function handleMoveAll(): void {
+    confirmingMove = false;
+    moveAll.mutate(undefined, {
+      onSuccess: (r) => {
+        if (!r.started) {
+          toast.success("Nothing to update", "Every agent that follows the room is already on its runtime.");
+          return;
+        }
+        lastCount = -1;
+        landing = true;
+        toast.success(
+          r.agents.length === 1 ? "Updating 1 agent" : `Updating ${r.agents.length} agents`,
+          "They move one after another. Each restarts once.",
+        );
+      },
+      onError: (err: unknown) => toast.error("Could not start the update", errorMessage(err, "Try again.")),
+    });
+  }
 
   const STATE: Record<string, { tone: "on" | "off" | "fail"; label: string }> = {
     on: { tone: "on", label: "On" },
@@ -70,7 +134,64 @@
       </table>
     </div>
   {/if}
+
+  <div class="runtime" role="group" aria-labelledby="agent-runtime-heading">
+    <div class="runtime__text">
+      <h3 id="agent-runtime-heading" class="panel__subheading">Agent runtime</h3>
+      {#if runtime.isPending}
+        <p class="page__foot">Reading which runtime each agent runs…</p>
+      {:else if runtime.isError}
+        <p class="page__foot">Could not read the agents' runtimes just now.</p>
+      {:else}
+        <p class="page__lead">
+          {#if behind.length === 0}
+            Every agent that follows the room runs its runtime, {versionOf(runtime.data.room_runtime_image)}.
+          {:else if behind.length === 1}
+            1 agent runs an older runtime than the room's, {versionOf(runtime.data.room_runtime_image)}: {names(behind)}.
+          {:else}
+            {behind.length} agents run an older runtime than the room's, {versionOf(runtime.data.room_runtime_image)}: {names(behind)}.
+          {/if}
+        </p>
+        {#if held.length > 0}
+          <p class="page__lead">
+            {held.length === 1 ? "1 agent holds a runtime of its own and is left alone" : `${held.length} agents hold a runtime of their own and are left alone`}: {names(held)}.
+          </p>
+        {/if}
+        {#if busy && behind.length > 0}
+          <p class="page__foot" role="status">Updating, one agent after another…</p>
+        {/if}
+      {/if}
+    </div>
+    <button
+      type="button"
+      class="btn"
+      onclick={() => (confirmingMove = true)}
+      disabled={busy || behind.length === 0}
+    >
+      Update every agent
+    </button>
+  </div>
 </section>
+
+<Modal
+  open={confirmingMove}
+  title="Update every agent to the room's runtime?"
+  size="narrow"
+  onclose={() => (confirmingMove = false)}
+>
+  <p class="page__lead">
+    {behind.length === 1 ? "1 agent moves" : `${behind.length} agents move`} to the room's runtime, one after
+    another: {names(behind)}. Each one restarts once and is away for a moment while it does.
+  </p>
+  <p class="page__lead">
+    Memory in conversation comes on with the move where the runtime keeps it, unless it was turned off
+    for that agent. Agents that hold a runtime of their own are left where they are.
+  </p>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (confirmingMove = false)}>Cancel</button>
+    <button type="button" class="btn btn--primary" onclick={handleMoveAll}>Update every agent</button>
+  {/snippet}
+</Modal>
 
 <Modal open={confirming} title="Reload the org config?" size="narrow" onclose={() => (confirming = false)}>
   <p class="page__lead">
@@ -89,4 +210,13 @@
   .page__actions { display: flex; gap: var(--space-xs); }
   .quiet { color: var(--muted); font-size: 0.85rem; }
   .fail { color: var(--fail); }
+  .runtime {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-md);
+    margin-top: var(--space-lg);
+  }
+  .runtime__text { min-width: 0; }
+  .runtime .page__lead { margin-bottom: var(--space-xs); }
 </style>

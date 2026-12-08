@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AdminPanel from "../../pages/AdminPanel.svelte";
 import { navigate } from "../../lib/router.svelte";
@@ -150,6 +150,9 @@ describe("AdminPanel", () => {
     stubFetch({
       "/api/whoami": ADMIN_WHOAMI,
       "/api/admin/addons": ADDONS,
+      // Before `/api/admin/room`: the stub matches by substring, first wins.
+      "/api/admin/runtime/update-all": { started: true, agents: ["ada", "bo"] },
+      "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0@sha256:789b43aa", behind: ["ada", "bo"], held: ["cy"], running: false },
       "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "registry/daedalus-runtime@sha256:789b43aa", cluster: "agents-dev", delivery_backend: "deployed" },
       // Listed before the integrations list: the stub matches by substring, first wins.
       "/api/admin/integrations/aws/setup": AWS_SETUP,
@@ -275,6 +278,21 @@ describe("AdminPanel", () => {
     renderWithClient(AdminPanel);
     await fireEvent.click(await screen.findByRole("button", { name: "Reload org config" }));
     expect(await screen.findByRole("heading", { name: "Reload the org config?" })).toBeTruthy();
+  });
+
+  it("Update every agent names who moves, asks first, then sends the one press", async () => {
+    navigate({ page: "admin", pane: "services" });
+    renderWithClient(AdminPanel);
+    expect(await screen.findByText(/2 agents run an older runtime than the room's, v0\.12\.0: ada, bo\./)).toBeTruthy();
+    expect(screen.getByText(/1 agent holds a runtime of its own and is left alone: cy\./)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Update every agent" }));
+    expect(await screen.findByRole("heading", { name: "Update every agent to the room's runtime?" })).toBeTruthy();
+    // Nothing is sent until the admin says so in the dialog.
+    const sent = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).includes("/api/admin/runtime/update-all") && (init as RequestInit | undefined)?.method === "POST");
+    expect(sent().length).toBe(0);
+    const dialog = screen.getByRole("dialog");
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Update every agent" }));
+    await waitFor(() => expect(sent().length).toBe(1));
   });
 
   it("lists every agent under Connections, including those with no lane", async () => {

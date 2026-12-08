@@ -1946,6 +1946,29 @@ export async function fetchAdminRoom(): Promise<AdminRoom> {
   return parse<AdminRoom>(res);
 }
 
+/** Which agents are off the room's runtime (the Services page). */
+export type AdminRuntime = {
+  room_runtime_image: string;
+  /** Agents that follow the room and run an older runtime: the press moves these. */
+  behind: string[];
+  /** Agents that hold a runtime of their own: left where they are. */
+  held: string[];
+  /** Whether a press is being worked through right now. */
+  running: boolean;
+};
+
+export async function fetchAdminRuntime(): Promise<AdminRuntime> {
+  const res = await fetch("/api/admin/runtime");
+  return parse<AdminRuntime>(res);
+}
+
+/** Move every agent behind the room onto its runtime. Answers at once with
+ * the agents it will move; they land one after another. */
+export async function updateEveryAgentRuntime(): Promise<{ started: boolean; agents: string[] }> {
+  const res = await fetch("/api/admin/runtime/update-all", { method: "POST" });
+  return parse<{ started: boolean; agents: string[] }>(res);
+}
+
 /** Model use over a window, as the model gateway metered it (issue #556).
  * `cost` is the gateway's estimate in US dollars, not the cloud bill. */
 export type SpendTotals = {
@@ -2037,6 +2060,26 @@ export async function putSpendLimit(change: SpendLimitChange): Promise<{ failed:
     body: JSON.stringify(change),
   });
   return parse<{ failed: string[] }>(res);
+}
+
+/** The version half of an image ref: the tag when the ref has one, also
+ * for `repo:tag@sha256:...`; the digest's first 12 hex for a digest-only
+ * ref; `latest` for a bare repository (the card's rule,
+ * composer.runtime_version). For a line where the full ref would bury the
+ * one word that matters. */
+export function versionOf(ref: string): string {
+  const at = ref.lastIndexOf("@");
+  const name = at === -1 ? ref : ref.slice(0, at);
+  const colon = name.lastIndexOf(":");
+  if (colon > name.lastIndexOf("/")) {
+    return name.slice(colon + 1);
+  }
+  if (at !== -1) {
+    const digest = ref.slice(at + 1);
+    const sep = digest.indexOf(":");
+    return sep === -1 ? digest.slice(0, 12) : digest.slice(0, sep + 13);
+  }
+  return "latest";
 }
 
 /** "$1.23", or "under $0.01" for an amount that would print as zero. */

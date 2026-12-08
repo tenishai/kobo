@@ -3025,6 +3025,63 @@ def test_admin_room_names_the_real_cluster_behind_the_deploy_alias(tmp_path, fak
     assert client.get("/api/admin/room", headers=headers).json()["cluster_detail"] is None
 
 
+def test_an_admin_moves_every_agent_behind_the_room_onto_its_runtime_in_one_press(tmp_path, fake_storage):
+    """Wire shape (2026-12-08): the admin panel says which agents are off the
+    room's runtime and moves the ones that follow the room in one press. Each
+    is its own commit to its repository, is recorded under the admin who
+    pressed, and comes back with memory in conversation where the runtime
+    keeps it. An agent that holds a runtime of its own, one already on the
+    room's, one on its team's code and one whose files the room has not read
+    are left alone, and a second press finds nothing to do."""
+    from kobo_api.kinds import KIND_CONNECTED
+
+    room = "registry.example/agents/daedalus-runtime:v0.12.0"
+    old = "registry.example/agents/daedalus-runtime:v0.11.1"
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    client, headers = _client__api_admin_integrations(
+        tmp_path, fake_storage, _config(tmp_path, runtime_image=room), github=github, sero=None
+    )
+    with client.app.state.session_factory() as session:
+        for name, built, held, kind in (
+            ("ada", old, None, None), ("bo", old, None, None), ("held", old, old, None),
+            ("current", room, None, None), ("theirs", old, None, KIND_CONNECTED), ("unread", None, None, None),
+        ):
+            agent = Agent(
+                name=name, persona=PERSONA, model_id="m", status=AgentStatus.READY,
+                repo_full_name=f"acme/agent-{name}", built_runtime_image=built, runtime_image=held,
+            )
+            if kind is not None:
+                agent.kind = kind
+            session.add(agent)
+        session.commit()
+
+    before = client.get("/api/admin/runtime", headers=headers).json()
+    assert before == {"room_runtime_image": room, "behind": ["ada", "bo"], "held": ["held"], "running": False}
+
+    pressed = client.post("/api/admin/runtime/update-all", headers=headers)
+    assert (pressed.status_code, pressed.json()) == (202, {"started": True, "agents": ["ada", "bo"]})
+    client.app.state.runtime_move_thread.join(timeout=30)
+
+    assert github.push_count == 2
+    assert room in github.pushed_file("Dockerfile")
+    with client.app.state.session_factory() as session:
+        rows = {a.name: (a.built_runtime_image, a.runtime_image, a.memory_on) for a in session.query(Agent).all()}
+        assert rows == {
+            "ada": (room, None, True), "bo": (room, None, True), "held": (old, old, False),
+            "current": (room, None, False), "theirs": (old, None, False), "unread": (None, None, False),
+        }
+        moves = session.query(AuditLog).filter_by(action="agent.runtime.change").order_by(AuditLog.id).all()
+        assert [(m.agent_name, m.actor, m.detail["moved_from"], m.detail["memory_turned_on"]) for m in moves] == [
+            ("ada", "ops@example.com", old, True), ("bo", "ops@example.com", old, True),
+        ]
+        whole = session.query(AuditLog).filter_by(action="room.runtime.update_all").one()
+        assert (whole.outcome, whole.detail["moved"], whole.detail["failed"]) == ("ok", ["ada", "bo"], [])
+    after = client.get("/api/admin/runtime", headers=headers).json()
+    assert (after["behind"], after["held"]) == ([], ["held"])
+    again = client.post("/api/admin/runtime/update-all", headers=headers)
+    assert (again.status_code, again.json()) == (200, {"started": False, "agents": []})
+
+
 def _config(tmp_path, **overrides) -> Config:
     values = {
         "workdir": tmp_path / "work", "iap_audience": WHOAMI_AUDIENCE, "operators": ["ops@example.com"],
