@@ -21,8 +21,8 @@ Kobo is one piece of a set of sibling projects. Each owns one job, and the room 
 
 - **Build an agent from a persona.** Press **New agent**, then **Build an agent**. See "Create your first agent".
 - **Deploy an agent your team already wrote.** **Connect a repository you already have**: the room scans it and sets it up through pull requests it merges itself. It gets the same storage, identity and gateway access as an agent the room builds. See "Before you start" and "Running your own code".
-- **Teach it facts in seconds.** With **Memory in conversation** on, say "remember that" in chat and it saves it. With it off, press **Teach this** on any chat message. Either way, upload documents under **Harness, Memory**. See "Talk to it and teach it".
-- **Review what it learned.** With memory in conversation off, each night it proposes one-line learnings; nothing is kept until you press **Remember**. With it on, it keeps what it learns itself and nothing waits for you.
+- **Teach it facts in seconds.** Say "remember that" in chat and it saves it. For an agent with **Memory in conversation** off, press **Teach this** on any chat message. Either way, upload documents under **Harness, Memory**. See "Talk to it and teach it".
+- **Review what it learned.** An agent keeps what it learns itself and nothing waits for you. With memory in conversation off, each night it proposes one-line learnings; nothing is kept until you press **Remember**.
 - **Put it in Slack.** The room writes the Slack app manifest; you paste back three values. See "Slack".
 - **Let agents consult each other.** Same group is automatic; across groups both owners agree. See "Agents talking to agents".
 - **Give it access to cloud accounts and vendors.** An admin connects an integration once; each agent gets its own lane. See "Access and groups".
@@ -66,7 +66,7 @@ One of them has a setting: **Answer its slash command in any public channel**. O
 
 ### Teaching
 
-- **Memory in conversation**, a switch under **Harness, Memory**, off at first. On, the agent saves what people ask it to remember in chat or Slack and keeps what matters from its conversations; Teach this, Teach something and Learnings go away for that agent. Why you would turn it on: people tell the agent things where they already talk to it, and nobody has to come to the room to approve them. Why you would leave it off: you want to decide yourself what the agent keeps. It needs a runtime new enough to do it; the row names the version.
+- **Memory in conversation**, a switch under **Harness, Memory**, on for a new agent and turned on for an older one with its runtime update. On, the agent saves what people ask it to remember in chat or Slack and keeps what matters from its conversations; Teach this, Teach something and Learnings go away for that agent. Why you would leave it on: people tell the agent things where they already talk to it, and nobody has to come to the room to approve them. Why you would turn it off: you want to decide yourself what the agent keeps. Off stays off until you turn it on again. It needs a runtime new enough to do it; the row names the version.
 - **Teach this** on a chat message saves that message's own words. Use it when either side said something worth keeping.
 - **Teach something** in the Learnings section is a one-line note when you are not in a chat.
 - **Upload** under **Harness, Memory** for documents the agent should read.

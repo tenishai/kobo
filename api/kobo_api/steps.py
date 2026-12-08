@@ -53,6 +53,7 @@ from kobo_api import (
     room_notes,
     spend_limits,
 )
+from kobo_api.agent_memory import takes_memory_by_default
 from kobo_api.avatars import (
     PLACEHOLDER,
     cache_portrait,
@@ -90,6 +91,7 @@ from kobo_api.composer import (
     compose,
     effective_colleague_mode,
     update_agent_yaml_allow,
+    update_agent_yaml_memory,
     validate_agent_yaml,
 )
 from kobo_api.config import Config, vertex_location_for
@@ -1042,6 +1044,14 @@ class RepoStep:
         shutil.rmtree(compose_dir, ignore_errors=True)
         compose(spec, compose_dir)
         _write_starter_guardrails(compose_dir / "bundle", starter)
+        # Born with memory in conversation (2026-12-08) when the room can
+        # read off the runtime that it keeps it: the switches and the two
+        # tools go into the first push, so nobody presses anything after.
+        # A team guide is left out, and so is a runtime pinned by digest
+        # alone, whose version the room cannot read.
+        born_with_memory = takes_memory_by_default(agent, spec.runtime_image)
+        if born_with_memory:
+            update_agent_yaml_memory(compose_dir / "bundle", on=True)
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1070,6 +1080,7 @@ class RepoStep:
         # compose wrote carries `spec.runtime_image` on its FROM line, and
         # the Harness page compares that fact with the room's pin.
         agent.built_runtime_image = spec.runtime_image
+        agent.memory_on = born_with_memory
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
         ctx.session.commit()

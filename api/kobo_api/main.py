@@ -104,6 +104,7 @@ from kobo_api.agent_memory import (
     commit_memory,
     memory_on,
     runtime_carries_memory,
+    takes_memory_by_default,
 )
 from kobo_api.archetypes import (
     ARCHETYPE_TEAM_GUIDE,
@@ -7884,6 +7885,8 @@ def create_app(
                 # `available` is whether the switch can be turned on here:
                 # false on a runtime older than `needs_runtime`, for an
                 # agent that runs its team's own code, and for a team guide.
+                # `with_update` is whether moving this agent to the room's
+                # runtime turns it on with nobody pressing the switch.
                 "memory": {
                     "on": keeps_memory,
                     "available": (
@@ -7892,6 +7895,7 @@ def create_app(
                         and runtime_carries_memory(agent_runtime_image(agent, cfg.runtime_image))
                     ),
                     "needs_runtime": MEMORY_MIN_RUNTIME_LABEL,
+                    "with_update": not keeps_memory and takes_memory_by_default(agent, cfg.runtime_image),
                 },
                 # Nothing waits on a person where memory is on: the queue is
                 # the nightly pass's, and that pass leaves such an agent out.
@@ -11474,7 +11478,10 @@ def create_app(
         Turning it on is refused on a runtime older than the first that
         reads the switches: the bundle would be harmless there and the page
         would promise what the agent cannot do. Turning it off is never
-        refused. Owner or operator, READY, composed only. A team guide is
+        refused, and it is remembered (`Agent.memory_declined`): the room
+        turns memory on by itself at birth and on a runtime move, and
+        leaves alone an agent whose owner said no. Owner or operator, READY,
+        composed only. A team guide is
         refused: it answers from what its owner taught it, and anyone who
         talks to it could otherwise change that.
         """
@@ -11515,6 +11522,9 @@ def create_app(
             log.warning("memory commit failed for agent %s (%s)", agent.name, type(exc).__name__)
             return JSONResponse({"error": "couldn't save that. Try again."}, status_code=502)
         agent.memory_on = payload.on
+        # A no is kept: the room turns memory on by itself for an agent whose
+        # runtime can keep it, and never for one whose owner turned it off.
+        agent.memory_declined = not payload.on
         audit.record(
             session, request=request, action="agent.memory", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, detail={"on": payload.on, "previous": previous},
@@ -12818,8 +12828,16 @@ def create_app(
         # good. Any other ref is a deliberate hold and is kept.
         agent.runtime_image = None if runtime_image == cfg.runtime_image else runtime_image
         agent.built_runtime_image = runtime_image
+        # Memory in conversation comes with a runtime that keeps it
+        # (2026-12-08): the switches ride this same commit, so the agent
+        # restarts once and comes back with both, and nobody has to press a
+        # second thing. Only where the room can read the version off the
+        # ref, and never for an agent whose owner turned memory off.
+        brings_memory = not agent.memory_on and takes_memory_by_default(agent, runtime_image)
         try:
-            sha = commit_runtime_image(app.state.clients.github, agent.repo_full_name, runtime_image)
+            sha = commit_runtime_image(
+                app.state.clients.github, agent.repo_full_name, runtime_image, memory=brings_memory
+            )
         except ClientError as exc:
             log.warning("runtime image commit failed for %s: %s", name, exc)
             return JSONResponse(
@@ -12829,8 +12847,10 @@ def create_app(
         audit.record(
             session, request=request, action="agent.runtime.change", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, summary=f"{audit.who(request)} changed agent {agent.name}'s runtime",
-            detail={"runtime_image": runtime_image, "previous": previous},
+            detail={"runtime_image": runtime_image, "previous": previous, "memory_turned_on": brings_memory},
         )
+        if brings_memory:
+            agent.memory_on = True
         session.commit()
         # The card names the runtime (issue #147), and the commit moved it.
         directory = _sync_directory_best_effort(app.state.clients, app.state.config, agent)
@@ -12839,6 +12859,7 @@ def create_app(
                 "runtime_image": runtime_image,
                 "previous_runtime_image": previous,
                 "runtime_pinned": agent.runtime_image is not None,
+                "memory_turned_on": brings_memory,
                 "sha": sha,
                 "directory": directory,
             }

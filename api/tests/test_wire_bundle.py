@@ -1089,6 +1089,44 @@ def test_without_guardrails_a_new_agent_keeps_its_persona_rules(session_factory,
     assert not (bundle / "guardrails.md").exists()
 
 
+def test_a_new_agent_is_born_with_memory_where_the_room_s_runtime_keeps_it(session_factory, config, fake_storage):
+    """Wire shape (2026-12-08): an agent created in a room whose runtime the
+    room can read as one that keeps memory starts with the memory switches and
+    tools in its bundle and its row saying on, so nobody presses a switch
+    after creating it. A room whose runtime carries no version to read
+    composes exactly as before."""
+    from kobo_api.composer import (
+        MEMORY_SWITCHES,
+        MEMORY_TOOLS,
+        MEMORY_UPKEEP,
+        validate_agent_yaml,
+    )
+
+    carries = config.model_copy(update={"runtime_image": "registry.example/agents/daedalus-runtime:v0.12.0"})
+    bundle, session = _born(session_factory, carries, fake_storage, guardrails=False)
+
+    doc = yaml.safe_load((bundle / "agent.yaml").read_text())
+    assert all(doc["memory"][switch] is True for switch in (*MEMORY_SWITCHES, MEMORY_UPKEEP))
+    assert doc["tools"]["allow"][-len(MEMORY_TOOLS):] == list(MEMORY_TOOLS)
+    validate_agent_yaml(bundle)
+    assert session.query(Agent).filter_by(name=AGENT_NAME).one().memory_on is True
+
+
+def test_a_new_agent_has_no_memory_switches_where_the_runtime_has_no_version_to_read(
+    session_factory, config, fake_storage
+):
+    """Wire shape (2026-12-08): the room turns memory on by itself only where
+    it can read the runtime's version; on any other ref the bundle is the one
+    it always wrote and the row says off."""
+    from kobo_api.composer import MEMORY_SWITCHES
+
+    bundle, session = _born(session_factory, config, fake_storage, guardrails=False)
+
+    doc = yaml.safe_load((bundle / "agent.yaml").read_text())
+    assert not any(doc.get("memory", {}).get(switch) for switch in MEMORY_SWITCHES)
+    assert session.query(Agent).filter_by(name=AGENT_NAME).one().memory_on is False
+
+
 @pytest.mark.parametrize("has_list", [True, False], ids=["with-guardrails", "from-before-guardrails"])
 def test_a_persona_swap_leaves_an_agents_rules_where_they_live(tmp_path, monkeypatch, fake_storage, has_list):
     """Wire shape (issue #524): swapping the persona of an agent whose rules live in its

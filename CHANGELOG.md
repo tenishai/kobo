@@ -8,6 +8,22 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **Memory in conversation is on without anybody pressing a switch.** A new agent is born with the
+  memory switches in its bundle and its row saying on. An existing agent gets them in the SAME commit
+  as its runtime line when it is moved to a runtime that keeps memory (Update to current, or a pin), so
+  it restarts once and comes back with both; the answer and the audit entry carry `memory_turned_on`.
+  An agent already built on such a runtime with memory off is picked up by the room's own pass, at
+  start and after every UTC midnight, and the audit entry says the room did it (`by_default`). The room
+  does this only where it can READ a version of 0.12.0 or newer off the runtime ref: a ref that is a
+  digest alone, `latest` or a hand tag brings nothing, so pin the room's runtime as `tag@digest`.
+  A team guide, an agent on its team's own code and a directory-backed agent are left as they were.
+- **Turning memory off on the agent's page is kept.** New column `agents.memory_declined` (migration
+  `c0f2b4d6e8a1`): the room never turns memory back on for that agent, through runtime moves too, until
+  someone turns it on there. The page's `memory` gains `with_update`, and the row says memory comes
+  with the runtime update where it will.
+- **A runtime move restarts the agent once.** In a room that delivers bundles by themselves, a commit
+  that moved the runtime line restarted the agent for the bundle and again when its build deployed.
+  The build's deploy is now the one restart.
 - **Turning Memory in conversation on also turns on the agent's own upkeep.** The switch now writes
   `memory.upkeep` beside the five memory switches, so the runtime (daedalus 0.12.0 or newer) wraps up a
   conversation nobody has added to for hours, makes one row of rows that say the same words, and hands
