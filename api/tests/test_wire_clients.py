@@ -307,7 +307,8 @@ def test_a_relayed_message_names_the_signed_in_person_and_nobody_else():
     """Wire shape (2026-12-01): the runtime reads who is asking from
     metadata["room_sender"]["email"] on a task that arrives as the room, and shows
     the agent that line above the person's words. The email is the verified sign-in,
-    never anything typed; with no sign-in the key is absent."""
+    never anything typed; with no sign-in the key is absent. A name the sign-in
+    gave rides beside the email (2026-12-08), on one line, and only then."""
     from types import SimpleNamespace
 
     from kobo_api.main import _stamp_room_sender
@@ -317,8 +318,13 @@ def test_a_relayed_message_names_the_signed_in_person_and_nobody_else():
     _stamp_room_sender(env, SimpleNamespace(state=SimpleNamespace(iap_email=" Ada@Example.com ")))
     assert env["metadata"] == {"thread": 7, "room_sender": {"email": "ada@example.com"}}
 
+    named = _build_task_envelope([{"role": "user", "text": "hi"}])
+    state = SimpleNamespace(iap_email="ada@example.com", person_name=" Ada\nLovelace ")
+    _stamp_room_sender(named, SimpleNamespace(state=state))
+    assert named["metadata"] == {"room_sender": {"email": "ada@example.com", "name": "Ada Lovelace"}}
+
     bare = _build_task_envelope([{"role": "user", "text": "hi"}])
-    _stamp_room_sender(bare, SimpleNamespace(state=SimpleNamespace(iap_email=None)))
+    _stamp_room_sender(bare, SimpleNamespace(state=SimpleNamespace(iap_email=None, person_name="Ada")))
     assert "metadata" not in bare
 
 

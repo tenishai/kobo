@@ -2325,10 +2325,16 @@ def _stamp_room_sender(envelope: dict, request: Request) -> None:
     """Put the signed-in person on a message the room relays for them, so a
     rule that names people can be kept in the room's chat as it is in Slack and
     the agent can say whose access it is answering about. Their verified
-    sign-in email only; a room with no sign-in sends nothing."""
+    sign-in email, and their name beside it when the sign-in gave one; a room
+    with no sign-in sends nothing."""
     email = (getattr(request.state, "iap_email", None) or "").strip().lower()
-    if email:
-        envelope.setdefault("metadata", {})[ROOM_SENDER_KEY] = {"email": email}
+    if not email:
+        return
+    sender = {"email": email}
+    name = " ".join(str(getattr(request.state, "person_name", None) or "").split())
+    if name:
+        sender["name"] = name
+    envelope.setdefault("metadata", {})[ROOM_SENDER_KEY] = sender
 
 
 def _caller_display(caller: str) -> str:
