@@ -57,7 +57,7 @@
   import SkillsPanel from "./SkillsPanel.svelte";
   import GuardrailsPanel from "./GuardrailsPanel.svelte";
   import ToolingPanel from "./ToolingPanel.svelte";
-  import { errorMessage, KIND_COMPOSED, KIND_CONNECTED, type ColleagueMode } from "../lib/api";
+  import { errorMessage, KIND_COMPOSED, KIND_CONNECTED, versionOf, type ColleagueMode } from "../lib/api";
   import {
     colleagueModeMutation,
     modelsQuery,
@@ -205,28 +205,6 @@
   const sections = $derived(
     harnessSections(kind, { accessOn, canAdminister, memoryOn: memory?.on === true }),
   );
-
-  /** The version half of an image ref: the digest after an `@`, else the
-   * tag after the last `:`, else (an untagged ref) the ref itself. Used
-   * only in the Behind line, where the full ref is already on the row above
-   * and repeating it would bury the one word that matters. */
-  function versionOf(ref: string): string {
-    // The card's rule (composer.runtime_version): the tag when the ref has
-    // one, also for `repo:tag@sha256:...`; the digest's first 12 hex for a
-    // digest-only ref; `latest` for a bare repository.
-    const at = ref.lastIndexOf("@");
-    const name = at === -1 ? ref : ref.slice(0, at);
-    const colon = name.lastIndexOf(":");
-    if (colon > name.lastIndexOf("/")) {
-      return name.slice(colon + 1);
-    }
-    if (at !== -1) {
-      const digest = ref.slice(at + 1);
-      const sep = digest.indexOf(":");
-      return sep === -1 ? digest.slice(0, 12) : digest.slice(0, sep + 13);
-    }
-    return "latest";
-  }
 
   // The state line compares what the agent is BUILT on with what the room
   // builds on now. Not `runtimeImage`: for an agent that follows the room

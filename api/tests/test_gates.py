@@ -2204,6 +2204,8 @@ ADMIN_ROUTES = [
     ("GET", "/api/admin/mcp/revocations", {}),
     ("POST", "/api/admin/mcp/revocations", {"json": {"email": "someone@example.com"}}),
     ("POST", "/api/admin/org/reload", {}),
+    ("GET", "/api/admin/runtime", {}),
+    ("POST", "/api/admin/runtime/update-all", {}),
     ("GET", "/api/admin/access/requests", {}),
     ("POST", "/api/admin/access/decide", {"json": {"ids": [1], "verdict": "approve"}}),
     ("GET", "/api/admin/access/leases", {}),

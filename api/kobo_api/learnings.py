@@ -594,8 +594,11 @@ def _relay_reply_not_completed(raw: object) -> bool:
 
 
 @contextmanager
-def single_sweeper(engine) -> Iterator[bool]:
+def single_sweeper(engine, key: int = LEARNINGS_SWEEP_LOCK_ID) -> Iterator[bool]:
     """Claim the right to sweep this round, and say whether it was won.
+    `key` names the work being claimed: the nightly sweep by default, and
+    any other room-wide pass that must run on one replica passes its own
+    (`kobo_api.runtime.RUNTIME_MOVE_LOCK_ID`).
 
     Every replica runs `nightly_loop`, so every replica wakes at boot and
     after every UTC midnight: without this, two pods relay a learnings task
@@ -629,7 +632,7 @@ def single_sweeper(engine) -> Iterator[bool]:
         acquired = bool(
             connection.execute(
                 text("SELECT pg_try_advisory_lock(:key)"),
-                {"key": LEARNINGS_SWEEP_LOCK_ID},
+                {"key": key},
             ).scalar()
         )
         if not acquired:
@@ -642,7 +645,7 @@ def single_sweeper(engine) -> Iterator[bool]:
         finally:
             connection.execute(
                 text("SELECT pg_advisory_unlock(:key)"),
-                {"key": LEARNINGS_SWEEP_LOCK_ID},
+                {"key": key},
             )
     finally:
         connection.close()

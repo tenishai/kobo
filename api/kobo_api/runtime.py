@@ -24,18 +24,33 @@ rebuilds and hard-rotates the pod (Recreate strategy) on every push, the
 revert would take effect rather than sit inert. That revert is named in the
 commit that makes it and logged (`kobo_api.composer.repin_commit_note`,
 issue #140). The row is the authority; the file is a projection of it.
-`commit_runtime_image` below moves the file, and the caller moves the row
-in the same request.
+`commit_runtime_image` below moves the file, and `move_agent` moves the row
+with it: the one move both the owner's press on an agent's own page and the
+admin's press for every agent behind the room (`move_every_agent`) make.
 """
 
 from __future__ import annotations
 
+import logging
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
-from kobo_api import delivery
-from kobo_api.clients import GitHubClient
+from sqlalchemy.orm import Session
+
+from kobo_api import audit, delivery
+from kobo_api.agent_memory import takes_memory_by_default
+from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_memory, update_dockerfile_runtime_image
+from kobo_api.kinds import KIND_DIRECTORY, is_connected
+from kobo_api.models import Agent, AgentStatus
+
+log = logging.getLogger(__name__)
+
+# The advisory lock one replica holds while it moves every agent
+# (`move_every_agent`); ASCII "koborun", distinct from the nightly sweep's
+# and the catalog ingest's so none of them ever waits on another.
+RUNTIME_MOVE_LOCK_ID = 0x6B6F626F72756E
 
 
 def registry_root_of(org_default: str) -> str:
@@ -111,3 +126,102 @@ def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str, *,
             update_agent_yaml_memory(workdir / "bundle", on=True)
         delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)
+
+
+@dataclass(frozen=True)
+class RuntimeMove:
+    """What one agent's move did: the pushed commit, the runtime the agent
+    held by choice before (None when it followed the room), and whether
+    memory in conversation came on with it."""
+
+    sha: str
+    previous: str | None
+    memory_turned_on: bool
+
+
+def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_runtime: str) -> RuntimeMove:
+    """Move `agent` onto `runtime_image`: the row in memory, then the file.
+    The caller commits its session only when this returns, so a push that
+    fails (`ClientError`) leaves the row and the file on the value they
+    already agreed on once the caller rolls back.
+
+    Both columns move (2026-11-01): the fact, because the commit writes
+    exactly this ref on the FROM line; and the choice. Asking for the room's
+    own runtime means "follow the room", so the choice clears and the next
+    room move carries this agent too, instead of pinning it to today's pin
+    for good. Any other ref is a deliberate hold and is kept.
+
+    Memory in conversation comes with a runtime that keeps it (2026-12-08):
+    the switches ride the same commit, so the agent restarts once and comes
+    back with both. Only where the room can read the version off the ref,
+    and never for an agent whose owner turned memory off."""
+    previous = agent.runtime_image
+    agent.runtime_image = None if runtime_image == room_runtime else runtime_image
+    agent.built_runtime_image = runtime_image
+    brings_memory = not agent.memory_on and takes_memory_by_default(agent, runtime_image)
+    sha = commit_runtime_image(github, agent.repo_full_name, runtime_image, memory=brings_memory)
+    if brings_memory:
+        agent.memory_on = True
+    return RuntimeMove(sha=sha, previous=previous, memory_turned_on=brings_memory)
+
+
+def agents_off_the_room_runtime(session: Session, room_runtime: str) -> tuple[list[Agent], list[Agent]]:
+    """The ready agents the room builds whose files name a runtime other
+    than the room's, as two lists: those that follow the room and are
+    behind it, and those that hold a runtime of their own by choice.
+
+    Only the runtime the room has READ from the agent's files counts
+    (`Agent.built_runtime_image`), the same fact the agent's own page
+    compares: an agent whose file has not been read yet is in neither list.
+    An agent on its team's code and a directory entry have no runtime line
+    the room writes, and are in neither."""
+    rows = (
+        session.query(Agent)
+        .filter(
+            Agent.status == AgentStatus.READY,
+            Agent.repo_full_name.isnot(None),
+            Agent.built_runtime_image.isnot(None),
+            Agent.built_runtime_image != room_runtime,
+        )
+        .order_by(Agent.name)
+        .all()
+    )
+    rows = [a for a in rows if not is_connected(a) and a.kind != KIND_DIRECTORY]
+    return [a for a in rows if a.runtime_image is None], [a for a in rows if a.runtime_image is not None]
+
+
+def move_every_agent(session: Session, github: GitHubClient, room_runtime: str, *, actor: str) -> dict:
+    """Move every agent that follows the room and is behind it onto the
+    room's runtime, one after another, each its own commit to its repository
+    and to the database: one failure costs one agent, which stays behind and
+    is moved by the next press. An agent that holds a runtime of its own is
+    left where it is. `actor` is the admin who pressed, and each agent's
+    record carries their name. Never raises past a single agent."""
+    out: dict = {"moved": [], "failed": [], "memory_turned_on": []}
+    behind, _held = agents_off_the_room_runtime(session, room_runtime)
+    for agent in behind:
+        name, was = agent.name, agent.built_runtime_image
+        try:
+            move = move_agent(github, agent, room_runtime, room_runtime=room_runtime)
+            audit.record(
+                session, action="agent.runtime.change", target_kind="agent", target_id=name, agent_name=name,
+                actor=actor,
+                summary=f"{actor.split('@', 1)[0]} moved agent {name} to the room's runtime, with every agent behind it",
+                detail={
+                    "runtime_image": room_runtime, "previous": move.previous, "moved_from": was,
+                    "memory_turned_on": move.memory_turned_on, "with_every_agent": True,
+                },
+            )
+            session.commit()
+            out["moved"].append(name)
+            if move.memory_turned_on:
+                out["memory_turned_on"].append(name)
+        except ClientError as exc:
+            session.rollback()
+            out["failed"].append(name)
+            log.warning("could not move agent %s to the room's runtime (%s)", name, type(exc).__name__)
+        except Exception:
+            session.rollback()
+            out["failed"].append(name)
+            log.exception("could not move agent %s to the room's runtime", name)
+    return out

@@ -6,6 +6,18 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An admin moves every agent onto the room's runtime in one press.** Admin, Services has an
+  **Agent runtime** section that names the agents running an older runtime than the room's and
+  the agents held on a runtime of their own. **Update every agent** asks first, then moves the
+  agents that follow the room one after another: one commit and one restart each, with memory in
+  conversation coming on where the runtime keeps it and it was not turned off for that agent.
+  Held agents are left alone. An agent that could not be moved stays on the list for the next
+  press, and nothing moves by itself when the room's runtime changes: the admin picks the moment.
+  Each move is in the audit log under the admin who pressed, with one closing entry for the press
+  (`GET /api/admin/runtime`, `POST /api/admin/runtime/update-all`).
+
 ## [0.3.97] - 2026-12-08
 
 ### Changed
