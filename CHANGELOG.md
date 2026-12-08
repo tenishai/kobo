@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.98] - 2026-12-08
+
 ### Added
 
 - **An admin moves every agent onto the room's runtime in one press.** Admin, Services has an
