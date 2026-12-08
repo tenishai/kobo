@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.100] - 2026-12-08
+
 ### Upgrading
 
 - A room with its own sign-in now asks the identity provider for the `profile` scope as well as
