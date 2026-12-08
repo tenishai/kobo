@@ -10,6 +10,11 @@ FROM python:3.12-slim@sha256:aa943ce411423c7582288f18707ff66eddcbaeb510502d747a7
 # buildx sets TARGETARCH per platform; a plain docker build gets the host's arch.
 ARG TARGETARCH
 ARG KUBECTL_VERSION=v1.34.1
+# gcloud is for the room's GCP work (agent service accounts and IAM, GCS catalogs, Vertex).
+# A room with no GCP (storage_backend and delivery_backend `directory`, e.g. the tenish
+# box) builds this with --build-arg GCLOUD= and leaves out about 720 MB. The published
+# base keeps the default.
+ARG GCLOUD=1
 
 RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
       git \
@@ -38,8 +43,9 @@ RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
     && echo "$(cat /tmp/kubectl.sha256)  /usr/local/bin/kubectl" | sha256sum -c - \
     && chmod +x /usr/local/bin/kubectl && rm /tmp/kubectl.sha256
 
-# gcloud from Google's apt repo (per-arch packages).
-RUN curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+# gcloud from Google's apt repo (per-arch packages), unless GCLOUD is empty.
+RUN if [ -z "$GCLOUD" ]; then echo "gcloud left out (GCLOUD is empty)"; exit 0; fi \
+    && curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
       | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg \
     && echo "deb [arch=${TARGETARCH:-$(dpkg --print-architecture)} signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
          > /etc/apt/sources.list.d/google-cloud-sdk.list \

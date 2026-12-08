@@ -1,7 +1,7 @@
 ---
 card: repo-card:kobo
 updated: 2026-12-08
-anchor: Dockerfile sha=ccf9d8778e1991552431bb85f343431ebd661631
+anchor: Dockerfile sha=2d1e0a233017dd2a890aeeb80e4e88bc2dcf8542
 ---
 <!-- pyproject.toml and the workflow files are deliberately not anchored: Dependabot moves their
      pins weekly and the CI card check would fail every one of those PRs. The version named under STATE is kept
