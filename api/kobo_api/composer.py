@@ -1539,6 +1539,13 @@ def update_agent_yaml_slack_read(bundle_dir: Path, *, on: bool) -> bool:
 # what the switches do starts with the runtime that reads them.
 MEMORY_SWITCHES = ("record_turns", "remember", "weighted", "lookup", "filter")
 MEMORY_TOOLS = ("memory.remember", "memory.lookup")
+# The runtime's upkeep pass (tenishai/kobo#622) rides with the switches: on a
+# timer of its own it closes a conversation nobody has added to for hours,
+# makes rows that say the same words one, and hands the filter what a restart
+# left unread. It is not one of `MEMORY_SWITCHES`, which say whether memory
+# is on: a bundle switched on before the room wrote it still reads as on.
+# How often it runs (`upkeep_minutes`) is the runtime's to default.
+MEMORY_UPKEEP = "upkeep"
 
 # The whole memory SECTION, the same shape as `_TOOLS_SECTION_RE`: the one
 # line the composer renders, or the block a re-dumped file carries.
@@ -1556,12 +1563,12 @@ def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
     `bundle_dir/agent.yaml`. Returns whether the file changed; every line
     outside the memory and tools sections stays byte-identical.
 
-    On sets each of `MEMORY_SWITCHES` to true and admits the two tools, by
-    name where no pattern on the allow list already covers them. Off takes
-    the switches out, and the two names with them where the room wrote them
-    out, which is what the file said before. Every other key of the memory
-    section (`home`, `revision`, a `filter_model` somebody chose) rides
-    through. Raises `ClientError` when the file is missing, does not parse,
+    On sets each of `MEMORY_SWITCHES` and `MEMORY_UPKEEP` to true and admits
+    the two tools, by name where no pattern on the allow list already covers
+    them. Off takes the switches and the upkeep key out, and the two names
+    with them where the room wrote them out, which is what the file said
+    before. Every other key of the memory section (`home`, `revision`, a
+    `filter_model` or `upkeep_minutes` somebody chose) rides through. Raises `ClientError` when the file is missing, does not parse,
     has no tools section, or has no techne store for the switches to act on.
     """
     agent_yaml_path = bundle_dir / "agent.yaml"
@@ -1581,13 +1588,13 @@ def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
     tools = dict(data["tools"])
     allow = list(tools.get("allow") or [])
     if on:
-        memory.update({key: True for key in MEMORY_SWITCHES})
+        memory.update({key: True for key in (*MEMORY_SWITCHES, MEMORY_UPKEEP)})
         allow += [
             tool for tool in MEMORY_TOOLS
             if not any(fnmatch(tool, str(pattern)) for pattern in allow)
         ]
     else:
-        for key in MEMORY_SWITCHES:
+        for key in (*MEMORY_SWITCHES, MEMORY_UPKEEP):
             memory.pop(key, None)
         allow = [entry for entry in allow if str(entry) not in MEMORY_TOOLS]
     if allow != list(tools.get("allow") or []):

@@ -17,10 +17,13 @@ With **Memory in conversation** on, the agent learns the way a colleague does, i
 - **It keeps what matters.** After a conversation it keeps the statements worth keeping from what people said, each with who said it and how much weight it carries. A statement more than one person has made counts for more.
 - **It looks things up.** It checks what it knows when it answers, so you can also ask it what it remembers about something.
 - **Keys and passwords stay out.** One said in a sentence is taken out before anything is saved.
+- **It tidies up by itself.** About once an hour it wraps up conversations that have gone quiet and makes one entry of things it was told twice. Nothing it kept is thrown away.
 
 Nothing waits for your approval. That agent has no **Teach this** link in chat, no **Learnings** section, and the room no longer asks it each night what it picked up. Uploads under **Harness, Memory** work as before.
 
-The agent's owner or an operator turns it on under **Harness, Memory**, and the agent restarts with it. It needs a runtime that can do it: on an older one the row names the version it needs, and the runtime is updated under **Model and runtime**. Turn it off and Teach this and Learnings come back. An agent that runs its team's own code and the team guide do not have the switch.
+Nobody has to turn it on. A new agent has it from the start, where the room's runtime can do it. An older agent gets it when its runtime is updated under **Model and runtime**: it restarts once and comes back with both. What it was already taught stays. Learnings still waiting for your decision stop showing, so press **Remember** on the ones you want first. On a runtime too old for it, the row under **Harness, Memory** names the version it needs.
+
+The agent's owner or an operator can turn it off under **Harness, Memory**, and Teach this and Learnings come back. An agent turned off stays off, through runtime updates too, until someone turns it on again. An agent that runs its team's own code and the team guide do not have it.
 
 ## Teach this
 

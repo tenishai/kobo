@@ -696,11 +696,17 @@
         {#if memory.on}
           <span class="memory-switch__help">
             Nothing waits for your approval. Turn it off to go back to Teach this and Learnings.
+            It then stays off until you turn it on again.
           </span>
         {:else if memory.available}
           <span class="memory-switch__help">
             On, the agent saves what people ask it to remember and learns from its conversations
             on its own. Teach this and Learnings go away, since nothing waits for approval.
+          </span>
+        {:else if memory.with_update}
+          <span class="memory-switch__help">
+            Comes on by itself with the runtime update. Update the runtime under Model and
+            runtime, and the agent restarts once with both.
           </span>
         {:else}
           <span class="memory-switch__help">

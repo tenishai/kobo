@@ -268,6 +268,9 @@ export type AgentMemory = {
   on: boolean;
   available: boolean;
   needs_runtime: string;
+  /** Moving the agent to the room's runtime turns memory on by itself.
+   * Absent on an older server. */
+  with_update?: boolean;
 };
 
 export type AgentIdentity = {

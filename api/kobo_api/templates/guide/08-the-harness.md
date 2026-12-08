@@ -61,7 +61,7 @@ Every agent the room builds also keeps keys and tokens out of its replies: anyth
 
 What the agent has been taught or told to keep, and the files you have uploaded for it to learn from. Upload a document here and the agent reads it.
 
-**Memory in conversation** is the switch for learning in chat. On, the agent saves what people ask it to remember and keeps what matters from its conversations, and nothing waits for approval. The owner or an operator turns it on or off, and the agent restarts with the change. On a runtime too old for it, the row names the version it needs. See "Talk to it and teach it".
+**Memory in conversation** is the switch for learning in chat. On, the agent saves what people ask it to remember and keeps what matters from its conversations, and nothing waits for approval. A new agent starts with it on, and an older one gets it with its runtime update. The owner or an operator can turn it off here, and it stays off until someone turns it on again; the agent restarts with the change. On a runtime too old for it, the row names the version it needs. See "Talk to it and teach it".
 
 ## Learnings
 

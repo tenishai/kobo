@@ -673,11 +673,33 @@ def run_nightly(app) -> None:
                     "learnings: another instance is sweeping, skipping this round"
                 )
                 return
+            _adopt_memory(session, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
             _audit_prune(session, app.state.config)
     finally:
         session.close()
+
+
+def _adopt_memory(session, clients) -> None:
+    """Before anyone is asked what they learned: an agent already built on a
+    runtime that keeps memory in conversation, with it off and nobody having
+    said so, is turned on (`kobo_api.agent_memory.adopt_memory`), and the
+    sweep below then leaves it out. Fail-soft like the passes after it;
+    deferred import for the same circular-import reason."""
+    from kobo_api.agent_memory import adopt_memory
+
+    github = getattr(clients, "github", None)
+    if github is None:
+        return
+    try:
+        out = adopt_memory(session, github)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("memory: nightly turn-on skipped: %s", exc)
+        return
+    if out["turned_on"] or out["failed"]:
+        log.warning("memory: turned on for %d agent(s), %d failed", out["turned_on"], out["failed"])
 
 
 def _audit_prune(session, config) -> None:

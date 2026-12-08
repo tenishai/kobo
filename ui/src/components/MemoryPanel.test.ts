@@ -75,6 +75,17 @@ describe("MemoryPanel", () => {
       });
     });
 
+    it("says memory comes with the runtime update where the room will turn it on", async () => {
+      renderWithClient(MemoryPanel, {
+        agentName: "warden",
+        memory: { on: false, available: false, needs_runtime: "0.12.0", with_update: true },
+        canChangeMemory: true,
+      });
+
+      expect(screen.getByText(/Comes on by itself with the runtime update/)).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+    });
+
     it("says how the agent learns once it is on, and offers the way back", async () => {
       renderWithClient(MemoryPanel, {
         agentName: "warden",

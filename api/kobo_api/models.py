@@ -233,11 +233,18 @@ class Agent(Base):
         Boolean, nullable=False, default=False, server_default=false()
     )
     # Whether the agent keeps memory in conversation (tenishai/kobo#615): the
-    # runtime's memory switches and its two memory tools in the bundle,
-    # written by the room when its owner turns this on. Off for every agent
-    # until then. Read through `kobo_api.agent_memory.memory_on`, which also
-    # asks whether the agent's runtime is new enough to act on it.
+    # runtime's memory switches and its two memory tools in the bundle. The
+    # room writes them at birth, and for an older agent when it moves onto a
+    # runtime that reads them (`kobo_api.agent_memory.takes_memory_by_default`);
+    # the switch on the agent's page writes them too. Read through
+    # `kobo_api.agent_memory.memory_on`, which also asks whether the agent's
+    # runtime is new enough to act on it.
     memory_on: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Somebody turned memory in conversation off on the agent's page. The
+    # room never turns it back on by itself; turning it on there clears this.
+    memory_declined: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
     # Colleague mode (issue #131), set by the owner: "default", "roster-only"

@@ -35,7 +35,7 @@ from pathlib import Path
 
 from kobo_api import delivery
 from kobo_api.clients import GitHubClient
-from kobo_api.composer import update_dockerfile_runtime_image
+from kobo_api.composer import update_agent_yaml_memory, update_dockerfile_runtime_image
 
 
 def registry_root_of(org_default: str) -> str:
@@ -75,9 +75,18 @@ def validate_runtime_image(runtime_image: str, *, org_default: str) -> str | Non
     return None
 
 
-def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str) -> str:
+def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str, *, memory: bool = False) -> str:
     """Clone `repo`, re-point its `Dockerfile`'s `FROM` at `runtime_image`,
     commit, and push. Returns the pushed commit's local sha.
+
+    `memory` turns memory in conversation on in the bundle in the same commit
+    (`kobo_api.agent_memory.takes_memory_by_default`): the caller is moving
+    the agent onto a runtime that keeps it, and the agent should come back
+    with it. One restart carries both: a commit that moved `FROM` builds, and
+    that build's deploy is the restart, so the bundle is published and no
+    second restart is asked for ahead of it. A commit that found `FROM`
+    already there builds nothing, and the bundle is delivered by a restart as
+    any bundle change is.
 
     Same clone-mutate-push idiom as `kobo_api.metadata.commit_card_metadata`
     and `kobo_api.tooling.upload_tooling_file`, and the same
@@ -97,6 +106,8 @@ def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str) ->
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
-        update_dockerfile_runtime_image(workdir / "Dockerfile", runtime_image)
-        delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}")
+        moved = update_dockerfile_runtime_image(workdir / "Dockerfile", runtime_image) is not None
+        if memory:
+            update_agent_yaml_memory(workdir / "bundle", on=True)
+        delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)

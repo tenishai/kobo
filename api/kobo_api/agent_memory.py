@@ -16,19 +16,31 @@ tool, so a bundle that carries them is harmless there, and it would also do
 nothing. The switch is therefore refused on such a runtime, and an agent
 moved back to one reads as off (`memory_on`): it keeps Teach and its
 nightly learnings, as before.
+
+Nobody has to press that switch (2026-12-08). The room turns memory on by
+itself wherever it KNOWS the runtime keeps it (`takes_memory_by_default`): at
+birth, in the commit that moves an older agent onto such a runtime, and in
+the nightly pass for an agent that got there some other way (`adopt_memory`).
+The switch is how an owner says no for one agent, and a no is kept
+(`Agent.memory_declined`).
 """
 
 from __future__ import annotations
 
+import logging
 import re
 import tempfile
 from pathlib import Path
 
-from kobo_api import delivery
-from kobo_api.clients import GitHubClient
+from kobo_api import audit, delivery
+from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
+from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import runtime_version, update_agent_yaml_memory
-from kobo_api.kinds import is_connected
+from kobo_api.kinds import KIND_DIRECTORY, is_connected
+from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
+
+log = logging.getLogger(__name__)
 
 # The first runtime release that reads the switches.
 MEMORY_MIN_RUNTIME = (0, 12, 0)
@@ -47,6 +59,33 @@ def runtime_carries_memory(runtime_image: str | None) -> bool:
     if match is None:
         return True
     return tuple(int(part) for part in match.groups()) >= MEMORY_MIN_RUNTIME
+
+
+def runtime_known_to_carry_memory(runtime_image: str | None) -> bool:
+    """Whether the room can read off `runtime_image` that it keeps memory: its
+    tag is a version at or past `MEMORY_MIN_RUNTIME`. The stricter half of
+    `runtime_carries_memory`, for when the room decides and nobody pressed
+    anything: a digest with no tag, or a build somebody tagged by hand, may be
+    older than the switches, and a page that said memory was on over a runtime
+    that ignores it would take Teach and Learnings away for nothing. Pin
+    `tag@digest` to keep the exact build and let the room read the version."""
+    match = _VERSION_RE.match(runtime_version(runtime_image or ""))
+    return match is not None and tuple(int(part) for part in match.groups()) >= MEMORY_MIN_RUNTIME
+
+
+def takes_memory_by_default(agent, runtime_image: str | None) -> bool:
+    """Whether the room turns memory on for `agent` by itself once it runs on
+    `runtime_image`. Never for an agent that runs its team's own code or lives
+    in a folder (the room writes neither bundle after birth), never for a team
+    guide (it answers from what its owner taught it), and never for one whose
+    owner turned it off."""
+    return (
+        not is_connected(agent)
+        and getattr(agent, "kind", None) != KIND_DIRECTORY
+        and getattr(agent, "archetype", None) != ARCHETYPE_TEAM_GUIDE
+        and not getattr(agent, "memory_declined", False)
+        and runtime_known_to_carry_memory(runtime_image)
+    )
 
 
 def agent_runtime_image(agent, room_runtime_image: str) -> str:
@@ -91,3 +130,49 @@ def commit_memory(
         if not pushed and redeliver:
             delivered = delivery.redeliver(github, workdir)
         return github.local_head(workdir), delivered
+
+
+def adopt_memory(session, github: GitHubClient) -> dict:
+    """Turn memory on for every ready agent that is already built on a runtime
+    known to keep it and has it off without anybody having said so: one that
+    moved there before the room did this by itself, or whose runtime line was
+    changed by hand. Its bundle gets the switches (`commit_memory`) and the
+    agent restarts with them once; a bundle that already says so only has its
+    row put right, since the running agent already reads it.
+
+    Only the runtime the room has READ from the agent's files counts
+    (`Agent.built_runtime_image`): an agent whose file has not been read yet
+    waits for the next pass. Each agent is its own commit to the database, so
+    one failure costs one agent and the pass tries it again next time. Never
+    raises past a single agent."""
+    out = {"turned_on": 0, "failed": 0}
+    rows = (
+        session.query(Agent)
+        .filter(Agent.status == AgentStatus.READY, Agent.memory_on.is_(False), Agent.repo_full_name.isnot(None))
+        .order_by(Agent.name)
+        .all()
+    )
+    for agent in rows:
+        if not takes_memory_by_default(agent, agent.built_runtime_image):
+            continue
+        name = agent.name
+        try:
+            commit_memory(github, agent.repo_full_name, on=True)
+            agent.memory_on = True
+            audit.record(
+                session, action="agent.memory", target_kind="agent", target_id=name, agent_name=name,
+                actor=audit.ROOM_ACTOR, actor_kind=audit.ACTOR_ROOM, source=audit.SOURCE_ROOM,
+                summary=f"The room turned on memory in conversation for agent {name}",
+                detail={"on": True, "previous": False, "by_default": True},
+            )
+            session.commit()
+            out["turned_on"] += 1
+        except ClientError as exc:
+            session.rollback()
+            out["failed"] += 1
+            log.warning("could not turn memory on for agent %s (%s)", name, type(exc).__name__)
+        except Exception:
+            session.rollback()
+            out["failed"] += 1
+            log.exception("could not turn memory on for agent %s", name)
+    return out

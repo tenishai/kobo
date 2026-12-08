@@ -2585,6 +2585,7 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
     from kobo_api.composer import (
         MEMORY_SWITCHES,
         MEMORY_TOOLS,
+        MEMORY_UPKEEP,
         BundleSpec,
         compose,
         validate_agent_yaml,
@@ -2614,7 +2615,9 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
         )
         session.commit()
     detail = client.get(f"/api/agents/{AGENT_NAME}").json()
-    assert detail["memory"] == {"on": False, "available": True, "needs_runtime": MEMORY_MIN_RUNTIME_LABEL}
+    assert detail["memory"] == {
+        "on": False, "available": True, "needs_runtime": MEMORY_MIN_RUNTIME_LABEL, "with_update": False,
+    }
     assert detail["pending_learnings"] == 1
 
     response = client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": True})
@@ -2625,7 +2628,7 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
     assert set(body) == {"on", "previous_on", "sha", "applied_now", "applied_at"}
     pushed = github.pushed_file("bundle/agent.yaml")
     after = yaml.safe_load(pushed)
-    assert after["memory"] == {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}}
+    assert after["memory"] == {**before["memory"], **{switch: True for switch in (*MEMORY_SWITCHES, MEMORY_UPKEEP)}}
     assert after["tools"]["allow"] == [*before["tools"]["allow"], *MEMORY_TOOLS]
     (tmp_path / "pushed").mkdir()
     (tmp_path / "pushed" / "agent.yaml").write_text(pushed)
@@ -2644,6 +2647,119 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
     assert refused.status_code == 409
     assert MEMORY_MIN_RUNTIME_LABEL in refused.json()["error"]
     assert client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": False}).status_code == 200
+
+
+def _composed_tree(tmp_path) -> dict[str, str]:
+    """The files of a freshly composed agent, for a fake GitHub to hand back on clone."""
+    from kobo_api.composer import BundleSpec, compose
+
+    composed = tmp_path / "composed"
+    compose(
+        BundleSpec(
+            name=AGENT_NAME, persona_body="You are clio.\n", model_id="vertex_ai/claude-sonnet-4-5", skills=[],
+            runtime_image="registry.example/agents/daedalus-runtime:v1", vertex_project="p",
+            vertex_location="us-east5", cabal_url="https://cabal.example",
+        ),
+        composed,
+    )
+    return {p.relative_to(composed).as_posix(): p.read_text() for p in composed.rglob("*") if p.is_file()}
+
+
+def test_a_runtime_move_brings_memory_in_the_same_commit_and_an_off_is_kept(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Wire shape (2026-12-08): nobody presses the memory switch. Moving an
+    agent to a runtime the room can read as one that keeps memory writes the
+    switches in the SAME commit as the runtime line, so the agent restarts
+    once and comes back with both, and the answer says so. Turning memory off
+    on the agent's page is kept: a later runtime move leaves it off, and
+    turning it on there clears that. A ref with no version to read brings
+    nothing, and neither does a team guide or an agent on its team's code."""
+    from types import SimpleNamespace
+
+    from kobo_api.agent_memory import takes_memory_by_default
+    from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
+    from kobo_api.composer import MEMORY_SWITCHES, MEMORY_TOOLS, MEMORY_UPKEEP
+
+    root = config__api_slack.runtime_image.rsplit("/", 1)[0]
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    client = _make_client__api_slack(session_factory__api_slack, config__api_slack, github=github)
+    _seed_agent__api_slack(session_factory__api_slack, config__api_slack)
+
+    response = client.patch(
+        f"/api/agents/{AGENT_NAME}/runtime", json={"runtime_image": f"{root}/daedalus-runtime:v0.12.0"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["memory_turned_on"] is True
+    assert github.push_count == 1
+    assert f"{root}/daedalus-runtime:v0.12.0" in github.pushed_file("Dockerfile")
+    pushed = yaml.safe_load(github.pushed_file("bundle/agent.yaml"))
+    assert all(pushed["memory"][switch] is True for switch in (*MEMORY_SWITCHES, MEMORY_UPKEEP))
+    assert pushed["tools"]["allow"][-len(MEMORY_TOOLS):] == list(MEMORY_TOOLS)
+    assert client.get(f"/api/agents/{AGENT_NAME}").json()["memory"]["on"] is True
+
+    def row():
+        with session_factory__api_slack() as session:
+            agent = session.query(Agent).filter_by(name=AGENT_NAME).one()
+            return agent.memory_on, agent.memory_declined
+
+    assert row() == (True, False)
+    assert client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": False}).status_code == 200
+    assert row() == (False, True)
+    moved = client.patch(
+        f"/api/agents/{AGENT_NAME}/runtime", json={"runtime_image": f"{root}/daedalus-runtime:v0.12.1"}
+    )
+    assert (moved.status_code, moved.json()["memory_turned_on"]) == (200, False)
+    assert yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["memory"].get(MEMORY_SWITCHES[0]) is not True
+    assert row() == (False, True)
+    assert client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": True}).status_code == 200
+    assert row() == (True, False)
+
+    def agent(**over):
+        return SimpleNamespace(**{"kind": "composed", "archetype": None, "memory_declined": False, **over})
+
+    assert takes_memory_by_default(agent(), f"{root}/daedalus-runtime:0.12.0") is True
+    assert takes_memory_by_default(agent(), f"{root}/daedalus-runtime@sha256:{'a' * 64}") is False
+    assert takes_memory_by_default(agent(), f"{root}/daedalus-runtime:latest") is False
+    assert takes_memory_by_default(agent(), f"{root}/daedalus-runtime:0.11.1") is False
+    assert takes_memory_by_default(agent(archetype=ARCHETYPE_TEAM_GUIDE), f"{root}/daedalus-runtime:0.12.0") is False
+    assert takes_memory_by_default(agent(kind="connected"), f"{root}/daedalus-runtime:0.12.0") is False
+
+
+def test_the_room_turns_memory_on_for_agents_already_on_a_runtime_that_keeps_it(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Data integrity (2026-12-08): an agent that reached a runtime that keeps
+    memory before the room turned it on by itself is picked up by the room's
+    own pass: its bundle gets the switches, its row says on, and the record
+    says the room did it. An agent whose owner turned memory off, and one
+    whose runtime the room has not read from its files, are left alone."""
+    from kobo_api.agent_memory import adopt_memory
+    from kobo_api.composer import MEMORY_SWITCHES
+
+    carries = "registry.example/agents/daedalus-runtime:v0.12.0"
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    with session_factory__api_slack() as session:
+        for name, built, declined in (("moved", carries, False), ("said-no", carries, True), ("unread", None, False)):
+            session.add(
+                Agent(
+                    name=name, persona=PERSONA, model_id=config__api_slack.models[0].id, status=AgentStatus.READY,
+                    repo_full_name=f"acme/agent-{name}", built_runtime_image=built, memory_declined=declined,
+                )
+            )
+        session.commit()
+
+        assert adopt_memory(session, github) == {"turned_on": 1, "failed": 0}
+
+        assert github.push_count == 1
+        assert yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["memory"][MEMORY_SWITCHES[0]] is True
+        assert {a.name: a.memory_on for a in session.query(Agent).all()} == {
+            "moved": True, "said-no": False, "unread": False,
+        }
+        event = session.query(AuditLog).filter_by(action="agent.memory").one()
+        assert (event.agent_name, event.detail["by_default"]) == ("moved", True)
+        assert adopt_memory(session, github) == {"turned_on": 0, "failed": 0}
 
 
 def test_put_wake_says_applied_now_false_when_the_live_apply_fails(session_factory__api_slack, config__api_slack):
