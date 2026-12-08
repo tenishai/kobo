@@ -45,9 +45,18 @@ RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && rm /
 # is cached like any other. It sits after the dependency install on purpose: every layer
 # under a layer that runs again runs again too, and the dependencies change far less
 # often than the day does.
+# gcloud is held at the base's version here. Google ships a new google-cloud-cli most
+# weeks, and an upgrade in this layer stores a second full copy of it over the base's
+# (415 MB unpacked in 0.3.86: 591.0.0 in the base, 594.0.1 here). gcloud moves forward
+# when kobo-base is rebuilt and its digest pinned above. The hold is lifted in the same
+# step, so it doesn't stay in the image.
 ARG APT_REFRESH=
 RUN echo "apt refresh: ${APT_REFRESH}" \
- && apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
+ && held=$(dpkg-query -W -f='${Package}' google-cloud-cli 2>/dev/null || true) \
+ && if [ -n "$held" ]; then apt-mark hold "$held" >/dev/null; fi \
+ && apt-get update && apt-get -y upgrade \
+ && if [ -n "$held" ]; then apt-mark unhold "$held" >/dev/null; fi \
+ && rm -rf /var/lib/apt/lists/*
 COPY api/pyproject.toml api/README.md ./api/
 COPY api/kobo_api ./api/kobo_api
 RUN pip install --no-cache-dir --no-deps ./api
