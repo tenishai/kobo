@@ -19,6 +19,7 @@ import yaml
 from kobo_api.clients import ClientError, Clients
 from kobo_api.composer import (
     _VENDOR_SCHEMA_PATH,
+    MEMORY_PEOPLE,
     MEMORY_SWITCHES,
     MEMORY_TOOLS,
     MEMORY_UPKEEP,
@@ -497,6 +498,18 @@ def test_the_memory_switches_go_in_and_come_out_without_moving_anything_else(tmp
     assert yaml.safe_load(agent_yaml.read_text()) == after
     assert update_agent_yaml_memory(bundle, on=False) is True
     assert yaml.safe_load(agent_yaml.read_text()) == before
+
+    # The people named beside the switches: a list is written as given, a
+    # save that names nobody leaves it, and an empty list takes it out.
+    named = ["lead@example.com", "owner@example.com"]
+    assert update_agent_yaml_memory(bundle, on=True, people=named) is True
+    assert yaml.safe_load(agent_yaml.read_text())["memory"] == {**after["memory"], MEMORY_PEOPLE: named}
+    validate_agent_yaml(bundle)
+    assert update_agent_yaml_memory(bundle, on=True) is False
+    assert update_agent_yaml_memory(bundle, on=True, people=named) is False
+    assert update_agent_yaml_memory(bundle, on=True, people=[]) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == after
+    assert update_agent_yaml_memory(bundle, on=False) is True
 
     # No store, nothing to turn on: refused, and the file is left as it was.
     no_store = composed.replace("personal: techne", "personal: none")

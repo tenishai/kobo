@@ -247,6 +247,11 @@ class Agent(Base):
     memory_declined: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # The people the room last wrote into the bundle as able to set what the
+    # agent always keeps in mind (`kobo_api.agent_memory.named_people`), as a
+    # JSON list of emails. NULL until the room has written one. The nightly
+    # pass compares it with who owns and manages the agent today.
+    memory_people: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Colleague mode (issue #131), set by the owner: "default", "roster-only"
     # or "none" (`kobo_api.composer.COLLEAGUE_MODES`). NULL reads as
     # "default", which is what every agent had before the setting existed.

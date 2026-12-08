@@ -2762,6 +2762,55 @@ def test_the_room_turns_memory_on_for_agents_already_on_a_runtime_that_keeps_it(
         assert adopt_memory(session, github) == {"turned_on": 0, "failed": 0}
 
 
+def test_the_room_names_who_an_agent_keeps_things_in_mind_for(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Data integrity: the bundle names whoever made the agent and the people
+    given the right to manage it, and nobody who can only see it. The nightly
+    pass writes the list once for an agent on a runtime that reads it, again
+    only when those people changed, and never for a runtime that does not
+    read it. An agent nobody owns gets no list and no commit."""
+    from kobo_api.agent_memory import named_people, sync_people
+    from kobo_api.composer import MEMORY_PEOPLE
+    from kobo_api.models import GRANT_ROLE_MANAGE, GRANT_ROLE_VIEW, AgentUserGrant
+
+    reads = "registry.example/agents/daedalus-runtime:v0.13.0"
+    older = "registry.example/agents/daedalus-runtime:v0.12.0"
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    with session_factory__api_slack() as session:
+        for name, built, owner in (("named", reads, "Owner@Example.com"), ("older", older, "owner@example.com"),
+                                   ("nobody", reads, None)):
+            session.add(
+                Agent(
+                    name=name, persona=PERSONA, model_id=config__api_slack.models[0].id, status=AgentStatus.READY,
+                    repo_full_name=f"acme/agent-{name}", built_runtime_image=built, memory_on=True,
+                    created_by=owner,
+                )
+            )
+        session.add(AgentUserGrant(agent_name="named", email="lead@example.com", role=GRANT_ROLE_MANAGE,
+                                   added_by="owner@example.com"))
+        session.add(AgentUserGrant(agent_name="named", email="reader@example.com", role=GRANT_ROLE_VIEW,
+                                   added_by="owner@example.com"))
+        session.commit()
+        named = session.query(Agent).filter_by(name="named").one()
+        assert named_people(session, named) == ["lead@example.com", "owner@example.com"]
+
+        assert sync_people(session, github) == {"updated": 1, "failed": 0}
+        assert github.push_count == 1
+        assert yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["memory"][MEMORY_PEOPLE] == [
+            "lead@example.com", "owner@example.com",
+        ]
+        assert sync_people(session, github) == {"updated": 0, "failed": 0}
+
+        session.query(AgentUserGrant).filter_by(email="lead@example.com").delete()
+        session.commit()
+        assert sync_people(session, github) == {"updated": 1, "failed": 0}
+        assert json.loads(session.query(Agent).filter_by(name="named").one().memory_people) == ["owner@example.com"]
+        assert {a.name: a.memory_people for a in session.query(Agent).filter(Agent.name != "named")} == {
+            "older": None, "nobody": None,
+        }
+
+
 def test_put_wake_says_applied_now_false_when_the_live_apply_fails(session_factory__api_slack, config__api_slack):
     """Wire shape: the commit landed, so a cluster that refuses the live
     change is reported as `applied_now: false` on a 200, never a 5xx."""
