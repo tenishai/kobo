@@ -3,9 +3,10 @@
 
 The schema lives at `kobo_api/vendor/bundle.schema.json`, copied verbatim
 from the daedalus repo and never hand-edited. The current copy is the
-`docs/bundle.schema.json` of daedalus v0.12.0 (copied 2026-12-07), the
-release that carries memory in conversation (tenishai/kobo#615) and its
-upkeep settings. The copy before it was v0.5.5's (2026-10-18, issue #152). When daedalus releases a schema change,
+`docs/bundle.schema.json` of daedalus v0.13.0 (copied 2026-12-08), the
+release that reads who an agent keeps things in mind for (`memory.trusted`).
+The copy before it was v0.12.0's (2026-12-07), which brought memory in
+conversation (tenishai/kobo#615) and its upkeep settings. When daedalus releases a schema change,
 re-copy the file and re-run the composer tests: `compose()` validates every
 shape kobo writes against it, and `test_vendored_schema_is_the_current_copy`
 pins which copy this is.

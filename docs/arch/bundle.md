@@ -1,12 +1,12 @@
 ---
 card: arch-card:kobo-bundle
 updated: 2026-12-08
-anchor: api/kobo_api/composer.py sha=30995b8861a078620100c9944906ede2efe331e8
-anchor: api/kobo_api/vendor/bundle.schema.json sha=80e5f1f659e02590b8f063969c170f38dd9fe8a5
+anchor: api/kobo_api/composer.py sha=90b06dcf9c1f619d87bb75f5a901c670aac8286c
+anchor: api/kobo_api/vendor/bundle.schema.json sha=727650b9d1e988808ef6ab78965b988536723ef6
 ---
 # bundle — the daedalus agent bundle kobo writes into each agent repo
 
-The vendored schema is the `docs/bundle.schema.json` of daedalus v0.12.0 (copied 2026-12-07), the release that carries memory in conversation (tenishai/kobo#615): the `memory.*` switches the room writes, and `memory.upkeep` with `memory.upkeep_minutes`, which the room does not write yet. `tests/test_wire_bundle.py::test_vendored_schema_is_the_current_copy` pins which copy it is.
+The vendored schema is the `docs/bundle.schema.json` of daedalus v0.13.0 (copied 2026-12-08), the release that reads who an agent keeps things in mind for (`memory.trusted`, which the room writes); v0.12.0's copy brought memory in conversation (tenishai/kobo#615): the `memory.*` switches the room writes, and `memory.upkeep` with `memory.upkeep_minutes`, which the room does not write yet. `tests/test_wire_bundle.py::test_vendored_schema_is_the_current_copy` pins which copy it is.
 
 WHAT / SEAM: api/kobo_api/composer.py. `BundleSpec` (dataclass) → `compose(spec, dest)` writes the tree; `validate_agent_yaml(bundle_dir)` checks it against api/kobo_api/vendor/bundle.schema.json, a verbatim copy of daedalus `docs/bundle.schema.json` (never hand-edit; re-copy from daedalus). Called by RepoStep (steps.py) for composed agents only; connected agents bring their own repo.
 OPS / FLOW: `compose` writes `Dockerfile` (single `FROM {runtime_image}` + `COPY bundle/ /bundle`), `bundle/agent.yaml`, `bundle/agent-card.json`, `bundle/persona.md`, `bundle/knowledge/self.md`, `bundle/knowledge/colleagues.md` (not when `colleague_mode` is `none`), `bundle/skills/<id>/**`, and `litestream.yml` + `entrypoint.sh` only when `memory_replica_bucket` is set. WireStep then adds `k8s/base/*` and edits `gojira.yaml` (steps.py); later lanes append `bundle/intake/*` (teach archive), tooling, and Slack transports.

@@ -316,9 +316,11 @@ def test_vendored_schema_is_the_current_copy():
     memory = schema["$defs"]["MemorySpec"]["properties"]
     for switch in MEMORY_SWITCHES:
         assert {"type": "boolean"} in memory[switch]["anyOf"], switch
-    # And it is the released copy (daedalus v0.12.0), which also names upkeep.
-    assert schema["version"] == "0.12.0"
+    # And it is the released copy (daedalus v0.13.0), which also names upkeep
+    # and the people the room writes.
+    assert schema["version"] == "0.13.0"
     assert "upkeep" in memory and "upkeep_minutes" in memory
+    assert MEMORY_PEOPLE in memory
 
 
 # --- from test_colleague_mode.py ---

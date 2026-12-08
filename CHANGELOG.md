@@ -6,6 +6,24 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.99] - 2026-12-08
+
+### Added
+
+- **The room names who an agent keeps things in mind for** (tenishai/kobo#633). An agent's bundle
+  now carries the people who manage it: whoever made it and anyone given the manage role. On a
+  runtime that reads the list, those people set what the agent keeps in mind in every conversation.
+  Everyone else it talks to is still remembered, with their name on what they said. The room writes
+  the list when it makes an agent, when it moves one to a newer runtime (same commit, one restart),
+  when memory is turned on, and once a night when the people have changed, so a change to who
+  manages an agent reaches it by the next morning. A runtime older than daedalus 0.13.0 is left
+  alone, and a room with no sign-in writes no list, so nothing changes there. New column
+  `agents.memory_people` (migration `d1a3c5e7f9b2`).
+
+### Changed
+
+- **The bundle schema the room checks against is daedalus 0.13.0's.**
+
 ## [0.3.98] - 2026-12-08
 
 ### Added
