@@ -53,7 +53,7 @@ from kobo_api import (
     room_notes,
     spend_limits,
 )
-from kobo_api.agent_memory import takes_memory_by_default
+from kobo_api.agent_memory import people_for, people_record, takes_memory_by_default
 from kobo_api.avatars import (
     PLACEHOLDER,
     cache_portrait,
@@ -1050,8 +1050,11 @@ class RepoStep:
         # A team guide is left out, and so is a runtime pinned by digest
         # alone, whose version the room cannot read.
         born_with_memory = takes_memory_by_default(agent, spec.runtime_image)
+        # And with its owner named as who it keeps things in mind for, where
+        # the runtime reads that (`agent_memory.named_people`).
+        born_people = people_for(ctx.session, agent, spec.runtime_image) if born_with_memory else None
         if born_with_memory:
-            update_agent_yaml_memory(compose_dir / "bundle", on=True)
+            update_agent_yaml_memory(compose_dir / "bundle", on=True, people=born_people)
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1081,6 +1084,8 @@ class RepoStep:
         # the Harness page compares that fact with the room's pin.
         agent.built_runtime_image = spec.runtime_image
         agent.memory_on = born_with_memory
+        if born_people is not None:
+            agent.memory_people = people_record(born_people)
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
         ctx.session.commit()

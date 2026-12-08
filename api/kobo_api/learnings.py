@@ -690,7 +690,7 @@ def _adopt_memory(session, clients) -> None:
     said so, is turned on (`kobo_api.agent_memory.adopt_memory`), and the
     sweep below then leaves it out. Fail-soft like the passes after it;
     deferred import for the same circular-import reason."""
-    from kobo_api.agent_memory import adopt_memory
+    from kobo_api.agent_memory import adopt_memory, sync_people
 
     github = getattr(clients, "github", None)
     if github is None:
@@ -703,6 +703,16 @@ def _adopt_memory(session, clients) -> None:
         return
     if out["turned_on"] or out["failed"]:
         log.warning("memory: turned on for %d agent(s), %d failed", out["turned_on"], out["failed"])
+    # Then who each agent keeps things in mind for, where its owner or its
+    # managers changed since the room last wrote them.
+    try:
+        out = sync_people(session, github)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("memory: nightly people pass skipped: %s", exc)
+        return
+    if out["updated"] or out["failed"]:
+        log.warning("memory: people updated for %d agent(s), %d failed", out["updated"], out["failed"])
 
 
 def _audit_prune(session, config) -> None:

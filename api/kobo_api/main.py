@@ -103,6 +103,8 @@ from kobo_api.agent_memory import (
     agent_runtime_image,
     commit_memory,
     memory_on,
+    people_for,
+    people_record,
     runtime_carries_memory,
     takes_memory_by_default,
 )
@@ -11616,15 +11618,22 @@ def create_app(
                 status_code=409,
             )
         previous = bool(agent.memory_on)
+        # Turning it on also names who it keeps things in mind for, where
+        # its runtime reads that.
+        people = (
+            people_for(session, agent, agent_runtime_image(agent, cfg.runtime_image)) if payload.on else None
+        )
         try:
             sha, applied_now = commit_memory(
                 app.state.clients.github, agent.repo_full_name, on=payload.on,
-                redeliver=previous != payload.on,
+                redeliver=previous != payload.on, people=people,
             )
         except ClientError as exc:
             log.warning("memory commit failed for agent %s (%s)", agent.name, type(exc).__name__)
             return JSONResponse({"error": "couldn't save that. Try again."}, status_code=502)
         agent.memory_on = payload.on
+        if people is not None:
+            agent.memory_people = people_record(people)
         # A no is kept: the room turns memory on by itself for an agent whose
         # runtime can keep it, and never for one whose owner turned it off.
         agent.memory_declined = not payload.on

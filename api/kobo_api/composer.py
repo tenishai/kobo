@@ -1546,6 +1546,12 @@ MEMORY_TOOLS = ("memory.remember", "memory.lookup")
 # is on: a bundle switched on before the room wrote it still reads as on.
 # How often it runs (`upkeep_minutes`) is the runtime's to default.
 MEMORY_UPKEEP = "upkeep"
+# Who can set what the agent always keeps in mind: the people named here, as
+# the emails they sign in with. The runtime still remembers what everyone
+# else tells it, tied to them. A bundle without the key is one where anyone
+# can, which is what every bundle said before the key existed and what a room
+# with no sign-in keeps.
+MEMORY_PEOPLE = "trusted"
 
 # The whole memory SECTION, the same shape as `_TOOLS_SECTION_RE`: the one
 # line the composer renders, or the block a re-dumped file carries.
@@ -1558,7 +1564,7 @@ def agent_yaml_memory_on(data: dict) -> bool:
     return isinstance(memory, dict) and all(memory.get(key) is True for key in MEMORY_SWITCHES)
 
 
-def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
+def update_agent_yaml_memory(bundle_dir: Path, *, on: bool, people: list[str] | None = None) -> bool:
     """Turn memory in conversation on or off in an already-composed
     `bundle_dir/agent.yaml`. Returns whether the file changed; every line
     outside the memory and tools sections stays byte-identical.
@@ -1568,7 +1574,13 @@ def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
     them. Off takes the switches and the upkeep key out, and the two names
     with them where the room wrote them out, which is what the file said
     before. Every other key of the memory section (`home`, `revision`, a
-    `filter_model` or `upkeep_minutes` somebody chose) rides through. Raises `ClientError` when the file is missing, does not parse,
+    `filter_model` or `upkeep_minutes` somebody chose) rides through.
+
+    `people` writes `MEMORY_PEOPLE` beside them: a list names them, an empty
+    list takes the key out (nobody is named, so anyone can), and None leaves
+    whatever the file says.
+
+    Raises `ClientError` when the file is missing, does not parse,
     has no tools section, or has no techne store for the switches to act on.
     """
     agent_yaml_path = bundle_dir / "agent.yaml"
@@ -1597,6 +1609,10 @@ def update_agent_yaml_memory(bundle_dir: Path, *, on: bool) -> bool:
         for key in (*MEMORY_SWITCHES, MEMORY_UPKEEP):
             memory.pop(key, None)
         allow = [entry for entry in allow if str(entry) not in MEMORY_TOOLS]
+    if people:
+        memory[MEMORY_PEOPLE] = list(people)
+    elif people is not None:
+        memory.pop(MEMORY_PEOPLE, None)
     if allow != list(tools.get("allow") or []):
         tools["allow"] = allow
     if memory == data["memory"] and tools == data["tools"]:

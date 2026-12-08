@@ -36,10 +36,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from kobo_api import audit, delivery
-from kobo_api.agent_memory import takes_memory_by_default
+from kobo_api.agent_memory import people_for, people_record, takes_memory_by_default
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_memory, update_dockerfile_runtime_image
 from kobo_api.kinds import KIND_DIRECTORY, is_connected
@@ -90,7 +90,9 @@ def validate_runtime_image(runtime_image: str, *, org_default: str) -> str | Non
     return None
 
 
-def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str, *, memory: bool = False) -> str:
+def commit_runtime_image(
+    github: GitHubClient, repo: str, runtime_image: str, *, memory: bool = False, people: list[str] | None = None
+) -> str:
     """Clone `repo`, re-point its `Dockerfile`'s `FROM` at `runtime_image`,
     commit, and push. Returns the pushed commit's local sha.
 
@@ -101,7 +103,8 @@ def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str, *,
     that build's deploy is the restart, so the bundle is published and no
     second restart is asked for ahead of it. A commit that found `FROM`
     already there builds nothing, and the bundle is delivered by a restart as
-    any bundle change is.
+    any bundle change is. `people` rides the same commit for an agent that
+    keeps memory after the move (`kobo_api.agent_memory.people_for`).
 
     Same clone-mutate-push idiom as `kobo_api.metadata.commit_card_metadata`
     and `kobo_api.tooling.upload_tooling_file`, and the same
@@ -122,8 +125,8 @@ def commit_runtime_image(github: GitHubClient, repo: str, runtime_image: str, *,
         workdir = Path(tmp)
         github.clone(repo, workdir)
         moved = update_dockerfile_runtime_image(workdir / "Dockerfile", runtime_image) is not None
-        if memory:
-            update_agent_yaml_memory(workdir / "bundle", on=True)
+        if memory or people is not None:
+            update_agent_yaml_memory(workdir / "bundle", on=True, people=people)
         delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)
 
@@ -159,9 +162,19 @@ def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_r
     agent.runtime_image = None if runtime_image == room_runtime else runtime_image
     agent.built_runtime_image = runtime_image
     brings_memory = not agent.memory_on and takes_memory_by_default(agent, runtime_image)
-    sha = commit_runtime_image(github, agent.repo_full_name, runtime_image, memory=brings_memory)
+    # Who it keeps things in mind for goes in the same commit, for an agent
+    # that has memory on once it is there: one restart, not two.
+    session = object_session(agent)
+    people = (
+        people_for(session, agent, runtime_image)
+        if session is not None and (agent.memory_on or brings_memory)
+        else None
+    )
+    sha = commit_runtime_image(github, agent.repo_full_name, runtime_image, memory=brings_memory, people=people)
     if brings_memory:
         agent.memory_on = True
+    if people is not None:
+        agent.memory_people = people_record(people)
     return RuntimeMove(sha=sha, previous=previous, memory_turned_on=brings_memory)
 
 
