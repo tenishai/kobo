@@ -14,7 +14,7 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
-- **The room tells an agent the name of the person it is talking to.** A room with its own sign-in
+- **The room tells an agent the name of the person it is talking to** (tenishai/kobo#637). A room with its own sign-in
   keeps the person's name from the provider in their session and sends it beside their sign-in
   address with each chat message. A runtime that reads it can know people by name; an older one
   ignores it. A sign-in that brings no name works the same, and so does a room behind an identity
