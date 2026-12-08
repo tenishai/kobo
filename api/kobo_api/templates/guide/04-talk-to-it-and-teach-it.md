@@ -17,6 +17,7 @@ With **Memory in conversation** on, the agent learns the way a colleague does, i
 - **It keeps what matters.** After a conversation it keeps the statements worth keeping from what people said, each with who said it and how much weight it carries. A statement more than one person has made counts for more.
 - **It looks things up.** It checks what it knows when it answers, so you can also ask it what it remembers about something.
 - **Keys and passwords stay out.** One said in a sentence is taken out before anything is saved.
+- **It tidies up by itself.** About once an hour it wraps up conversations that have gone quiet and makes one entry of things it was told twice. Nothing it kept is thrown away.
 
 Nothing waits for your approval. That agent has no **Teach this** link in chat, no **Learnings** section, and the room no longer asks it each night what it picked up. Uploads under **Harness, Memory** work as before.
 

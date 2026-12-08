@@ -2585,6 +2585,7 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
     from kobo_api.composer import (
         MEMORY_SWITCHES,
         MEMORY_TOOLS,
+        MEMORY_UPKEEP,
         BundleSpec,
         compose,
         validate_agent_yaml,
@@ -2625,7 +2626,7 @@ def test_put_memory_writes_the_switches_into_the_bundle_and_the_page_drops_the_q
     assert set(body) == {"on", "previous_on", "sha", "applied_now", "applied_at"}
     pushed = github.pushed_file("bundle/agent.yaml")
     after = yaml.safe_load(pushed)
-    assert after["memory"] == {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}}
+    assert after["memory"] == {**before["memory"], **{switch: True for switch in (*MEMORY_SWITCHES, MEMORY_UPKEEP)}}
     assert after["tools"]["allow"] == [*before["tools"]["allow"], *MEMORY_TOOLS]
     (tmp_path / "pushed").mkdir()
     (tmp_path / "pushed" / "agent.yaml").write_text(pushed)

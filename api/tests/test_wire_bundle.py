@@ -21,6 +21,7 @@ from kobo_api.composer import (
     _VENDOR_SCHEMA_PATH,
     MEMORY_SWITCHES,
     MEMORY_TOOLS,
+    MEMORY_UPKEEP,
     SLACK_READ_TOOLS,
     BundleSpec,
     ComposeError,
@@ -438,11 +439,13 @@ def test_the_slack_reading_block_goes_in_and_comes_out_without_moving_anything_e
 
 
 def test_the_memory_switches_go_in_and_come_out_without_moving_anything_else(tmp_path):
-    """Wire shape: memory in conversation is the runtime's five switches on
-    the memory section and its two tools on the allow list (tenishai/kobo
-    #615). The file still validates; off is what the file said before; a key
-    somebody chose and a later change to the allow list both keep what the
-    switch wrote; a file dumped in block style is edited too."""
+    """Wire shape: memory in conversation is the runtime's five switches and
+    its upkeep pass on the memory section and its two tools on the allow list
+    (tenishai/kobo#615, #622). The file still validates; off is what the file
+    said before; a key somebody chose and a later change to the allow list
+    both keep what the switch wrote; a bundle switched on before the room
+    wrote upkeep reads as on and gets it with the next save; a file dumped in
+    block style is edited too."""
     bundle = _compose(tmp_path / "on", _spec())
     agent_yaml = bundle / "agent.yaml"
     composed = agent_yaml.read_text()
@@ -455,7 +458,7 @@ def test_the_memory_switches_go_in_and_come_out_without_moving_anything_else(tmp
     after = yaml.safe_load(agent_yaml.read_text())
     assert after == {
         **before,
-        "memory": {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}},
+        "memory": {**before["memory"], **{switch: True for switch in (*MEMORY_SWITCHES, MEMORY_UPKEEP)}},
         "tools": {**before["tools"], "allow": [*before["tools"]["allow"], *MEMORY_TOOLS]},
     }
     assert agent_yaml_memory_on(after) is True
@@ -469,12 +472,24 @@ def test_the_memory_switches_go_in_and_come_out_without_moving_anything_else(tmp
     assert update_agent_yaml_memory(bundle, on=False) is True
     assert yaml.safe_load(agent_yaml.read_text()) == before
 
-    # A filter model somebody chose is theirs: it rides through both ways.
-    agent_yaml.write_text(composed.replace("revision: operator}", "revision: operator, filter_model: small}"))
+    # A filter model or an upkeep pace somebody chose is theirs: both ride through both ways.
+    chosen = {"filter_model": "small", "upkeep_minutes": 15}
+    agent_yaml.write_text(
+        composed.replace("revision: operator}", "revision: operator, filter_model: small, upkeep_minutes: 15}")
+    )
     assert update_agent_yaml_memory(bundle, on=True) is True
-    assert yaml.safe_load(agent_yaml.read_text())["memory"]["filter_model"] == "small"
+    assert yaml.safe_load(agent_yaml.read_text())["memory"] == {**after["memory"], **chosen}
+    validate_agent_yaml(bundle)
     assert update_agent_yaml_memory(bundle, on=False) is True
-    assert yaml.safe_load(agent_yaml.read_text())["memory"] == {**before["memory"], "filter_model": "small"}
+    assert yaml.safe_load(agent_yaml.read_text())["memory"] == {**before["memory"], **chosen}
+
+    # Switched on before the room wrote upkeep: it reads as on, and the next save adds the key.
+    earlier = {**before, "memory": {**before["memory"], **{switch: True for switch in MEMORY_SWITCHES}},
+               "tools": after["tools"]}
+    agent_yaml.write_text(yaml.safe_dump(earlier, sort_keys=False, default_flow_style=None, width=10**9))
+    assert agent_yaml_memory_on(yaml.safe_load(agent_yaml.read_text())) is True
+    assert update_agent_yaml_memory(bundle, on=True) is True
+    assert yaml.safe_load(agent_yaml.read_text()) == after
 
     # Block style, the shape a re-dumped file has.
     agent_yaml.write_text(yaml.safe_dump(before, sort_keys=False))

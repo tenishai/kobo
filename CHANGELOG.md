@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Turning Memory in conversation on also turns on the agent's own upkeep.** The switch now writes
+  `memory.upkeep` beside the five memory switches, so the runtime (daedalus 0.12.0 or newer) wraps up a
+  conversation nobody has added to for hours, makes one row of rows that say the same words, and hands
+  the filter what a restart left unread, about once an hour. Off takes the key out again; an
+  `upkeep_minutes` somebody chose rides through. An agent switched on in 0.3.96 gets the key with its
+  next memory save (off, then on). Part of tenishai/kobo#622.
+
 ## [0.3.96] - 2026-12-07
 
 ### Added
