@@ -14,7 +14,7 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
-- **An agent can stop and ask a person a question** (tenishai/kobo#PRNUM). The runtime's
+- **An agent can stop and ask a person a question** (tenishai/kobo#640). The runtime's
   `ask.person` ends the agent's turn with one question and goes on when the person answers. The
   room writes the tool into an agent's files without anybody pressing anything: at create, in
   the commit that moves an agent onto a runtime that has it, and in the nightly pass for an agent
