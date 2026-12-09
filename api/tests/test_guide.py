@@ -108,6 +108,8 @@ def test_guide_routes_serve_the_packaged_text(session_factory, config):
         assert one.json()["body"] == find_section("slack").body
 
         assert client.get("/api/guide/nope").status_code == 404
+        # A renamed page is still found by the id it had (links people were sent).
+        assert client.get("/api/guide/for-app-owners").json()["id"] == "custom-app-mcp-access"
 
 def test_the_custom_app_section_shows_a_rooms_own_values_and_example_ones_anywhere_else(session_factory, config):
     """The text block an app's owner copies a trust rule from: example values as

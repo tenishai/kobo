@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.101] - 2026-12-09
+
 ### Upgrading
 
 - Every agent the room built that is already on runtime 0.15.0 or newer restarts once, on the
@@ -37,7 +39,7 @@ All notable changes to kobo are documented here. The format follows
 
 - **The guide's page for custom app MCP access is shorter and shows the room's own values.** The
   section "For app owners" is now "Custom app MCP access", at
-  `#/getting-started/custom-app-mcp-access` (the old address no longer opens it). It is about
+  `#/getting-started/custom-app-mcp-access` (the old address still opens it). It is about
   half as long, and the values an app's owner writes into the rule that trusts a room sit in a
   text block: example values as packaged, and the room's own issuer and subject on a room whose
   permission service has a signed identity, on the Getting started page and through

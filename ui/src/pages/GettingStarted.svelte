@@ -26,9 +26,12 @@
   const guide = createQuery(() => guideQuery());
 
   let sections = $derived(guide.data?.sections ?? []);
+  // A page that was renamed still opens from the link people were sent before.
+  const FORMER_IDS: Record<string, string> = { "for-app-owners": "custom-app-mcp-access" };
   // The hash names the section; an unknown or missing id opens the first.
+  let wanted = $derived(FORMER_IDS[route.section ?? ""] ?? route.section);
   let current = $derived(
-    sections.find((section) => section.id === route.section) ?? sections[0],
+    sections.find((section) => section.id === wanted) ?? sections[0],
   );
   let html = $derived(current ? renderMarkdown(current.body) : "");
   let index = $derived(current ? sections.findIndex((section) => section.id === current.id) : -1);
