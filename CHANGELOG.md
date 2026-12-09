@@ -6,6 +6,30 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Upgrading
+
+- Every agent the room built that is already on runtime 0.15.0 or newer restarts once, on the
+  first nightly pass after this release, with the question tool in its files. An agent moved to
+  such a runtime after this release gets it in the move's own restart.
+
+### Added
+
+- **An agent can stop and ask a person a question** (tenishai/kobo#PRNUM). The runtime's
+  `ask.person` ends the agent's turn with one question and goes on when the person answers. The
+  room writes the tool into an agent's files without anybody pressing anything: at create, in
+  the commit that moves an agent onto a runtime that has it, and in the nightly pass for an agent
+  already there. Only where the room can read a version of 0.15.0 or newer off the runtime: an
+  older runtime refuses to start on files that name the tool, so a move to any other runtime
+  takes it out in the same commit. In chat a reply that is a question carries `asks` on
+  `POST /api/agents/{name}/chat` and the page says the agent is waiting; the answer is the next
+  message, as every turn already carries the conversation. In Slack the asked person's next
+  reply in the thread reaches the agent without a mention (the runtime's doing). An agent on its
+  team's own code is not touched. New column `agents.asks_people` (migration e2b4d6f8a0c3).
+
+### Changed
+
+- The bundle schema the room checks against is daedalus 0.15.0's.
+
 ## [0.3.100] - 2026-12-08
 
 ### Upgrading

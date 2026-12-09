@@ -53,6 +53,7 @@ from kobo_api import (
     room_notes,
     spend_limits,
 )
+from kobo_api.agent_ask import may_ask
 from kobo_api.agent_memory import people_for, people_record, takes_memory_by_default
 from kobo_api.avatars import (
     PLACEHOLDER,
@@ -91,6 +92,7 @@ from kobo_api.composer import (
     compose,
     effective_colleague_mode,
     update_agent_yaml_allow,
+    update_agent_yaml_ask,
     update_agent_yaml_memory,
     validate_agent_yaml,
 )
@@ -1055,6 +1057,12 @@ class RepoStep:
         born_people = people_for(ctx.session, agent, spec.runtime_image) if born_with_memory else None
         if born_with_memory:
             update_agent_yaml_memory(compose_dir / "bundle", on=True, people=born_people)
+        # And able to stop and ask a person a question, where the room can
+        # read off the runtime that it has the tool. Never on a runtime it
+        # cannot read: an older one refuses to start on a bundle naming it.
+        born_asking = may_ask(agent, spec.runtime_image)
+        if born_asking:
+            update_agent_yaml_ask(compose_dir / "bundle", on=True)
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1084,6 +1092,7 @@ class RepoStep:
         # the Harness page compares that fact with the room's pin.
         agent.built_runtime_image = spec.runtime_image
         agent.memory_on = born_with_memory
+        agent.asks_people = born_asking
         if born_people is not None:
             agent.memory_people = people_record(born_people)
         if starter is not None:

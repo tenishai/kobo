@@ -39,9 +39,14 @@ from pathlib import Path
 from sqlalchemy.orm import Session, object_session
 
 from kobo_api import audit, delivery
+from kobo_api.agent_ask import may_ask, writes_bundle
 from kobo_api.agent_memory import people_for, people_record, takes_memory_by_default
 from kobo_api.clients import ClientError, GitHubClient
-from kobo_api.composer import update_agent_yaml_memory, update_dockerfile_runtime_image
+from kobo_api.composer import (
+    update_agent_yaml_ask,
+    update_agent_yaml_memory,
+    update_dockerfile_runtime_image,
+)
 from kobo_api.kinds import KIND_DIRECTORY, is_connected
 from kobo_api.models import Agent, AgentStatus
 
@@ -91,7 +96,8 @@ def validate_runtime_image(runtime_image: str, *, org_default: str) -> str | Non
 
 
 def commit_runtime_image(
-    github: GitHubClient, repo: str, runtime_image: str, *, memory: bool = False, people: list[str] | None = None
+    github: GitHubClient, repo: str, runtime_image: str, *,
+    memory: bool = False, people: list[str] | None = None, ask: bool | None = None,
 ) -> str:
     """Clone `repo`, re-point its `Dockerfile`'s `FROM` at `runtime_image`,
     commit, and push. Returns the pushed commit's local sha.
@@ -105,6 +111,12 @@ def commit_runtime_image(
     already there builds nothing, and the bundle is delivered by a restart as
     any bundle change is. `people` rides the same commit for an agent that
     keeps memory after the move (`kobo_api.agent_memory.people_for`).
+
+    `ask` writes the runtime's question tool into the bundle (true) or takes
+    it out (false) in the same commit, and leaves the bundle alone when None
+    (`kobo_api.agent_ask`). Taking it out is not optional on a move to a
+    runtime that does not know the tool: that runtime refuses to start on a
+    bundle that names it.
 
     Same clone-mutate-push idiom as `kobo_api.metadata.commit_card_metadata`
     and `kobo_api.tooling.upload_tooling_file`, and the same
@@ -127,6 +139,8 @@ def commit_runtime_image(
         moved = update_dockerfile_runtime_image(workdir / "Dockerfile", runtime_image) is not None
         if memory or people is not None:
             update_agent_yaml_memory(workdir / "bundle", on=True, people=people)
+        if ask is not None:
+            update_agent_yaml_ask(workdir / "bundle", on=ask)
         delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)
 
@@ -157,7 +171,12 @@ def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_r
     Memory in conversation comes with a runtime that keeps it (2026-12-08):
     the switches ride the same commit, so the agent restarts once and comes
     back with both. Only where the room can read the version off the ref,
-    and never for an agent whose owner turned memory off."""
+    and never for an agent whose owner turned memory off.
+
+    The question tool moves with the runtime too (`kobo_api.agent_ask`): the
+    same commit writes it for a runtime the room knows has it and takes it
+    out for any other, since a runtime without it does not start on a bundle
+    that names it."""
     previous = agent.runtime_image
     agent.runtime_image = None if runtime_image == room_runtime else runtime_image
     agent.built_runtime_image = runtime_image
@@ -170,7 +189,21 @@ def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_r
         if session is not None and (agent.memory_on or brings_memory)
         else None
     )
-    sha = commit_runtime_image(github, agent.repo_full_name, runtime_image, memory=brings_memory, people=people)
+    # The question tool: written once, for an agent that does not carry it
+    # yet, and taken out on every move to a runtime the room cannot read as
+    # having it, whatever the row says (a file is cheap to check, and a
+    # runtime without the tool does not start on a bundle that names it).
+    asks = None
+    if writes_bundle(agent):
+        if not may_ask(agent, runtime_image):
+            asks = False
+        elif not agent.asks_people:
+            asks = True
+    sha = commit_runtime_image(
+        github, agent.repo_full_name, runtime_image, memory=brings_memory, people=people, ask=asks,
+    )
+    if asks is not None:
+        agent.asks_people = asks
     if brings_memory:
         agent.memory_on = True
     if people is not None:

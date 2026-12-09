@@ -252,6 +252,14 @@ class Agent(Base):
     # JSON list of emails. NULL until the room has written one. The nightly
     # pass compares it with who owns and manages the agent today.
     memory_people: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Whether the agent's bundle lets it stop and ask a person a question
+    # (the runtime's `ask.person`), as the room last wrote it. The room writes
+    # it at birth and on a move onto a runtime it knows has the tool, takes it
+    # out on a move off one, and the nightly pass picks up an agent that got
+    # there some other way (`kobo_api.agent_ask`).
+    asks_people: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     # Colleague mode (issue #131), set by the owner: "default", "roster-only"
     # or "none" (`kobo_api.composer.COLLEAGUE_MODES`). NULL reads as
     # "default", which is what every agent had before the setting existed.

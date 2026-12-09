@@ -392,6 +392,31 @@ def test_chat_relay_envelope_matches_the_shared_builder_verbatim(
     assert fake_cabal.relay_calls[0]["task_envelope"] == expected_envelope
 
 
+@pytest.mark.parametrize("state", ["input-required", "TASK_STATE_INPUT_REQUIRED"])
+def test_a_reply_that_asks_the_person_a_question_says_so(
+    session_factory__api_agents, config__api_agents, fake_github, fake_gojira, fake_agent, monkeypatch, state
+):
+    """Wire shape: an agent that ends its turn with a question for the person
+    (the task comes back input-required) is answered to the page as the
+    question with `asks`, in either spelling of the state. Any other reply
+    carries no such key."""
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    cfg = _enabled_cabal_config(config__api_agents)
+    question = {"status": {"state": state, "message": {"parts": [{"text": "Which account?"}]}}}
+    fake_cabal = FakeCabal(relay_result=question)
+    client = _client_with_cabal(session_factory__api_agents, cfg, fake_github, fake_gojira, fake_agent, fake_cabal)
+    _seed_agent(session_factory__api_agents, cfg)
+
+    def say() -> dict:
+        said = client.post(f"/api/agents/{AGENT_NAME}/chat", json={"messages": [{"role": "user", "text": "hi"}]})
+        assert said.status_code == 200
+        return said.json()
+
+    assert say() == {"reply": "Which account?", "asks": True}
+    fake_cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "Done."}]}}}
+    assert say() == {"reply": "Done."}
+
+
 def test_the_first_good_reply_replaces_first_words_that_were_a_failed_turn(
     session_factory__api_agents, config__api_agents, fake_github, fake_gojira, fake_agent, monkeypatch
 ):
@@ -2760,6 +2785,97 @@ def test_the_room_turns_memory_on_for_agents_already_on_a_runtime_that_keeps_it(
         event = session.query(AuditLog).filter_by(action="agent.memory").one()
         assert (event.agent_name, event.detail["by_default"]) == ("moved", True)
         assert adopt_memory(session, github) == {"turned_on": 0, "failed": 0}
+
+
+def test_a_runtime_move_writes_the_question_tool_and_a_move_back_takes_it_out(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Wire shape: moving an agent to a runtime the room can read as one that
+    has the question tool writes `ask.person` into its bundle in the SAME
+    commit as the runtime line. Moving it to any other runtime takes the tool
+    out in that commit, because a runtime without it refuses to start on a
+    bundle that names it. Memory rides the same commit as before, and every
+    other line of the tools section stays."""
+    from kobo_api.composer import (
+        ASK_GROUP,
+        ASK_TOOL,
+        MEMORY_TOOLS,
+        update_agent_yaml_ask,
+    )
+
+    root = config__api_slack.runtime_image.rsplit("/", 1)[0]
+    plain = _composed_tree(tmp_path)
+    before = yaml.safe_load(plain["bundle/agent.yaml"])["tools"]
+
+    def asks_people():
+        with session_factory__api_slack() as session:
+            return session.query(Agent).filter_by(name=AGENT_NAME).one().asks_people
+
+    github = FakeGitHub(clone_tree=plain)
+    client = _make_client__api_slack(session_factory__api_slack, config__api_slack, github=github)
+    _seed_agent__api_slack(session_factory__api_slack, config__api_slack)
+    up = client.patch(f"/api/agents/{AGENT_NAME}/runtime", json={"runtime_image": f"{root}/daedalus-runtime:v0.15.0"})
+    assert up.status_code == 200, up.text
+    tools = yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]
+    assert tools == {**before, "builtin": {ASK_GROUP: {}}, "allow": [*before["allow"], *MEMORY_TOOLS, ASK_TOOL]}
+    assert "daedalus-runtime:v0.15.0" in github.pushed_file("Dockerfile")
+    assert github.push_count == 1 and asks_people() is True
+
+    # The same agent, its repository now carrying the tool, moved back.
+    carrying = tmp_path / "carrying"
+    (carrying / "bundle").mkdir(parents=True)
+    (carrying / "bundle" / "agent.yaml").write_text(plain["bundle/agent.yaml"])
+    assert update_agent_yaml_ask(carrying / "bundle", on=True) is True
+    assert update_agent_yaml_ask(carrying / "bundle", on=True) is False
+    github = FakeGitHub(clone_tree={**plain, "bundle/agent.yaml": (carrying / "bundle" / "agent.yaml").read_text()})
+    client = _make_client__api_slack(session_factory__api_slack, config__api_slack, github=github)
+    for older in ("v0.14.0", f"sha256:{'a' * 64}"):
+        ref = f"{root}/daedalus-runtime{'@' if older.startswith('sha256') else ':'}{older}"
+        down = client.patch(f"/api/agents/{AGENT_NAME}/runtime", json={"runtime_image": ref})
+        assert down.status_code == 200, down.text
+        tools = yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]
+        assert "builtin" not in tools and ASK_TOOL not in tools["allow"]
+        assert {**tools, "allow": [t for t in tools["allow"] if t not in MEMORY_TOOLS]} == before
+        assert asks_people() is False
+        with session_factory__api_slack() as session:
+            session.query(Agent).filter_by(name=AGENT_NAME).one().asks_people = True
+            session.commit()
+
+
+def test_the_room_gives_the_question_tool_to_agents_already_on_a_runtime_that_has_it(
+    session_factory__api_slack, config__api_slack, tmp_path
+):
+    """Data integrity: an agent that reached a runtime with the question tool
+    before the room wrote it is picked up by the room's own pass, once. An
+    agent on an older runtime, one whose runtime the room has not read, and
+    one that runs its team's own code are left alone."""
+    from kobo_api.agent_ask import adopt_ask
+    from kobo_api.composer import ASK_TOOL
+    from kobo_api.kinds import KIND_CONNECTED
+
+    has = "registry.example/agents/daedalus-runtime:v0.15.0"
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    with session_factory__api_slack() as session:
+        for name, built, kind in (
+            ("there", has, None), ("older", has.replace("0.15.0", "0.14.0"), None),
+            ("unread", None, None), ("own-code", has, KIND_CONNECTED),
+        ):
+            agent = Agent(
+                name=name, persona=PERSONA, model_id=config__api_slack.models[0].id, status=AgentStatus.READY,
+                repo_full_name=f"acme/agent-{name}", built_runtime_image=built,
+            )
+            if kind is not None:
+                agent.kind = kind
+            session.add(agent)
+        session.commit()
+
+        assert adopt_ask(session, github) == {"turned_on": 1, "failed": 0}
+
+        assert github.push_count == 1
+        assert ASK_TOOL in yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]["allow"]
+        assert {a.name for a in session.query(Agent).filter(Agent.asks_people.is_(True))} == {"there"}
+        assert session.query(AuditLog).filter_by(action="agent.ask").one().agent_name == "there"
+        assert adopt_ask(session, github) == {"turned_on": 0, "failed": 0}
 
 
 def test_the_room_names_who_an_agent_keeps_things_in_mind_for(

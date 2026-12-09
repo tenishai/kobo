@@ -3,10 +3,12 @@
 
 The schema lives at `kobo_api/vendor/bundle.schema.json`, copied verbatim
 from the daedalus repo and never hand-edited. The current copy is the
-`docs/bundle.schema.json` of daedalus v0.13.0 (copied 2026-12-08), the
-release that reads who an agent keeps things in mind for (`memory.trusted`).
-The copy before it was v0.12.0's (2026-12-07), which brought memory in
-conversation (tenishai/kobo#615) and its upkeep settings. When daedalus releases a schema change,
+`docs/bundle.schema.json` of daedalus v0.15.0 (copied 2026-12-09), the
+release whose `ask` built-in group lets an agent stop and ask a person a
+question. The copies before it were v0.13.0's (2026-12-08), which reads who
+an agent keeps things in mind for (`memory.trusted`), and v0.12.0's
+(2026-12-07), which brought memory in conversation (tenishai/kobo#615) and
+its upkeep settings. When daedalus releases a schema change,
 re-copy the file and re-run the composer tests: `compose()` validates every
 shape kobo writes against it, and `test_vendored_schema_is_the_current_copy`
 pins which copy this is.
@@ -1524,6 +1526,71 @@ def update_agent_yaml_slack_read(bundle_dir: Path, *, on: bool) -> bool:
     else:
         tools.pop(SLACK_READ_KEY, None)
         allow = [entry for entry in allow if str(entry) not in SLACK_READ_TOOLS]
+    if allow != list(tools.get("allow") or []):
+        tools["allow"] = allow
+    if tools == data["tools"]:
+        return False
+    _splice_tools_section(agent_yaml_path, text, tools)
+    return True
+
+
+# A question for a person: the runtime's `ask` built-in group offers
+# `ask.person`, which ends the agent's turn with a question and waits for the
+# person's answer. A runtime that does not know the group refuses to start on
+# a bundle that names it, so the room writes it only where it has read a
+# version that does, and takes it out when an agent moves off one
+# (`kobo_api.agent_ask`).
+ASK_GROUP = "ask"
+ASK_TOOL = "ask.person"
+
+
+def update_agent_yaml_ask(bundle_dir: Path, *, on: bool) -> bool:
+    """Let the agent of an already-composed `bundle_dir/agent.yaml` stop and
+    ask a person a question, or take that away. Returns whether the file
+    changed; nothing else in the tools block moves.
+
+    On writes `builtin: {ask: {}}` beside whatever built-in groups the file
+    already names, and admits `ask.person`, by name where no pattern on the
+    allow list already covers it. Off takes the group out (and an emptied
+    `builtin` with it) and the name where the room wrote it out.
+
+    On raises `ClientError` when the file is missing, does not parse, or has
+    no tools section. Off has nothing to take out of such a file and leaves
+    it alone: it runs on every move to a runtime without the tool, whatever
+    the repository holds. Either raises when the section is there and laid
+    out in a way the room cannot rewrite.
+    """
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+        data = yaml.safe_load(text)
+    except OSError as exc:
+        if not on:
+            return False
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    except yaml.YAMLError as exc:
+        if not on:
+            return False
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
+        if not on:
+            return False
+        raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    tools = dict(data["tools"])
+    allow = list(tools.get("allow") or [])
+    builtin = dict(tools["builtin"]) if isinstance(tools.get("builtin"), dict) else {}
+    if on:
+        if not isinstance(builtin.get(ASK_GROUP), dict):
+            builtin[ASK_GROUP] = {}
+        if not any(fnmatch(ASK_TOOL, str(pattern)) for pattern in allow):
+            allow.append(ASK_TOOL)
+    else:
+        builtin.pop(ASK_GROUP, None)
+        allow = [entry for entry in allow if str(entry) != ASK_TOOL]
+    if builtin:
+        tools["builtin"] = builtin
+    else:
+        tools.pop("builtin", None)
     if allow != list(tools.get("allow") or []):
         tools["allow"] = allow
     if tools == data["tools"]:

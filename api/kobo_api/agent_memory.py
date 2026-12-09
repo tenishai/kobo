@@ -61,7 +61,7 @@ PEOPLE_MIN_RUNTIME = (0, 13, 0)
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
 
 
-def _known_at_least(runtime_image: str | None, floor: tuple[int, int, int]) -> bool:
+def known_at_least(runtime_image: str | None, floor: tuple[int, int, int]) -> bool:
     """Whether `runtime_image`'s tag is a version at or past `floor`."""
     match = _VERSION_RE.match(runtime_version(runtime_image or ""))
     return match is not None and tuple(int(part) for part in match.groups()) >= floor
@@ -87,7 +87,7 @@ def runtime_known_to_carry_memory(runtime_image: str | None) -> bool:
     older than the switches, and a page that said memory was on over a runtime
     that ignores it would take Teach and Learnings away for nothing. Pin
     `tag@digest` to keep the exact build and let the room read the version."""
-    return _known_at_least(runtime_image, MEMORY_MIN_RUNTIME)
+    return known_at_least(runtime_image, MEMORY_MIN_RUNTIME)
 
 
 def takes_memory_by_default(agent, runtime_image: str | None) -> bool:
@@ -142,7 +142,7 @@ def people_for(session, agent, runtime_image: str | None) -> list[str] | None:
     """What to write as the bundle's list for `agent` once it runs on
     `runtime_image`: `named_people`, or None (leave the file alone) where
     the room cannot read off the runtime that it acts on the list."""
-    if not _known_at_least(runtime_image, PEOPLE_MIN_RUNTIME):
+    if not known_at_least(runtime_image, PEOPLE_MIN_RUNTIME):
         return None
     return named_people(session, agent)
 

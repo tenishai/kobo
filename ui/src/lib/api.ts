@@ -2425,16 +2425,19 @@ export async function fetchWhoami(): Promise<Whoami> {
   return parse<Whoami>(res);
 }
 
+/** One chat turn. `asks` is on a reply that is a question the agent stopped
+ * to ask: it goes on when the person answers, and the next message carries
+ * the answer like any other. */
 export async function chatWithAgent(
   name: string,
   messages: ChatMessage[],
-): Promise<{ reply: string }> {
+): Promise<{ reply: string; asks?: boolean }> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ messages }),
   });
-  return parse<{ reply: string }>(res);
+  return parse<{ reply: string; asks?: boolean }>(res);
 }
 
 /**

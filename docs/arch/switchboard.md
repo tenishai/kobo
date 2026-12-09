@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-switchboard
-updated: 2026-12-02
+updated: 2026-12-09
 anchor: api/kobo_api/pairs.py sha=eb157b8c569a630f78696023dd53dc00c532e634
-anchor: api/kobo_api/clients.py sha=d243554b9ce0488f1095042d5c7a32f8358ac2c4
+anchor: api/kobo_api/clients.py sha=20cbcfe0f8f6c20c177e4a114c447045fb481840
 ---
 # switchboard — kobo ↔ cabal: directory, relay, colleague passes, dispatch policy
 
@@ -11,6 +11,7 @@ OPS / FLOW (cabal endpoints):
 - `POST /admin/persona/{name}/graduate` {endpoint, audience=name, agent_card_json} — DirectoryStep; the card is read verbatim from the agent repo clone, never recomposed. `POST .../absorb` on destroy (404 tolerated).
 - `GET /admin/agents` — the directory sweep (issue #274; nightly and REAL since 2026-10-31 from learnings.py `_directory_sweep`, audited as `directory.sweep` by the room; the Admin > Services button and its routes are gone): `directory.sweep_directory` keeps every active entry with an agent row of that name (any state; a row exists until forget), retires (absorbs) an entry with no row ONLY when it carries the room's marker (`room_registered`: `kind == federated` AND `endpoint == agent_endpoint_template.format(name)`; the card body is not readable back, so the endpoint is the marker) AND `kubectl.deployment_exists(name, name)` is False (a hand-built agent deployed as `<name>/<name>` has the same endpoint shape and no row; it lands in `live`, never touched), and lists the rest as `unknown`, never touched. A cluster that cannot be asked (or no kubectl) retires nothing: every row-less entry goes to `unknown` with `note` = `CLUSTER_SILENT_NOTE`, and the probe runs before any absorb. Dry run by default; the nightly pass (`learnings._directory_dry_run`) only logs leftovers at WARNING; retiring is the operator's click at `POST /api/admin/directory/sweep` (preview `GET`, both behind `_admin_panel_gate`, audit event `directory.sweep`). `_destroy_directory` FAILS the step with `DIRECTORY_RETIRE_MISSED_ERROR` when absorb did not land (issue #291, since 2026-10-29): the agent stays in the room as `destroy_failed` and Destroy again retries; only an unconfigured switchboard completes with a note. The sweep remains the cleanup for entries left by earlier destroys.
 - `POST /admin/token/revoke` {sub: agent:<name>} THEN `POST /admin/token/mint-service` {sub: agent:<name>, scope:["colleague"], aud:"cabal-core", ttl_days:365} — `deliver_pass` in WireStep; token lands as Secret `<name>-cabal`, key `CABAL_COLLEAGUE_TOKEN` (via sero when configured, else `kubectl.apply_secret`).
+- A chat reply whose task comes back `input-required` is a question the agent stopped to ask the person (the runtime's `ask.person`, 2026-12-09): the chat route passes its text on with `asks: true` (`clients._relay_turn_asks`). The room answers on no task id: the person's next message is a new task that carries the whole conversation, as every chat turn does.
 - `POST /a2a/tasks` {target, task} (180s timeout): every room chat, teach (`_build_teach_envelope`), learnings sweep, hello, roster refresh, threads (one relay per addressed participant; a failed relay is that agent's `didn't answer` entry, never a failed turn, since 2026-10-28). When the switchboard is off, hello and chat fall back to the direct path (`clients.agent`) and DirectoryStep is a no-op.
 - `PUT /admin/dispatch-pairs` {pairs:[[caller,target],...]} → {count}.
 - `GET /admin/conversations[?limit,target,caller]`, `GET /admin/conversations/{task_id}`, `GET /admin/events/stream` (SSE, async client) — the colleagues feed. kobo filters what it relays per caller with `main._colleague_scope`/`_in_colleague_scope` (see the access-control card); cabal's log is room-wide and never consulted for who may read it.
