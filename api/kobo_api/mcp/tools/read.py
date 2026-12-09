@@ -207,6 +207,10 @@ def register(mcp: FastMCP, app: Any) -> None:
         is what it runs on, `room_runtime_image` what the room builds on
         today, `runtime_pinned` whether it deliberately holds its own.
         `colleague_mode` and `archetype` are as the page shows them.
+        `memory` is memory in conversation: whether it is `on`, whether it
+        can be turned on here (`available`), and the runtime it needs;
+        `kobo_set_agent_memory` changes it. `asks_people` is whether the
+        agent can stop and ask a person a question (see `kobo_chat`).
         `slack` carries the listened channels, `wake`, `wake_emoji`, `command_public`, `bot_mentions`,
         `reads_channels`, and whether this room makes Slack apps itself (`relay`); `kobo_get_slack` has the rest.
 
@@ -269,6 +273,8 @@ def register(mcp: FastMCP, app: Any) -> None:
             "created_at": body["created_at"],
             "slack": body["slack"],
             "colleague_mode": body["colleague_mode"],
+            "memory": body["memory"],
+            "asks_people": body["asks_people"],
             "runtime_image": body["runtime_image"],
             "runtime_pinned": body["runtime_pinned"],
             "room_runtime_image": body["room_runtime_image"],

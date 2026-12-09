@@ -401,7 +401,10 @@ def test_a_reply_that_asks_the_person_a_question_says_so(
     question with `asks`, in either spelling of the state. Any other reply
     carries no such key."""
     monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
-    cfg = _enabled_cabal_config(config__api_agents)
+    cfg = _enabled_cabal_config(config__api_agents).model_copy(update={"mcp": MCPConfig(
+        allow_without_iap=True, oauth_client_id=CLIENT_ID, workspace_domain=WORKSPACE_DOMAIN,
+        issuer_base_url=ISSUER_BASE_URL,
+    )})
     question = {"status": {"state": state, "message": {"parts": [{"text": "Which account?"}]}}}
     fake_cabal = FakeCabal(relay_result=question)
     client = _client_with_cabal(session_factory__api_agents, cfg, fake_github, fake_gojira, fake_agent, fake_cabal)
@@ -413,7 +416,20 @@ def test_a_reply_that_asks_the_person_a_question_says_so(
         return said.json()
 
     assert say() == {"reply": "Which account?", "asks": True}
+    # A person's own assistant is told the same, and its answer goes back
+    # with the conversation so far, so the agent knows what it answers.
+    mcp = build_mcp_server(client.app)
+    asked = _call_tool(mcp, "kobo_chat", _ctx_for(OPERATOR_EMAIL), agent=AGENT_NAME, message="hi")
+    assert asked == {"reply": "Which account?", "asks": True}
     fake_cabal._relay_result = {"status": {"state": "completed", "message": {"parts": [{"text": "Done."}]}}}
+    sent_before = len(fake_cabal.relay_calls)
+    answered = _call_tool(
+        mcp, "kobo_chat", _ctx_for(OPERATOR_EMAIL), agent=AGENT_NAME, message="The billing one.",
+        history=[{"role": "user", "text": "hi"}, {"role": "agent", "text": "Which account?"}],
+    )
+    assert answered == {"reply": "Done."}
+    carried = json.dumps(fake_cabal.relay_calls[sent_before]["task_envelope"])
+    assert "Which account?" in carried and "The billing one." in carried
     assert say() == {"reply": "Done."}
 
 
@@ -4082,6 +4098,9 @@ def test_get_agent_carries_the_detail_routes_full_field_set(session_factory__mcp
     assert result["health"] is None
     assert result["identity"]["service_account"] == "agent-agent-a"
     assert result["colleague_mode"] == "default"
+    # Memory in conversation and the question tool, as the page knows them.
+    assert set(result["memory"]) == {"on", "available", "needs_runtime", "with_update"}
+    assert (result["memory"]["on"], result["asks_people"]) == (False, False)
     assert result["runtime_pinned"] is False
     assert result["runtime_image"] == result["room_runtime_image"]
     assert (result["group"], result["owner"], result["purpose"]) == (GROUP_A, OWNER_A_EMAIL, [])

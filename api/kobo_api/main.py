@@ -8012,6 +8012,9 @@ def create_app(
                 # agent that runs its team's own code, and for a team guide.
                 # `with_update` is whether moving this agent to the room's
                 # runtime turns it on with nobody pressing the switch.
+                # Whether its files carry the runtime's question tool
+                # (tenishai/kobo#640): it can end a turn by asking a person.
+                "asks_people": bool(agent.asks_people),
                 "memory": {
                     "on": keeps_memory,
                     "available": (
