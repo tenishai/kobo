@@ -2273,6 +2273,36 @@ def _connect_mcp_app(
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
 
 
+# What the guide shows an app's owner in place of its example values (`guide.with_room_values`).
+# Anybody signed in may open the guide, so the service is asked at most once in ten minutes,
+# and again after one when it had nothing to say.
+_TRUST_VALUES_KEEP_S, _TRUST_VALUES_RETRY_S = 600.0, 60.0
+_trust_values: tuple[Any, float, dict[str, str] | None] | None = None
+
+
+def mcp_trust_values(clients: Clients | None) -> dict[str, str] | None:
+    """The issuer, subject and audience of the room's signed identity, as an app's owner
+    writes them into a trust rule; None for a room with no permission service, one whose
+    service has no signed identity, and one whose service did not answer. Never raises:
+    the guide then shows its example values."""
+    global _trust_values
+    bab = _bab(clients)
+    if bab is None:
+        return None
+    now, held = time.monotonic(), _trust_values
+    if held is not None and held[0] is bab and now < held[1]:
+        return held[2]
+    values: dict[str, str] | None = None
+    try:
+        got = bab.mcp_identity(bab_mod.ROOM_ACTOR)
+        if got.get("issuer") and got.get("subject"):
+            values = {key: str(got.get(key) or "") for key in ("issuer", "subject", "audience")}
+    except ClientError:
+        values = None
+    _trust_values = (bab, now + (_TRUST_VALUES_KEEP_S if values else _TRUST_VALUES_RETRY_S), values)
+    return values
+
+
 def mcp_setup(clients: Clients | None, *, actor: str = "operator@room") -> dict[str, Any]:
     """What the MCP server form shows for an app that issues its own tokens
     (kobo#616): the signed identity an app's owner writes a trust rule for

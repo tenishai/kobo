@@ -16,12 +16,18 @@ Files sort by name, so the `NN-` prefix is the reading order and the rest of
 the stem is the section id (`01-before-you-start.md` -> `before-you-start`).
 Loaded once per process: the files are part of the image and cannot change
 underneath a running room.
+
+One section is the exception to "the same text everywhere": the one an app's
+owner reads (`APP_ACCESS_SECTION`) ships with example values for the rule that
+trusts a room, and a room that has a signed identity shows its own in their
+place (`with_room_values`). Both read surfaces go through it, so they still
+agree with each other.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -29,6 +35,16 @@ _PACKAGE_GUIDE_DIR = Path(__file__).parent / "templates" / "guide"
 
 _FILENAME_RE = re.compile(r"^(?P<order>\d{2})-(?P<id>[a-z][a-z0-9-]*)\.md$")
 _SUMMARY_RE = re.compile(r"^<!--\s*summary:\s*(?P<summary>.+?)\s*-->$")
+
+# The section an app's owner builds to, and what its text block ships with. None of the
+# room's values is a secret: they are what the owner writes into a rule that trusts the room.
+APP_ACCESS_SECTION = "custom-app-mcp-access"
+EXAMPLE_ISSUER = "https://accounts.example.com"
+EXAMPLE_SUBJECT = "1234567890"
+EXAMPLE_AUDIENCE = "your token address, exactly as you give it to the admin"
+EXAMPLE_NOTE = "These are example values. A room that has a signed identity shows its own here."
+ROOM_NOTE = "These are this room's own values. None of them is a secret."
+_ONE_VALUE = re.compile(r"[^\s`]{1,300}")  # one word of text: it sits on a line of a text block
 
 
 @dataclass(frozen=True)
@@ -89,6 +105,24 @@ def load_guide(directory: Path | None = None) -> tuple[GuideSection, ...]:
     if len(ids) != len(set(ids)):
         raise GuideError("two guide files share an id")
     return sections
+
+
+def with_room_values(section: GuideSection, identity: dict | None) -> GuideSection:
+    """`section` as this room shows it. Only the section for an app's owner changes, and
+    only when the room has a signed identity (`issuer` and `subject`, from the permission
+    service): its example issuer and subject give way to the room's own, and the audience
+    too when the room's identity carries one fixed audience. Anything else is returned
+    as packaged, example values and all."""
+    if section.id != APP_ACCESS_SECTION or not identity:
+        return section
+    issuer, subject = str(identity.get("issuer") or ""), str(identity.get("subject") or "")
+    if not (_ONE_VALUE.fullmatch(issuer) and _ONE_VALUE.fullmatch(subject)):
+        return section
+    body = section.body.replace(EXAMPLE_ISSUER, issuer).replace(EXAMPLE_SUBJECT, subject).replace(EXAMPLE_NOTE, ROOM_NOTE)
+    audience = str(identity.get("audience") or "")
+    if _ONE_VALUE.fullmatch(audience):
+        body = body.replace(EXAMPLE_AUDIENCE, audience)
+    return replace(section, body=body)
 
 
 def find_section(section_id: str, directory: Path | None = None) -> GuideSection | None:

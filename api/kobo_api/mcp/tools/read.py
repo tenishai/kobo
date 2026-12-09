@@ -41,7 +41,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 from kobo_api.clients import ClientError
-from kobo_api.guide import find_section, load_guide
+from kobo_api.guide import (
+    APP_ACCESS_SECTION,
+    find_section,
+    load_guide,
+    with_room_values,
+)
 from kobo_api.kinds import KIND_CONNECTED
 from kobo_api.marketplace import MarketplaceError, list_tools
 from kobo_api.mcp import authz
@@ -156,6 +161,10 @@ def register(mcp: FastMCP, app: Any) -> None:
         if found is None:
             known = ", ".join(entry.id for entry in load_guide())
             raise ToolError(f"no guide section {section!r}; sections are: {known}")
+        if found.id == APP_ACCESS_SECTION:  # the room's own values, as the page shows them
+            from kobo_api.admin_integrations import mcp_trust_values
+
+            found = with_room_values(found, mcp_trust_values(app.state.clients))
         return found.full()
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))

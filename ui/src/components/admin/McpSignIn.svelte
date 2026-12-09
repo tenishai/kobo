@@ -79,7 +79,7 @@
       </dl>
       <div class="hand__foot">
         <button type="button" class="btn" onclick={copy}>{copied ? "Copied" : "Copy for the app's owner"}</button>
-        <a href="#/getting-started/for-app-owners" target="_blank" rel="noreferrer">What the app has to offer</a>
+        <a href="#/getting-started/custom-app-mcp-access" target="_blank" rel="noreferrer">What the app has to offer</a>
       </div>
     </div>
   {/if}

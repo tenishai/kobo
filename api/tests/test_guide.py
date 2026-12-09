@@ -33,7 +33,7 @@ EXPECTED_ORDER = [
     "what-kobo-is",
     "running-your-own-code",
     "glossary",
-    "for-app-owners",
+    "custom-app-mcp-access",
 ]
 
 
@@ -108,6 +108,43 @@ def test_guide_routes_serve_the_packaged_text(session_factory, config):
         assert one.json()["body"] == find_section("slack").body
 
         assert client.get("/api/guide/nope").status_code == 404
+
+def test_the_custom_app_section_shows_a_rooms_own_values_and_example_ones_anywhere_else(session_factory, config):
+    """The text block an app's owner copies a trust rule from: example values as
+    packaged (what the repository and a room with no permission service show),
+    the room's own issuer and subject where its permission service has a signed
+    identity, and example values again where it has none."""
+    from types import SimpleNamespace
+
+    from kobo_api.guide import (
+        APP_ACCESS_SECTION,
+        EXAMPLE_AUDIENCE,
+        EXAMPLE_ISSUER,
+        EXAMPLE_NOTE,
+        EXAMPLE_SUBJECT,
+        ROOM_NOTE,
+    )
+    from tests.fakes import FakeBab
+
+    packaged = find_section(APP_ACCESS_SECTION).body
+    block = f"```\nIssuer: {EXAMPLE_ISSUER}\nSubject: {EXAMPLE_SUBJECT}\nAudience: {EXAMPLE_AUDIENCE}\n"
+    assert block in packaged and EXAMPLE_NOTE in packaged
+    with TestClient(create_app(session_factory, config=config, clients=None)) as client:
+        assert client.get(f"/api/guide/{APP_ACCESS_SECTION}").json()["body"] == packaged
+
+        client.app.state.clients = SimpleNamespace(bab=FakeBab(integrations=[]))
+        shown = client.get(f"/api/guide/{APP_ACCESS_SECTION}").json()["body"]
+        assert "```\nIssuer: https://accounts.google.com\nSubject: 102000000000000000000\n" in shown
+        assert ROOM_NOTE in shown and EXAMPLE_NOTE not in shown and EXAMPLE_ISSUER not in shown
+        assert f"Audience: {EXAMPLE_AUDIENCE}" in shown  # no fixed audience: each app's token address is it
+        listed = {s["id"]: s["body"] for s in client.get("/api/guide").json()["sections"]}
+        assert listed[APP_ACCESS_SECTION] == shown and listed["slack"] == find_section("slack").body
+
+        unsigned = FakeBab(integrations=[])
+        unsigned.signed_identity = False
+        client.app.state.clients = SimpleNamespace(bab=unsigned)
+        assert client.get(f"/api/guide/{APP_ACCESS_SECTION}").json()["body"] == packaged
+
 
 # --- from test_composer.py ---
 

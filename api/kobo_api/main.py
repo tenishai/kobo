@@ -202,7 +202,13 @@ from kobo_api.guardrails import (
     used_chars,
     validate_rules,
 )
-from kobo_api.guide import find_section, load_guide
+from kobo_api.guide import (
+    APP_ACCESS_SECTION,
+    GuideSection,
+    find_section,
+    load_guide,
+    with_room_values,
+)
 from kobo_api.health import AgentHealth, health_sweep_loop, keep_newer, probe_health
 from kobo_api.iap import HttpsOnlyMiddleware, IapMiddleware, IapVerifier
 from kobo_api.intake import (
@@ -4157,19 +4163,26 @@ def create_app(
             )
         return result
 
+    def _as_this_room_shows(section: GuideSection) -> GuideSection:
+        """The one section that carries a room's own values gets them here; the rest
+        are returned as packaged, and the permission service is not asked for them."""
+        if section.id != APP_ACCESS_SECTION:
+            return section
+        return with_room_values(section, admin_integrations_flow.mcp_trust_values(app.state.clients))
+
     @app.get("/api/guide")
     def guide_index() -> dict:
         """The room's user guide: every section with its body, in reading
         order. One packaged source (`kobo_api.guide`) serves the Getting
         started page and the `kobo_guide` MCP tool alike."""
-        return {"sections": [section.full() for section in load_guide()]}
+        return {"sections": [_as_this_room_shows(section).full() for section in load_guide()]}
 
     @app.get("/api/guide/{section_id}")
     def guide_section(section_id: str) -> JSONResponse:
         section = find_section(section_id)
         if section is None:
             return JSONResponse({"error": "no guide section with that id"}, status_code=404)
-        return JSONResponse(section.full())
+        return JSONResponse(_as_this_room_shows(section).full())
 
     @app.get("/api/catalog/models")
     def catalog_models(session: Session = Depends(get_session)) -> dict:  # noqa: B008

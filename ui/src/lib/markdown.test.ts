@@ -15,6 +15,13 @@ describe("renderMarkdown", () => {
     expect(renderMarkdown("Bad [link](javascript:steal).")).toBe("<p>Bad link.</p>");
   });
 
+  it("shows a text block as typed, with no marks read inside it", () => {
+    const html = renderMarkdown("Keep this rule:\n\n```\nIssuer: https://a.example\nscope=read **write** <b>\n```\n\nThen go on.");
+    expect(html).toBe(
+      "<p>Keep this rule:</p>\n<pre><code>Issuer: https://a.example\nscope=read **write** &lt;b&gt;</code></pre>\n<p>Then go on.</p>",
+    );
+  });
+
   it("escapes HTML in the source so nothing but its own tags reach the page", () => {
     const html = renderMarkdown("Type <b>bold</b> & \"quotes\".");
     expect(html).toBe("<p>Type &lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;.</p>");
