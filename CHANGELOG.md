@@ -28,6 +28,11 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The guide walks an app's owner through connecting an MCP server, step by step.** The section
+  "For app owners" is now "Connect your own MCP server" (same address,
+  `#/getting-started/for-app-owners`). It gains the steps in order, with the four trust values
+  handed over before the admin presses Connect, a worked example with made-up values, and a
+  list to check before asking to be connected. Nothing about the request itself changed.
 - The bundle schema the room checks against is daedalus 0.15.0's.
 
 ## [0.3.100] - 2026-12-08
