@@ -44,6 +44,8 @@ EXAMPLE_SUBJECT = "1234567890"
 EXAMPLE_AUDIENCE = "your token address, exactly as you give it to the admin"
 EXAMPLE_NOTE = "These are example values. A room that has a signed identity shows its own here."
 ROOM_NOTE = "These are this room's own values. None of them is a secret."
+# A page that was renamed is still found by the id people were sent before.
+FORMER_IDS = {"for-app-owners": APP_ACCESS_SECTION}
 _ONE_VALUE = re.compile(r"[^\s`]{1,300}")  # one word of text: it sits on a line of a text block
 
 
@@ -126,6 +128,7 @@ def with_room_values(section: GuideSection, identity: dict | None) -> GuideSecti
 
 
 def find_section(section_id: str, directory: Path | None = None) -> GuideSection | None:
+    section_id = FORMER_IDS.get(section_id, section_id)
     for section in load_guide(directory):
         if section.id == section_id:
             return section
