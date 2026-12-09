@@ -497,6 +497,25 @@
     font-size: 0.85em;
   }
 
+  /* A text block: values and requests somebody copies, kept on their own lines. */
+  .guide__prose :global(pre) {
+    margin: 0.75rem 0;
+    padding: 0.75rem 0.9rem;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--accent-soft);
+    color: var(--ink);
+    line-height: 1.55;
+  }
+
+  .guide__prose :global(pre code) {
+    padding: 0;
+    border: 0;
+    background: none;
+    white-space: pre;
+  }
+
   .guide__prose :global(a) {
     color: var(--link);
     text-underline-offset: 2px;

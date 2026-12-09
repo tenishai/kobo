@@ -2,8 +2,9 @@
 //
 // The guide is written by the room's authors and packaged with the API, so
 // the dialect is deliberately narrow: `##`/`###` headings, paragraphs, `-`
-// bullet lists, `1.` numbered lists, **bold**, `code`, and [text](url) links
-// to http(s) or in-app `#/` hashes. Everything is HTML-escaped first, so a
+// bullet lists, `1.` numbered lists, **bold**, `code`, [text](url) links to
+// http(s) or in-app `#/` hashes, and a text block between two ``` lines, shown
+// as typed. Everything is HTML-escaped first, so a
 // stray angle bracket in a guide file renders as text; nothing in the input
 // can reach the page as markup except what this file emits. No dependency,
 // no configuration, and a test that pins each construct (markdown.test.ts).
@@ -41,6 +42,7 @@ export function renderInline(escaped: string): string {
 type Block =
   | { kind: "heading"; level: 2 | 3; text: string }
   | { kind: "paragraph"; text: string }
+  | { kind: "code"; text: string }
   | { kind: "list"; ordered: boolean; items: string[] };
 
 function parseBlocks(markdown: string): Block[] {
@@ -51,6 +53,19 @@ function parseBlocks(markdown: string): Block[] {
     const line = lines[i];
     if (!line.trim()) {
       i += 1;
+      continue;
+    }
+    if (line.trim().startsWith("```")) {
+      // A text block: every line up to the closing fence, as typed. One left
+      // open runs to the end of the section.
+      const kept: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        kept.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      blocks.push({ kind: "code", text: kept.join("\n") });
       continue;
     }
     const heading = /^(#{2,3})\s+(.+?)\s*$/.exec(line);
@@ -90,6 +105,7 @@ function parseBlocks(markdown: string): Block[] {
     while (
       i < lines.length &&
       lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
       !/^#{2,3}\s/.test(lines[i]) &&
       !/^-\s/.test(lines[i]) &&
       !/^\d+\.\s/.test(lines[i])
@@ -111,6 +127,8 @@ export function renderMarkdown(markdown: string): string {
       html.push(`<${tag}>${renderInline(escapeHtml(block.text))}</${tag}>`);
     } else if (block.kind === "paragraph") {
       html.push(`<p>${renderInline(escapeHtml(block.text))}</p>`);
+    } else if (block.kind === "code") {
+      html.push(`<pre><code>${escapeHtml(block.text)}</code></pre>`);
     } else {
       const tag = block.ordered ? "ol" : "ul";
       const items = block.items

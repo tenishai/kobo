@@ -28,6 +28,16 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The guide's page for custom app MCP access is shorter and shows the room's own values.** The
+  section "For app owners" is now "Custom app MCP access", at
+  `#/getting-started/custom-app-mcp-access` (the old address no longer opens it). It is about
+  half as long, and the values an app's owner writes into the rule that trusts a room sit in a
+  text block: example values as packaged, and the room's own issuer and subject on a room whose
+  permission service has a signed identity, on the Getting started page and through
+  `kobo_guide` alike. None of those values is a secret. The room asks the permission service
+  for them at most once in ten minutes. The token request and its answer are shown as text
+  blocks too, and the page's renderer now draws a block between two fence lines. Nothing
+  about the request itself changed.
 - The bundle schema the room checks against is daedalus 0.15.0's.
 
 ## [0.3.100] - 2026-12-08
