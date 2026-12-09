@@ -5544,13 +5544,10 @@ def _extract_relay_reply(response: dict) -> str:
 FAILED_TURN_PREFIXES = ("tool provider unavailable:",)
 
 
-def _relay_turn_failed(response: object) -> bool:
-    """Whether a relayed task says the agent could not carry the turn out
-    (`status.state` of failed or rejected). Such a task still carries a text
-    part, the reason, and `_extract_relay_reply` returns it like any reply:
-    an agent holding a dead credential "answered" its first hello with the
-    switchboard's 401, and the room kept that as its first words
-    (2026-12-01). Never raises; a shape it cannot read is not a failure."""
+def _relay_state(response: object) -> str:
+    """A relayed task's `status.state`, lower case, in the short spelling
+    (`input-required`, whichever of the two the switchboard answered in).
+    "" for a shape it cannot read. Never raises."""
     task = response
     if isinstance(response, dict):
         if isinstance(response.get("task"), dict):
@@ -5558,10 +5555,27 @@ def _relay_turn_failed(response: object) -> bool:
         elif isinstance(response.get("result"), dict):
             task = response["result"]
     if not isinstance(task, dict):
-        return False
+        return ""
     status = task.get("status")
     state = status.get("state") if isinstance(status, dict) else None
-    return str(state or "").lower().removeprefix("task_state_") in ("failed", "rejected")
+    return str(state or "").lower().removeprefix("task_state_").replace("_", "-")
+
+
+def _relay_turn_failed(response: object) -> bool:
+    """Whether a relayed task says the agent could not carry the turn out
+    (`status.state` of failed or rejected). Such a task still carries a text
+    part, the reason, and `_extract_relay_reply` returns it like any reply:
+    an agent holding a dead credential "answered" its first hello with the
+    switchboard's 401, and the room kept that as its first words
+    (2026-12-01). Never raises; a shape it cannot read is not a failure."""
+    return _relay_state(response) in ("failed", "rejected")
+
+
+def _relay_turn_asks(response: object) -> bool:
+    """Whether a relayed task ended with the agent asking the person a
+    question (`status.state` of input-required): its text is the question,
+    and the agent goes on when the person answers. Never raises."""
+    return _relay_state(response) == "input-required"
 
 
 def reads_as_failed_turn(text: str | None) -> bool:

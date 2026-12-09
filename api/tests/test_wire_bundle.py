@@ -316,9 +316,10 @@ def test_vendored_schema_is_the_current_copy():
     memory = schema["$defs"]["MemorySpec"]["properties"]
     for switch in MEMORY_SWITCHES:
         assert {"type": "boolean"} in memory[switch]["anyOf"], switch
-    # And it is the released copy (daedalus v0.13.0), which also names upkeep
-    # and the people the room writes.
-    assert schema["version"] == "0.13.0"
+    # And it is the released copy (daedalus v0.15.0), which also names upkeep,
+    # the people the room writes, and the `ask` built-in group.
+    assert schema["version"] == "0.15.0"
+    assert "ask.person" in schema["$defs"]["ToolsSpec"]["properties"]["builtin"]["description"]
     assert "upkeep" in memory and "upkeep_minutes" in memory
     assert MEMORY_PEOPLE in memory
 
@@ -1125,6 +1126,28 @@ def test_a_new_agent_is_born_with_memory_where_the_room_s_runtime_keeps_it(sessi
     assert doc["tools"]["allow"][-len(MEMORY_TOOLS):] == list(MEMORY_TOOLS)
     validate_agent_yaml(bundle)
     assert session.query(Agent).filter_by(name=AGENT_NAME).one().memory_on is True
+
+
+@pytest.mark.parametrize(
+    "tag, asks", [("v0.15.0", True), ("v0.14.0", False), ("latest", False)],
+    ids=["has-the-tool", "older", "no-version-to-read"],
+)
+def test_a_new_agent_can_ask_a_person_only_on_a_runtime_known_to_have_the_tool(
+    session_factory, config, fake_storage, tag, asks
+):
+    """Wire shape: an agent created in a room whose runtime the room can read
+    as one that has the question tool starts with `ask.person` in its bundle
+    and its row saying so. On an older runtime, or one with no version to
+    read, the bundle does not name it: that runtime would refuse to start."""
+    from kobo_api.composer import ASK_GROUP, ASK_TOOL, validate_agent_yaml
+
+    room = config.model_copy(update={"runtime_image": f"registry.example/agents/daedalus-runtime:{tag}"})
+    bundle, session = _born(session_factory, room, fake_storage, guardrails=False)
+
+    tools = yaml.safe_load((bundle / "agent.yaml").read_text())["tools"]
+    assert (ASK_GROUP in (tools.get("builtin") or {}), ASK_TOOL in tools["allow"]) == (asks, asks)
+    validate_agent_yaml(bundle)
+    assert session.query(Agent).filter_by(name=AGENT_NAME).one().asks_people is asks
 
 
 def test_a_new_agent_has_no_memory_switches_where_the_runtime_has_no_version_to_read(

@@ -55,6 +55,9 @@
   // succeed, unlike a transient 502 — so that path turns this off.
   let retryable = $state(true);
   let trimmed = $state(false);
+  // The agent's last reply was a question it stopped to ask. Cleared by the
+  // next send: the answer is just the next message.
+  let asking = $state(false);
   let inputEl: HTMLTextAreaElement | undefined = $state();
 
   // `agentName` is read once here rather than tracked reactively: the caller
@@ -119,9 +122,11 @@
    * exactly what failed rather than re-deriving it. */
   function sendTranscript(messages: ChatMessage[]): void {
     error = null;
+    asking = false;
     mutation.mutate(messages, {
       onSuccess: (result) => {
         transcript = capTranscript([...transcript, { role: "agent", text: result.reply }]);
+        asking = result.asks === true;
         focusInput();
       },
       onError: (err: unknown) => {
@@ -207,6 +212,9 @@
         {/if}
       </div>
     {/each}
+    {#if asking && !mutation.isPending}
+      <p class="chat-panel__asking">{agentName} is waiting for your answer.</p>
+    {/if}
     {#if mutation.isPending}
       <div class="chat-bubble chat-bubble--agent chat-bubble--pending">
         <span class="chat-panel__sr-only">{agentName}:</span>
@@ -331,6 +339,12 @@
     color: var(--muted);
     font-size: 0.8rem;
     text-align: center;
+  }
+
+  .chat-panel__asking {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.8rem;
   }
 
   .chat-bubble {

@@ -677,6 +677,7 @@ def run_nightly(app) -> None:
                 )
                 return
             _adopt_memory(session, app.state.clients)
+            _adopt_ask(session, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
             _audit_prune(session, app.state.config)
@@ -713,6 +714,25 @@ def _adopt_memory(session, clients) -> None:
         return
     if out["updated"] or out["failed"]:
         log.warning("memory: people updated for %d agent(s), %d failed", out["updated"], out["failed"])
+
+
+def _adopt_ask(session, clients) -> None:
+    """An agent already built on a runtime that has the question tool, and
+    not carrying it yet, gets it (`kobo_api.agent_ask.adopt_ask`). Fail-soft
+    like the passes around it; deferred import for the same reason."""
+    from kobo_api.agent_ask import adopt_ask
+
+    github = getattr(clients, "github", None)
+    if github is None:
+        return
+    try:
+        out = adopt_ask(session, github)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("ask: nightly turn-on skipped: %s", exc)
+        return
+    if out["turned_on"] or out["failed"]:
+        log.warning("ask: turned on for %d agent(s), %d failed", out["turned_on"], out["failed"])
 
 
 def _audit_prune(session, config) -> None:

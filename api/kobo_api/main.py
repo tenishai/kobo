@@ -151,6 +151,7 @@ from kobo_api.clients import (
     _build_teach_envelope,
     _extract_relay_reply,
     _join_text_parts,
+    _relay_turn_asks,
     _relay_turn_failed,
     cabal_enabled,
     filter_cabal_event_stream,
@@ -8142,6 +8143,12 @@ def create_app(
                 # read the task's state) gets its real ones here.
                 agent.first_reply = reply
                 session.commit()
+            # `asks`, only on a reply that is one: the agent ended its turn
+            # with a question for this person and goes on when they answer.
+            # Their next message carries the whole conversation, as every
+            # turn here does, so the answer needs nothing more from the page.
+            if _relay_turn_asks(raw):
+                return JSONResponse({"reply": reply, "asks": True})
             return JSONResponse({"reply": reply})
 
         try:

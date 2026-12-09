@@ -107,7 +107,7 @@ Press **Connect**. The room delivers the tokens straight to the agent as secrets
 
 **Wakes on** decides which channel messages reach the agent. Pick one:
 
-- **Mentions only.** Only a message that @-mentions the agent reaches it. A reply in a thread that does not mention it is never delivered, so each question needs the mention.
+- **Mentions only.** Only a message that @-mentions the agent reaches it. A reply in a thread that does not mention it is never delivered, so each question needs the mention. The one exception is a question the agent asked you: your next reply in that thread reaches it.
 - **Mentions, then the thread.** Mention it once at the top of a thread and every reply in that thread reaches it. A mention buried in someone else's thread gets an answer and nothing more. New agents start here.
 - **Every message in the channel.** For an agent whose job is the channel. It hears everything, mentioned or not.
 

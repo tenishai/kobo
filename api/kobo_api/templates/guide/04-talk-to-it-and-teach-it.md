@@ -1,7 +1,13 @@
 # Talk to it and teach it
-<!-- summary: The Chat tab, how an agent remembers, memory in conversation, Teach this, and the nightly learnings you approve. -->
+<!-- summary: The Chat tab, an agent's question to you, how it remembers, memory in conversation, Teach this, and the nightly learnings. -->
 
 The **Chat** tab is where you meet your agent. Open it and say hello. Its **First words**, the reply it gave the room at first contact, sit above the conversation. A reply that was only an error is never kept as First words: if first contact failed, the first good answer it gives you here takes that place.
+
+## When it asks you a question
+
+An agent that needs something from you before it can go on stops and asks. It asks one question, with what it has found so far, and does nothing more until you answer. In chat the line **waiting for your answer** sits under its question: reply, and it picks up where it stopped. In Slack it asks in the thread, and your next reply there reaches it without a mention, whichever **Wakes on** you picked. Only the person it asked can answer that way.
+
+Nobody turns this on. A new agent has it from the start, where the room's runtime can do it. An older agent gets it when its runtime is updated under **Model and runtime**, or by the next morning if it is already on such a runtime, and it restarts once with it. An agent moved back to an older runtime loses it again. An agent that runs its team's own code does not get it from the room. One agent asking another never gets a question back: there is no person there to answer.
 
 ## Memory
 

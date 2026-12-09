@@ -36,6 +36,20 @@ describe("ChatPanel — Teach this gesture (Task 2)", () => {
     expect(screen.queryAllByRole("button", { name: "Teach this" })).toHaveLength(0);
   });
 
+  it("says the agent is waiting when its reply is a question it stopped to ask", async () => {
+    stubFetch({
+      "/api/agents/ward/chat": { reply: "Which account?", asks: true },
+      "/api/": {},
+    });
+    renderWithClient(ChatPanel, { agentName: "ward" });
+
+    expect(screen.queryByText("ward is waiting for your answer.")).toBeNull();
+    await sendMessage("clean it up");
+    await waitFor(() => {
+      expect(screen.getByText("ward is waiting for your answer.")).not.toBeNull();
+    });
+  });
+
   it("renders a quiet Teach this action on every bubble, both roles", async () => {
     stubFetch({
       "/api/agents/ward/chat": { reply: "Sure thing." },
