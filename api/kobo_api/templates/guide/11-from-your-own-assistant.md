@@ -31,6 +31,7 @@ Create and shape an agent:
 - **create persona**, **move persona**, **archive persona**: the persona builder and the Manage row from chat.
 - **set agent model**: move a running agent onto another model from the room's list. The agent restarts on it.
 - **set colleague mode**: `default`, `roster-only` or `none`, the Harness tab's **Asks other agents** choice.
+- **set agent memory**: the Harness tab's **Memory** switch, on or off. **get agent** shows where it stands.
 - **set agent skills** also refreshes an attached catalog skill to the version the catalog serves now, in one commit.
 - **create skill**, **create tool**: publish to your organization's catalogs.
 
@@ -41,7 +42,7 @@ Run it:
 - **set slack wake**: mentions only, mentions then the thread, or every message in the channel. The same tool names the emoji whose reaction also wakes the agent, says whether its slash command is answered in public channels it has not been added to, and says what another app's mention may do.
 - **set slack reading**: whether the agent may read the channels it has been invited to, beyond the conversation it was woken in.
 - **wire slack**: the older way, for a room that does not make Slack apps. Paste the tokens for an app you created from the manifest.
-- **chat**, **teach**: talk to the agent and file a note.
+- **chat**, **teach**: talk to the agent and file a note. When the agent stops to ask you a question, your assistant puts it to you and sends your answer back with the conversation so far, so the agent knows what it is an answer to.
 - **list learnings**, **decide learning**, **decide learnings bulk**: the Learnings section from chat.
 - **request colleague**, **accept invite**: the cross-group handshake.
 

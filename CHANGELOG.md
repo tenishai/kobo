@@ -14,6 +14,13 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **A person's own assistant can answer an agent's question, and can see and set memory.** On
+  the room's MCP server `kobo_chat` takes `history`, the turns so far, so a call is no longer
+  always a new conversation, and its answer carries `asks` when the agent stopped to ask a
+  question: the assistant puts the question to the person and sends the answer back with the
+  conversation. `kobo_get_agent` now carries `memory` (on, whether it can be turned on, the
+  runtime it needs) and `asks_people`, and the new `kobo_set_agent_memory` is the Harness
+  tab's Memory switch. `GET /api/agents/{name}` gains `asks_people`.
 - **An agent can stop and ask a person a question** (tenishai/kobo#640). The runtime's
   `ask.person` ends the agent's turn with one question and goes on when the person answers. The
   room writes the tool into an agent's files without anybody pressing anything: at create, in

@@ -744,6 +744,7 @@ def register(mcp: FastMCP, app: Any) -> None:
     set_slack_reading_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/slack/reading")
     set_guardrails_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/guardrails")
     set_colleague_mode_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/colleague-mode")
+    set_memory_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/memory")
     metadata_endpoint = _endpoint(app, "PATCH", "/api/agents/{name}/metadata")
     set_runtime_endpoint = _endpoint(app, "PATCH", "/api/agents/{name}/runtime")
     create_persona_endpoint = _endpoint(app, "POST", "/api/personas")
@@ -902,12 +903,29 @@ def register(mcp: FastMCP, app: Any) -> None:
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
     @audited("kobo_chat")
-    async def kobo_chat(ctx: Context, agent: str, message: str) -> dict:
+    async def kobo_chat(ctx: Context, agent: str, message: str, history: list[dict] | None = None) -> dict:
         """Send `agent` one chat message and get its reply -- relayed
         through the switchboard exactly the same way the room's own chat
         panel does. Open to anyone who can see `agent`.
+
+        Each call is a new conversation unless you pass `history`: the
+        turns so far, oldest first, each `{"role": "user" | "agent",
+        "text": ...}`. The agent then sees them before `message`, as it
+        does in the room's chat panel.
+
+        When the answer carries `asks: true`, the agent has stopped to ask
+        the person a question and `reply` is that question. Put it to the
+        person, then call again with their answer as `message` and with
+        `history` holding what was said so far, the question included.
+        Without `history` the agent does not know what the answer is to.
         """
         from kobo_api.main import ChatMessagePayload, ChatRequest
+
+        earlier = [
+            ChatMessagePayload(role=str(turn.get("role") or ""), text=str(turn.get("text") or ""))
+            for turn in (history or [])
+            if isinstance(turn, dict)
+        ]
 
         email = get_user_email(ctx)
         req = authz.room_request(app, email)
@@ -915,7 +933,7 @@ def register(mcp: FastMCP, app: Any) -> None:
         try:
             response = await _off_loop(chat_endpoint,
                 name=agent,
-                payload=ChatRequest(messages=[ChatMessagePayload(role="user", text=message)]),
+                payload=ChatRequest(messages=[*earlier, ChatMessagePayload(role="user", text=message)]),
                 request=req,
                 session=session,
             )
@@ -923,7 +941,7 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
 
         body = _agent_route_result(response)
-        return {"reply": body.get("reply")}
+        return {"reply": body.get("reply"), **({"asks": True} if body.get("asks") else {})}
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
     @audited("kobo_request_colleague")
@@ -1264,6 +1282,42 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         if response.status_code == 422:
             raise ToolError(str(_parse(response).get("error", "that mode is not one of the three")))
+        body = _agent_route_result(response)
+        return {"agent": agent, **body}
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @audited("kobo_set_agent_memory")
+    async def kobo_set_agent_memory(ctx: Context, agent: str, on: bool) -> dict:
+        """Turn `agent`'s memory in conversation on or off, the Harness
+        tab's **Memory** switch. With it on the agent records its
+        conversations, keeps what is worth keeping from them by itself,
+        saves what a person asks it to remember and looks up what was said
+        before; it is then taught by telling it, so `kobo_teach` and the
+        learnings tools are not for it. The room turns this on by itself
+        for a new agent and on a runtime move, and never again for an
+        agent whose owner turned it off, so use this to say no or to take
+        a no back. `kobo_get_agent` shows where it stands (`memory`).
+
+        The room commits the change to the agent's repository and the
+        agent restarts with it. Turning it on is refused on a runtime
+        older than `memory.needs_runtime`. You must own `agent` or be a
+        room operator, and `agent` must be READY, built by the room and
+        not a team guide.
+        """
+        from kobo_api.main import AgentMemoryRequest
+
+        req = authz.room_request(app, get_user_email(ctx))
+        session = app.state.session_factory()
+        try:
+            response = await _off_loop(
+                set_memory_endpoint,
+                name=agent,
+                payload=AgentMemoryRequest(on=on),
+                request=req,
+                session=session,
+            )
+        finally:
+            session.close()
         body = _agent_route_result(response)
         return {"agent": agent, **body}
 
