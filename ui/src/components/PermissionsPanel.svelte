@@ -485,8 +485,11 @@
     return tiers[0] ?? "read";
   }
   /** GitHub's one line under its name is about the AGENT, not the room: how
-   * many repositories it may reach. Other vendors' name and mark stand alone. */
+   * many repositories it may reach. An MCP server's says that it is one. Other
+   * vendors' name and mark stand alone. */
   function connectionNote(v: AccessVendor): string | null {
+    // A server a room admin connected goes by its own name; the note says what it is.
+    if (v.server) return "MCP server";
     if (v.id !== GITHUB) return null;
     if (v.accounts[0]?.all_repositories) return "every repository, Read only";
     return v.accounts[0]?.has_repo_set

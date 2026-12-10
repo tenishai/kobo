@@ -536,6 +536,23 @@ def offered_in_group(session: Session, vendors: list[dict], group: str | None, h
     return vendors
 
 
+def one_row_per_server(vendors: list[dict]) -> list[dict]:
+    """An agent's picker with each MCP server as a vendor of its own, under the name the
+    admin gave it: an agent may hold several, and "MCP server" says nothing about which.
+    The row's id is the server's lane (`mcp:<connection>`); its one account is the
+    connection, so a request still names the connection. With no server to show, the
+    vendor stands as it was (not connected, which the tab leaves out)."""
+    out: list[dict] = []
+    for vendor in vendors:
+        servers = [a for a in vendor["accounts"] if a["connected"]] if vendor["id"] == MCP_VENDOR else []
+        if not servers:
+            out.append(vendor)
+            continue
+        out.extend({**vendor, "id": f"{gateway_lane.SERVER_PREFIX}{a['id']}", "label": a["name"], "accounts": [a],
+                    "connected": True, "server": True} for a in servers)
+    return out
+
+
 def _server_groups(session: Session, name: str, groups: list[str] | None, room_groups: list[str] | None) -> list[str]:
     """The groups whose agents are offered an MCP server, as the form gave them. A caller
     that says nothing keeps what the row already holds, so replacing a server never
