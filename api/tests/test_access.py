@@ -6782,7 +6782,7 @@ def test_an_mcp_server_kept_to_some_groups_is_offered_to_their_agents_alone(tmp_
         s.commit()
     connect = lambda **changes: client.post("/api/admin/integrations", json=_mcp_server_body(**changes), headers=headers)
     offered = lambda agent: [a["id"] for v in client.get(f"/api/agents/{agent}/access", headers=headers).json()["vendors"]
-                             if v["id"] == "mcp" and v["connected"] for a in v["accounts"]]
+                             if v["id"].startswith("mcp") and v["connected"] for a in v["accounts"]]
     ask = lambda agent: client.post(f"/api/agents/{agent}/access/requests", headers=headers,
                                     json={"integration": "acme-tools", "permissions": ["mcp_tools_read"]})
 
@@ -6794,6 +6794,10 @@ def test_an_mcp_server_kept_to_some_groups_is_offered_to_their_agents_alone(tmp_
     assert row["state"] == "applied" and row["spec"]["groups"] == ["payments"], row
     assert "only agents in payments are offered it" in row["state_detail"]
     assert offered("till") == ["acme-tools"] and offered("scout") == [] and offered("commons") == []
+    # On the agent's tab the server is a row of its own, under its name, not one "MCP server" row.
+    (server,) = [v for v in client.get("/api/agents/till/access", headers=headers).json()["vendors"] if v.get("server")]
+    assert (server["id"], server["label"], server["kind"]) == ("mcp:acme-tools", "Acme Tools", "service")
+    assert [p["name"] for g in server["groups"] for p in g["permissions"]] == ["mcp_tools_read", "mcp_tools_write"]
     no = ask("scout")
     assert no.status_code == 403 and "offered to agents in payments only, and scout is in growth" in no.json()["error"]
     assert ask("commons").status_code == 403 and not bab.requests("pending", None, "x")

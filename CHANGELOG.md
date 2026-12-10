@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Each MCP server is a row of its own on an agent's Access tab, under its name.** Every
+  server a room admin connected used to sit behind one row called "MCP server", with the server
+  picked a step later; an agent that uses several now shows each by the name the admin gave it,
+  with what it holds there and the levels to ask for. In `GET /api/agents/{name}/access` such
+  a row is a vendor with `server: true`, `id` `mcp:<connection>` and the name as its `label`;
+  its one account is the connection, so a request names the connection as before.
+
 ## [0.3.102] - 2026-12-10
 
 ### Added

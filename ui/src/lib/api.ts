@@ -2170,6 +2170,9 @@ export type AccessVendor = {
    * reason is the permission service's own sentence; it names no secret.
    * Absent on an older server. */
   last_failure?: AccessFailure | null;
+  /** True for one MCP server a room admin connected: a row of its own on the agent's
+   * tab, `label` the name the admin gave it and `id` `mcp:<connection>`. */
+  server?: boolean;
 };
 
 export type AccessFailure = {

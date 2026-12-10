@@ -220,6 +220,22 @@ describe("PermissionsPanel", () => {
     expect(screen.getByLabelText(/monitors/)).not.toBeNull();
   });
 
+  it("draws each MCP server as a row of its own, under its name, and opens it straight on its levels", async () => {
+    // An agent may use several servers; "MCP server" alone would not say which.
+    const server = (id: string, name: string) => ({
+      id: `mcp:${id}`, kind: "service", label: name, connected: true, account_noun: null, organizations: [], server: true,
+      accounts: [{ id, name, connected: true, ceiling: ["mcp_tools_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
+      groups: [{ name: "Tools", permissions: [{ name: "mcp_tools_read", tier: "read", description: "Call its read tools", label: "Use its read tools" }] }], tiers: [],
+    });
+    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, server("acme-tools", "Acme Tools"), server("order-desk", "Order Desk")] } });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    const acme = await screen.findByRole("button", { name: /Acme Tools/ });
+    expect(acme.textContent).toContain("MCP server");
+    expect(rowLabels()).toEqual(expect.arrayContaining(["Acme Tools", "Order Desk"]));
+    await fireEvent.click(acme);
+    expect(screen.getByLabelText(/Use its read tools/)).not.toBeNull();
+  });
+
   it("lists held and waiting rows under their vendor, by label, with a GitHub set's repositories", async () => {
     stubFetch({
       "/api/agents/ledger/access": {

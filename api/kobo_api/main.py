@@ -4907,6 +4907,8 @@ def create_app(
         # A connection kept to certain groups is offered to their agents alone.
         holds = {str(row.get("integration")) for row in [*grants, *pending]}
         vendors = admin_integrations_flow.offered_in_group(session, vendors, agent.group_name, holds)
+        # Each MCP server is a row of its own, by its name.
+        vendors = admin_integrations_flow.one_row_per_server(vendors)
         # The vendor row's failure line (kobo#382): the newest failed or refused
         # lease there in the last day, unless a lease landed since. Never a
         # reason to fail the tab.
