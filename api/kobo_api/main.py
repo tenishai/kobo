@@ -994,6 +994,9 @@ class AdminConnectIntegration(BaseModel):
     secrets: dict[str, str] = Field(default_factory=dict)
     address: str = Field(default="", max_length=500)
     trust: str = Field(default="untrusted", pattern="^(trusted|untrusted)$")
+    # An MCP server alone: the room groups whose agents are offered it. Empty
+    # offers it to every group; left out keeps what the connection already has.
+    groups: list[str] | None = Field(default=None, max_length=200)
 
 class SlackWakeRequest(BaseModel):
     """PUT .../slack/wake body: `wake` is one of `mention`, `thread`,
@@ -4901,6 +4904,9 @@ def create_app(
             vendors = bab_picker(bab, actor, agent=agent.name, lanes=gateway_lane.current(session, app.state.clients))
         except ClientError as exc:
             return _bab_refused(exc)
+        # A connection kept to certain groups is offered to their agents alone.
+        holds = {str(row.get("integration")) for row in [*grants, *pending]}
+        vendors = admin_integrations_flow.offered_in_group(session, vendors, agent.group_name, holds)
         # The vendor row's failure line (kobo#382): the newest failed or refused
         # lease there in the last day, unless a lease landed since. Never a
         # reason to fail the tab.
@@ -4943,6 +4949,10 @@ def create_app(
             return block
         actor = _bab_actor(request)
         permissions = list(dict.fromkeys(payload.permissions))
+        if BAB_A2A_ASK not in payload.permissions:
+            kept = admin_integrations_flow.not_offered(session, payload.integration, agent.name, agent.group_name)
+            if kept is not None:
+                return JSONResponse({"error": kept}, status_code=403)
         if BAB_A2A_ASK in payload.permissions:
             # Asking another team's agent (kobo#310, gate 1): the integration
             # is the target agent, looked up WITHOUT the visibility filter
@@ -5614,6 +5624,7 @@ def create_app(
                 vendor=payload.vendor, name=payload.name, base_access=payload.base_access,
                 credential=payload.credential, address=payload.address, trust=payload.trust, actor=actor,
                 auth=payload.auth, identity=payload.identity, secrets=payload.secrets,
+                groups=payload.groups, room_groups=[SHARED_GROUP, *(g.name for g in _room_groups(app))],
             )
         except (admin_integrations_flow.ConnectRefused, admin_store.AdminStoreError) as exc:
             session.rollback()

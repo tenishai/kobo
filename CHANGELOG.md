@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An MCP server can be kept to some of the room's groups.** The sheet that connects an MCP
+  server has **Offer it to**: with no group chosen, agents in every group see the server on
+  their Access tab, as before; with one or more chosen, only agents in those groups see it and
+  only they may ask for it, and a request for any other agent is refused with the reason. The
+  row on Integrations names the groups, Replace opens on them, and a group that is renamed
+  keeps its servers. An agent that already holds a server, or has asked for it, still sees it
+  when the groups change; taking it back is still Revoke. `POST /api/admin/integrations` takes
+  `groups` for an MCP server; leaving it out on a replace keeps what the connection has.
+
 ## [0.3.101] - 2026-12-09
 
 ### Upgrading

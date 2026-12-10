@@ -698,7 +698,7 @@ describe("AdminPanel", () => {
     // no signed identity says so and asks for a client id and secret. Such a row lists no tools.
     const ACME = {
       id: "acme-tools", vendor: "mcp", name: "Acme tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
-      spec: { auth: "mcp_server", address: "https://acme.example.com", sign_in: "identity", token_url: "https://acme.example.com/oauth/token", resource: "https://acme.example.com/mcp", identity: { owner: "dana@example.com" } },
+      spec: { auth: "mcp_server", address: "https://acme.example.com", sign_in: "identity", token_url: "https://acme.example.com/oauth/token", resource: "https://acme.example.com/mcp", identity: { owner: "dana@example.com" }, groups: ["growth"] },
       created_by: "k", created_at: "2026-12-07T10:00:00Z", updated_at: "2026-12-07T10:00:00Z",
     };
     const routes = {
@@ -722,11 +722,18 @@ describe("AdminPanel", () => {
       await fireEvent.click(screen.getByLabelText("This server keeps its own audit log of the calls it takes"));
     };
     vi.unstubAllGlobals();
-    stubFetch({ "/api/admin/integrations/mcp/setup": MCP_SETUP, "/api/admin/integrations": { integrations: [ACME] }, ...routes });
+    const GROUPS = { groups: [{ name: "shared", kind: "shared" }, { name: "growth", kind: "engineering" }, { name: "payments", kind: "engineering" }] };
+    stubFetch({ "/api/admin/integrations/mcp/setup": MCP_SETUP, "/api/admin/integrations": { integrations: [ACME] }, "/api/catalog/groups": GROUPS, ...routes });
     navigate({ page: "admin", pane: "integrations" });
     const view = renderWithClient(AdminPanel);
     expect(await screen.findByText("Issues each agent its own token, trusting this room's identity")).toBeTruthy();
+    // A server kept to some groups says so on its row.
+    expect(screen.getByText("Only for agents in growth")).toBeTruthy();
     await open();
+    // With no group chosen every group's agents are offered it; choosing one keeps it to that group.
+    expect(await screen.findByText(/Agents in every group see this server/)).toBeTruthy();
+    await fireEvent.change(screen.getByLabelText("Offer it to"), { target: { value: "payments" } });
+    expect(await screen.findByText(/Only agents in this group see this server/)).toBeTruthy();
     expect(await screen.findByText("https://accounts.example.com")).toBeTruthy();
     expect(screen.getByText("102000000000000000000")).toBeTruthy();
     expect(screen.getByText("https://billing.example.com/oauth/token")).toBeTruthy();
@@ -739,6 +746,7 @@ describe("AdminPanel", () => {
     expect(trusted).toMatchObject({ vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com/", base_access: "read" });
     expect(trusted.identity).toEqual({ owner: "sam@example.com", token_url: "https://billing.example.com/oauth/token", audit_log: "yes", sign_in: "identity" });
     expect(trusted.secrets).toEqual({});
+    expect(trusted.groups).toEqual(["payments"]);
     // A room with no signed identity: the first way is not offered and a secret is asked for, plainly.
     view.unmount();
     vi.unstubAllGlobals();
