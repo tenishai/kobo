@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from kobo_api import admin_store
 from kobo_api.config import SHARED_GROUP, Config, GroupChoice
-from kobo_api.models import AdminRoleGroup, AdminSetting, Agent
+from kobo_api.models import AdminIntegration, AdminRoleGroup, AdminSetting, Agent
 
 log = logging.getLogger(__name__)
 
@@ -366,6 +366,11 @@ def edit(
             session.delete(row)
             if row.role_id not in held:
                 session.add(AdminRoleGroup(role_id=row.role_id, group_name=new_name))
+        # A connection kept to this group stays kept to it under the new name.
+        for row in session.query(AdminIntegration).all():
+            kept = (row.spec or {}).get("groups") or []
+            if name in kept:
+                row.spec = {**row.spec, "groups": sorted({new_name if g == name else g for g in kept})}
         out = {"name": new_name, "was": name, "renamed": True, "agents": len(moved), "folded": folded}
     after = {"name": out["name"], **value["groups"][out["name"]]}
     if after == before:

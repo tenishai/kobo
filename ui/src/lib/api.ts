@@ -1365,6 +1365,9 @@ export type AdminIntegration = {
      * (`identity` or `client_secret`), where the app issues tokens and the server a token is for.
      * Such a row lists no tools: the room never holds one of the app's tokens. */
     sign_in?: string; token_url?: string; resource?: string;
+    /** An MCP server kept to some of the room's groups: only their agents are offered it.
+     * Absent when every group's agents are. */
+    groups?: string[];
     /** Google Cloud (kobo#390): a project row names its project; an organization (or folder)
      * row its `parent_resource`; a row that serves the room's models carries `models`. */
     project?: string; project_number?: string; parent_resource?: string;
@@ -1400,6 +1403,8 @@ export type AdminConnectIntegration = {
   credential?: string;
   address: string;
   trust: "trusted" | "untrusted";
+  /** An MCP server alone: the room groups whose agents are offered it; empty for every group. */
+  groups?: string[];
 };
 
 /** One model on the Models pane (kobo#405): as the cloud lists it, merged with the room's tick. */

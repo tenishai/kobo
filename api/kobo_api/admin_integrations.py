@@ -126,7 +126,7 @@ from . import (
 from . import bab as bab_mod
 from .agent_env import require_our_branch
 from .clients import ClientError, Clients, GitHubClient
-from .config import Config
+from .config import SHARED_GROUP, Config
 from .liminal_admin import TargetNotFound, targets_unsupported
 from .models import AdminIntegration
 
@@ -490,6 +490,69 @@ def mcp_sign_in(source: dict[str, Any] | None) -> str:
     """How an MCP server signs the room in, from a connect's identity fields or a row's
     spec: one fixed `token` unless it says otherwise."""
     return str((source or {}).get("sign_in") or bab_mod.MCP_SIGN_IN_TOKEN).strip().lower()
+
+
+def offered_groups(spec: dict[str, Any] | None) -> list[str]:
+    """The room groups a connection is kept to: only their agents are offered it. Empty
+    when nobody chose any, which offers it to every group's agents."""
+    return [g for g in ((spec or {}).get("groups") or []) if isinstance(g, str) and g]
+
+
+def offered_to(spec: dict[str, Any] | None, group: str | None) -> bool:
+    """Whether an agent in `group` is offered a connection. An agent filed under no group
+    is in the room's shared one, as the permission service files it."""
+    groups = offered_groups(spec)
+    return not groups or (group or SHARED_GROUP) in groups
+
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def not_offered(session: Session, integration_id: str, agent: str, group: str | None) -> str | None:
+    """The sentence that refuses an agent's request for a connection kept to other
+    groups; None when the agent's group is offered it."""
+    row = session.get(AdminIntegration, integration_id)
+    if row is None or offered_to(row.spec, group):
+        return None
+    return (f"{row.name} is offered to agents in {_and(offered_groups(row.spec))} only, and {agent} is in "
+            f"{group or SHARED_GROUP}. A room admin can change that under Admin, Integrations.")
+
+
+def offered_in_group(session: Session, vendors: list[dict], group: str | None, holds: set[str]) -> list[dict]:
+    """An agent's picker without the connections kept to other groups. One the agent
+    already holds something on, or has asked for, stays: the tab never hides what an
+    agent holds. A vendor left with nothing to show reads as not connected, which is
+    how the tab leaves it out."""
+    kept = {r.id: r.spec for r in admin_store.list_integrations(session) if offered_groups(r.spec)}
+    if not kept:
+        return vendors
+    for vendor in vendors:
+        shown = [a for a in vendor["accounts"]
+                 if a["id"] not in kept or a["id"] in holds or offered_to(kept[a["id"]], group)]
+        if len(shown) != len(vendor["accounts"]):
+            vendor["accounts"] = shown
+            vendor["connected"] = any(a["connected"] for a in shown)
+    return vendors
+
+
+def _server_groups(session: Session, name: str, groups: list[str] | None, room_groups: list[str] | None) -> list[str]:
+    """The groups whose agents are offered an MCP server, as the form gave them. A caller
+    that says nothing keeps what the row already holds, so replacing a server never
+    widens it by accident; an empty list offers it to every group."""
+    if groups is None:
+        row = session.get(AdminIntegration, server_id(name))
+        return offered_groups(row.spec) if row is not None else []
+    wanted = sorted({g.strip() for g in groups if g and g.strip()})
+    if room_groups is not None:
+        unknown = [g for g in wanted if g not in room_groups]
+        if unknown:
+            raise ConnectRefused(f"this room has no group named {_and(unknown)}; nothing was connected")
+    return wanted
+
+
+def _offered_sentence(groups: list[str]) -> str:
+    return f"; only agents in {_and(groups)} are offered it" if groups else ""
 
 
 def issues_its_own_tokens(row: AdminIntegration) -> bool:
@@ -2147,13 +2210,14 @@ def _check_server_id(session: Session, bab, integration_id: str, name: str, acto
 
 def _connect_mcp_server(
     session: Session, clients: Clients | None, config: Config, bab, *, name: str, base_access: str, address: str,
-    actor: str, identity: dict[str, str], secrets: dict[str, str],
+    actor: str, identity: dict[str, str], secrets: dict[str, str], groups: list[str] | None = None,
 ) -> AdminIntegration:
     """Any MCP server, by its address. The room asks the server for its tools
     with the token, so a token it refuses is kept nowhere; the permission
     service keeps the token and leases it; the gateway gets one target, the
     tools the server marks read-only behind one scope and the rest behind
-    another. The row carries the owner and the tool lists as they stood.
+    another. The row carries the owner and the tool lists as they stood, and
+    the room groups it is kept to when the admin chose any (`offered_groups`).
 
     An app that issues its own tokens (kobo#616) connects through
     `_connect_mcp_app` instead: nothing of it is listed, since the room never
@@ -2172,7 +2236,7 @@ def _connect_mcp_server(
     if mcp_sign_in(identity) in bab_mod.MCP_APP_SIGN_INS:
         return _connect_mcp_app(session, clients, config, bab, integration_id=integration_id, name=name,
                                 base_access=base_access, address=address, owner=owner, actor=actor,
-                                identity=identity, secrets=secrets)
+                                identity=identity, secrets=secrets, groups=groups)
     token = secrets[SECRET_KEY].strip()
     tools = _mcp_tools(name, address, token)
     read = sorted({t["name"] for t in tools if read_only(t)})
@@ -2191,6 +2255,7 @@ def _connect_mcp_server(
         "audit_log": True,
         "tools": {"read": read, "write": write},
         "secret_keys": [SECRET_KEY],
+        **({"groups": groups} if groups else {}),
     }
     row = admin_store.put_integration(session, vendor=MCP_VENDOR, name=name, base_access=base_access, spec=spec,
                                       credential_ref=None, actor=actor, integration_id=integration_id)
@@ -2206,7 +2271,7 @@ def _connect_mcp_server(
         return row
     gateway_lane.remember_server(session, row.id)
     detail += ("; the permission service keeps the token, and agents may ask to use its read tools"
-               + (" or every tool" if writes else ""))
+               + (" or every tool" if writes else "")) + _offered_sentence(groups or [])
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
 
 
@@ -2219,6 +2284,7 @@ def mcp_resource(address: str) -> str:
 def _connect_mcp_app(
     session: Session, clients: Clients | None, config: Config, bab, *, integration_id: str, name: str, base_access: str,
     address: str, owner: str, actor: str, identity: dict[str, str], secrets: dict[str, str],
+    groups: list[str] | None = None,
 ) -> AdminIntegration:
     """An MCP server whose app issues a token of its own for each agent's lease
     (kobo#616). The permission service asks the app for one read token before
@@ -2250,6 +2316,7 @@ def _connect_mcp_app(
         "identity": {"owner": owner, **({"client_id": client_id} if by_secret else {})},
         "audit_log": True,
         "secret_keys": [MCP_CLIENT_SECRET_KEY] if by_secret else [],
+        **({"groups": groups} if groups else {}),
     }
     row = admin_store.put_integration(session, vendor=MCP_VENDOR, name=name, base_access=base_access, spec=spec,
                                       credential_ref=None, actor=actor, integration_id=integration_id)
@@ -2269,7 +2336,7 @@ def _connect_mcp_app(
     gateway_lane.remember_server(session, row.id)
     detail += ("; the permission service keeps the client secret" if by_secret else "; no secret is kept anywhere")
     detail += (", and each agent granted it is issued a token of its own, for reading"
-               + (" or for reading and writing" if writes else ""))
+               + (" or for reading and writing" if writes else "")) + _offered_sentence(groups or [])
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
 
 
@@ -2385,6 +2452,8 @@ def connect(
     auth: str = "token",
     identity: dict[str, str] | None = None,
     secrets: dict[str, str] | None = None,
+    groups: list[str] | None = None,
+    room_groups: list[str] | None = None,
 ) -> AdminIntegration:
     """The three steps above. The row is committed by the caller; a
     projection that fails leaves the row `pending` with the failure in
@@ -2394,6 +2463,8 @@ def connect(
     if credential.strip() and SECRET_KEY not in secrets:
         secrets[SECRET_KEY] = credential.strip()
     check_auth(auth, identity, secrets)
+    if groups and auth != MCP_SERVER_AUTH:
+        raise ConnectRefused("only an MCP server can be offered to some groups and not to others")
     bab = _bab(clients)
     if auth == SLACK_AUTH:
         return _connect_slack(session, clients, vendor=vendor, name=name, base_access=base_access, trust=trust,
@@ -2403,7 +2474,8 @@ def connect(
                              actor=actor, identity=identity, secrets=secrets)
     if auth == MCP_SERVER_AUTH:
         return _connect_mcp_server(session, clients, config, bab, name=name, base_access=base_access, address=address,
-                                   actor=actor, identity=identity, secrets=secrets)
+                                   actor=actor, identity=identity, secrets=secrets,
+                                   groups=_server_groups(session, name, groups, room_groups))
     if auth == AMPLITUDE_AUTH:
         return _connect_amplitude(session, clients, config, bab, name=name, actor=actor, identity=identity, secrets=secrets)
     if auth == DATADOG_AUTH:

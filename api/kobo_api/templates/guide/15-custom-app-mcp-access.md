@@ -58,7 +58,7 @@ Answer `200` with JSON:
 ## The steps
 
 1. **Build it.** The token address, and the trust rule from the values above. Both of your addresses are HTTPS and answer the room directly, with no browser sign-in in front of them.
-2. **Tell a room admin** your server address, your token address, the email of the person who owns the app, and whether agents only read or also change things.
+2. **Tell a room admin** your server address, your token address, the email of the person who owns the app, whether agents only read or also change things, and which groups' agents should be offered it if not every group's.
 3. **The admin connects it** under Admin, Integrations, **MCP server**. The room asks your app for one token there and then. If your app refuses, the admin sees why and nothing is connected.
 4. **Each agent asks for access** on its own page, under **What this agent can reach**, and one of the room's reviewers approves. Only then is a token asked for in that agent's name.
 

@@ -12,6 +12,7 @@
   import AwsConnect from "./AwsConnect.svelte";
   import ConnectGoogleCloudSheet from "./ConnectGoogleCloudSheet.svelte";
   import GcpProjectPicker from "./GcpProjectPicker.svelte";
+  import McpGroups from "./McpGroups.svelte";
   import McpSignIn from "./McpSignIn.svelte";
   import {
     errorMessage,
@@ -120,6 +121,8 @@
   // token, trusting the room's identity or a client id and secret, or one fixed token.
   let mcpSignIn = $state<McpSignInKind>("identity");
   const mcpKind = $derived(MCP_SIGN_INS.find((k) => k.id === mcpSignIn) ?? MCP_SIGN_INS[0]);
+  // The room groups an MCP server is offered to; none chosen offers it to every group.
+  let mcpGroups = $state<string[]>([]);
   const issuesTokens = (i: AdminIntegration): boolean => i.spec.sign_in === "identity" || i.spec.sign_in === "client_secret";
   // The room never holds one of the app's tokens, so such a row has no tools to count.
   const toolsLine = (i: AdminIntegration): string => {
@@ -183,6 +186,7 @@
     const server = entry.id === MCP_SERVER;
     // Replace opens on the way the server signs the room in today; a row from before the choice is a fixed token.
     mcpSignIn = server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
+    mcpGroups = server && replacing ? [...(replacing.spec.groups ?? [])] : [];
     const kept: Record<string, string | undefined> = server && replacing
       ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
       : {};
@@ -322,6 +326,7 @@
         auth: auth as never,
         identity,
         secrets,
+        ...(auth === MCP_SERVER_AUTH ? { groups: [...mcpGroups] } : {}),
       },
       {
         onSuccess: (row) => {
@@ -454,6 +459,7 @@
                     {#if i.spec.auth === MCP_SERVER_AUTH}
                       <span class="addr">{toolsLine(i)}</span>
                       {#if i.spec.identity?.owner}<span class="quiet addr">Owner: {i.spec.identity.owner}</span>{/if}
+                      {#if i.spec.groups?.length}<span class="addr">Only for agents in {i.spec.groups.join(", ")}</span>{/if}
                     {/if}
                     {#if i.spec.project}<span class="quiet addr">{i.spec.project}</span>{/if}
                     {#if i.spec.parent_resource}<span class="quiet addr">{i.spec.parent_resource}</span>{/if}
@@ -717,6 +723,7 @@
           <input id="integration-audit_log" type="checkbox" bind:checked={keepsLog} required />
           <span>This server keeps its own audit log of the calls it takes</span>
         </label>
+        <McpGroups bind:groups={mcpGroups} />
       {:else if form.entry.auth === DATADOG_AUTH}
         <label class="field">
           <span>Datadog MCP server</span>

@@ -6759,6 +6759,63 @@ def test_an_mcp_server_connects_by_address_with_its_token_kept_by_the_service_an
     assert gateway_lane.held_permissions(bab, "janus", "x") == [("mcp:acme-tools", "mcp_tools_read")]
 
 
+def test_an_mcp_server_kept_to_some_groups_is_offered_to_their_agents_alone(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): the admin who connects an MCP server may keep it to some of the
+    room's groups. Only agents in those groups see it on their Access tab and only they may ask
+    for it; with no group chosen every group's agents are offered it. A group the room does not
+    have is refused before anything connects, a replace that says nothing about groups keeps
+    them, and a connection an agent already asked for stays on its tab when the groups change."""
+    from kobo_api import admin_integrations
+    from kobo_api.config import GroupChoice
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", lambda name, address, token: ACME_TOOLS)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    config = _config(tmp_path, bab_url="http://bab.bab.svc:8080",
+                     groups=[GroupChoice(name="payments", okta_group="corp-payments"), GroupChoice(name="growth", okta_group="corp-growth")])
+    github = FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True)
+    client, headers = _client__api_admin_integrations(tmp_path, fake_storage, config, github=github, sero=FakeSero())
+    client.app.state.clients.bab = bab
+    client.app.state.clients.liminal_admin = FakeLiminalAdmin()
+    with sessionmaker(bind=create_engine(f"sqlite:///{tmp_path}/kobo.db"))() as s:
+        for name, group in (("till", "payments"), ("scout", "growth"), ("commons", None)):
+            s.add(Agent(name=name, persona="helpful-generalist", model_id="m", skills=[], status=AgentStatus.READY,
+                        group_name=group, created_by="ops@example.com"))
+        s.commit()
+    connect = lambda **changes: client.post("/api/admin/integrations", json=_mcp_server_body(**changes), headers=headers)
+    offered = lambda agent: [a["id"] for v in client.get(f"/api/agents/{agent}/access", headers=headers).json()["vendors"]
+                             if v["id"] == "mcp" and v["connected"] for a in v["accounts"]]
+    ask = lambda agent: client.post(f"/api/agents/{agent}/access/requests", headers=headers,
+                                    json={"integration": "acme-tools", "permissions": ["mcp_tools_read"]})
+
+    refused = connect(groups=["payments", "nobody"])
+    assert refused.status_code == 409 and "no group named nobody" in refused.json()["error"]
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
+
+    row = connect(groups=["payments"]).json()
+    assert row["state"] == "applied" and row["spec"]["groups"] == ["payments"], row
+    assert "only agents in payments are offered it" in row["state_detail"]
+    assert offered("till") == ["acme-tools"] and offered("scout") == [] and offered("commons") == []
+    no = ask("scout")
+    assert no.status_code == 403 and "offered to agents in payments only, and scout is in growth" in no.json()["error"]
+    assert ask("commons").status_code == 403 and not bab.requests("pending", None, "x")
+    assert ask("till").status_code == 201
+
+    # A replace that says nothing keeps the groups; an empty list offers it to every group.
+    assert connect().json()["spec"]["groups"] == ["payments"]
+    assert "groups" not in connect(groups=[]).json()["spec"]
+    assert offered("scout") == offered("commons") == ["acme-tools"]
+
+    # Moved to another group, it leaves the tabs of agents with nothing there and stays where one is waiting.
+    assert connect(groups=["growth", "shared"]).json()["spec"]["groups"] == ["growth", "shared"]
+    assert offered("till") == offered("scout") == offered("commons") == ["acme-tools"]
+    assert connect(groups=["growth"]).status_code == 201 and offered("commons") == []
+
+    # Only an MCP server is kept to groups.
+    other = client.post("/api/admin/integrations", headers=headers, json={
+        "vendor": "aws", "name": "acme-audit", "base_access": "read", "auth": "aws_role",
+        "identity": {"role_arn": AWS_ROLE}, "groups": ["payments"]})
+    assert other.status_code == 409 and "only an MCP server" in other.json()["error"]
+
+
 def test_an_mcp_server_is_refused_without_an_owner_an_audit_log_https_or_a_name_of_its_own(tmp_path, fake_storage, monkeypatch):
     """Gate (authorization, secrets): nothing connects without a named owner and the server's own
     audit log; the address is HTTPS; a token the server refuses is kept nowhere; a read connection
@@ -8113,6 +8170,9 @@ def test_the_rooms_groups_follow_the_directory_groups_assigned_to_its_app(tmp_pa
     with session_factory() as s:
         s.add(Agent(name="ledger", persona="helpful-generalist", model_id="m", status=AgentStatus.READY, group_name="data"))
         role = admin_store.put_role(s, name="Data people", description="", groups=["data"], spec={}, actor="ops@example.com")
+        admin_store.put_integration(s, vendor="mcp", name="Acme Tools", base_access="read", credential_ref=None,
+                                    spec={"auth": "mcp_server", "groups": ["data", "platform"]}, actor="ops@example.com",
+                                    integration_id="acme-tools")
         s.commit()
         role_id = role.id
 
@@ -8146,6 +8206,8 @@ def test_the_rooms_groups_follow_the_directory_groups_assigned_to_its_app(tmp_pa
     with session_factory() as s:
         assert s.query(Agent).filter_by(name="ledger").one().group_name == "analytics"
         assert [g.group_name for g in s.get(AdminRole, role_id).groups] == ["analytics"]
+        # A connection kept to the group is kept to it under its new name.
+        assert admin_store.list_integrations(s)[0].spec["groups"] == ["analytics", "platform"]
     assert put("group", name="platform", new_name="core").status_code == 422
     assert put("placement", directory_group="corp_us_platform_all", group="analytics").status_code == 422
     assert put("placement", directory_group="corp_us_support_all", group="analytics").status_code == 200
