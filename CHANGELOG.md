@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.103] - 2026-12-10
+
 ### Changed
 
 - **Each MCP server is a row of its own on an agent's Access tab, under its name.** Every
