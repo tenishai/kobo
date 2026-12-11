@@ -236,6 +236,37 @@ describe("PermissionsPanel", () => {
     expect(screen.getByLabelText(/Use its read tools/)).not.toBeNull();
   });
 
+  it("shows the agent's own Google address to share with, once it holds Google Workspace", async () => {
+    const address = "agent-ledger@room-project.iam.gserviceaccount.com";
+    const workspace = {
+      id: "gworkspace", kind: "service", label: "Google Workspace", connected: true, account_noun: null, organizations: [], address,
+      accounts: [{ id: "gworkspace", name: "Google Workspace", connected: true, ceiling: ["gworkspace_files_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
+      groups: [{ name: "Files", permissions: [{ name: "gworkspace_files_read", tier: "read", description: "Read what is shared with the agent", label: "Read shared files" }] }], tiers: [],
+    };
+    const held = { id: 9, agent: "ledger", integration: "gworkspace", permission: "gworkspace_files_read", tier: "read", gated: false, expires_at: null, granted_by: "admin@example.com", created_at: "2026-12-11T10:00:00Z", request_id: 4, source: "request" };
+    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, workspace], grants: [held] } });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    const row = await screen.findByRole("button", { name: /Google Workspace/ });
+    if (row.getAttribute("aria-expanded") !== "true") await fireEvent.click(row);
+    expect(screen.getByText(address)).not.toBeNull();
+    expect(screen.getByText(/Share a file, folder or shared drive with this address/)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Copy" })).not.toBeNull();
+  });
+
+  it("keeps the Google address out of the way until the agent holds a level", async () => {
+    const workspace = {
+      id: "gworkspace", kind: "service", label: "Google Workspace", connected: true, account_noun: null, organizations: [],
+      address: "agent-ledger@room-project.iam.gserviceaccount.com",
+      accounts: [{ id: "gworkspace", name: "Google Workspace", connected: true, ceiling: ["gworkspace_files_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
+      groups: [{ name: "Files", permissions: [{ name: "gworkspace_files_read", tier: "read", description: "Read what is shared with the agent", label: "Read shared files" }] }], tiers: [],
+    };
+    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, workspace] } });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    const row = await screen.findByRole("button", { name: /Google Workspace/ });
+    if (row.getAttribute("aria-expanded") !== "true") await fireEvent.click(row);
+    expect(screen.queryByText(/Share a file, folder or shared drive/)).toBeNull();
+  });
+
   it("lists held and waiting rows under their vendor, by label, with a GitHub set's repositories", async () => {
     stubFetch({
       "/api/agents/ledger/access": {

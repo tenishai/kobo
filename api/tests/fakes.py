@@ -2620,6 +2620,8 @@ class FakeBab:
     forgets one kept before, as the service does."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
+        # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
+        self.agent_addresses = "agent-{agent}@room-project.iam.gserviceaccount.com"
         self.reviewers: set[str] | None = None
         self.room_decides = True
         self.agent_route = True
@@ -2856,6 +2858,12 @@ class FakeBab:
     def identity(self, vendor, actor):
         """`GET /identity/{vendor}`: the one service account, as each cloud names it."""
         self._guard()
+        if vendor == "gworkspace":
+            # The pattern of the agents' Google addresses; a room with none set answers the sentence.
+            if not self.agent_addresses:
+                raise ClientError("the permission service refused its gworkspace identity: agents have no Google "
+                                  "address of their own here: BAB_GCP_AGENT_ACCOUNT names the pattern and it is not set")
+            return {"subject": self.agent_addresses, "kind": "google_account_per_agent"}
         if vendor == "gcp":
             return {"email": "access@example.iam.gserviceaccount.com", "subject": "102000000000000000000"}
         if vendor == "mcp":
@@ -2874,6 +2882,11 @@ class FakeBab:
         self._guard()
         if vendor == "aws":
             return self.probe_aws(body["role_arn"], body["audience"], actor, body.get("hub_role_arn"), body.get("external_id"))
+        if vendor == "gworkspace":
+            if not self.agent_addresses:
+                raise ClientError("the permission service refused Google Workspace: agents have no Google address "
+                                  "of their own here: BAB_GCP_AGENT_ACCOUNT names the pattern and it is not set")
+            return {"ok": True, "subject": self.agent_addresses}
         if vendor != "gcp":
             raise ClientError(f"the permission service refused the {vendor} probe: no minter for {vendor!r}")
         self.gcp_probes.append(dict(body))

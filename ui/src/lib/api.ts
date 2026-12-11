@@ -1396,7 +1396,7 @@ export type SelfHostedModel = { name: string; label: string; ok: boolean; reason
 export type AdminConnectIntegration = {
   vendor: string;
   name: string;
-  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "mcp_server" | "amplitude_service_account";
+  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
   identity?: Record<string, string>;
   secrets?: Record<string, string>;
   base_access: "read" | "write";
@@ -2173,6 +2173,9 @@ export type AccessVendor = {
   /** True for one MCP server a room admin connected: a row of its own on the agent's
    * tab, `label` the name the admin gave it and `id` `mcp:<connection>`. */
   server?: boolean;
+  /** Google Workspace alone: the agent's own Google address, the one a person shares a
+   * file, a folder or a shared drive with. */
+  address?: string;
 };
 
 export type AccessFailure = {
