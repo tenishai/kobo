@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.104] - 2026-12-11
+
 ### Added
 
 - **Google Workspace: Drive, Docs, Sheets and Slides.** A new row under Admin, Integrations,
