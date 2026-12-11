@@ -225,6 +225,10 @@ AUTH_KINDS = {
     # Okta (2026-11-16): an API token and the organization's domain. The gateway's own
     # `okta` handler reads the pair from a Secret; no vendor MCP server, nothing leased.
     "okta_token": "an Okta API token and the organization's domain, read by the gateway's own Okta tools",
+    # Google Workspace (2026-12-11): nothing to type. The permission service leases each agent
+    # a token for the agent's own Google address, and the gateway's own tools call Google with
+    # it, so what an agent opens is what people share with that address.
+    "google_workspace": "each agent's own Google address, which people share files with; nothing to type",
     # Any MCP server (2026-12-02): its HTTPS address and one bearer token for the room, kept
     # by the permission service and leased to each agent's call. The connection names an
     # owner and says the server keeps its own audit log; nothing connects without both.
@@ -328,8 +332,14 @@ OKTA_AUTH = "okta_token"
 OKTA_VENDOR = "okta"
 OKTA_DOMAIN_KEY = "DOMAIN"
 _OKTA_DOMAIN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\.(?:okta|oktapreview|okta-emea)\.com$")
+# Google Workspace: Drive, Docs, Sheets and Slides. The connection holds no credential; the
+# permission service answers the pattern of the agents' Google addresses (`{agent}` standing
+# for a name), and the row keeps it so an agent's page can show its own.
+GWORKSPACE_AUTH = "google_workspace"
+GWORKSPACE_VENDOR = "gworkspace"
+GWORKSPACE_PATTERN_KEY = "address_pattern"
 # Kinds the gateway serves from a handler built into it: no target to write or remove.
-HANDLER_AUTHS = frozenset({OKTA_AUTH})
+HANDLER_AUTHS = frozenset({OKTA_AUTH, GWORKSPACE_AUTH})
 # Kinds whose credential the permission service keeps for itself and hands out as a lease
 # (2026-12-02): the target is `<id>-mcp`, which the gateway leases by its name, each call
 # carries the lease's `TOKEN`, and the catalog fetch asks the service for one too
@@ -2132,6 +2142,51 @@ def _fill_models_gateway(session: Session, clients: Clients | None, config: Conf
     )
 
 
+def google_address(session: Session, agent: str) -> str | None:
+    """The agent's own Google address, the one a person shares a file with: the connected
+    Google Workspace row's pattern with the agent's name in it. None when the room has not
+    connected Google Workspace."""
+    row = session.get(AdminIntegration, GWORKSPACE_VENDOR)
+    pattern = str(((row.spec or {}).get("identity") or {}).get(GWORKSPACE_PATTERN_KEY) or "") if row is not None else ""
+    return pattern.replace("{agent}", agent) if "{agent}" in pattern and agent else None
+
+
+def _connect_gworkspace(session: Session, bab, *, name: str, base_access: str, actor: str) -> AdminIntegration:
+    """Google Workspace: nothing is typed and nothing is stored. The permission service is
+    asked whether it has anything to mint with (agents have Google addresses here, and it
+    holds an identity Google knows), then holds the connection. One row, id `gworkspace`,
+    the name the gateway's tools lease by. A service that cannot mint connects nothing."""
+    if bab is None:
+        raise ConnectRefused("Google Workspace needs the permission service, which hands each agent "
+                             "its own Google access; turn Access on first")
+    try:
+        bab.probe(GWORKSPACE_VENDOR, actor, what="Google Workspace")
+        pattern = str(bab.identity(GWORKSPACE_VENDOR, actor).get("subject") or "")
+    except ClientError as exc:
+        raise ConnectRefused(str(exc)) from exc
+    if "{agent}" not in pattern:
+        raise ConnectRefused("the permission service did not say what the agents' Google addresses are")
+    spec: dict[str, Any] = {"address": "", "trust": "trusted", "auth": GWORKSPACE_AUTH,
+                            "identity": {GWORKSPACE_PATTERN_KEY: pattern}, "secret_keys": []}
+    row = admin_store.put_integration(session, vendor=GWORKSPACE_VENDOR, name=name, base_access=base_access, spec=spec,
+                                      credential_ref=None, actor=actor)
+    # "Agents may read and write" lifts the ceiling to the level that changes files; what a
+    # person shares, and as Viewer or Editor, is the outer wall either way.
+    writes = base_access == "write"
+    try:
+        ceiling = (bab_mod.all_permissions(bab, GWORKSPACE_VENDOR, actor) if writes
+                   else bab_mod.read_permissions(bab, GWORKSPACE_VENDOR, actor))
+        bab.put_integration(row.id, GWORKSPACE_VENDOR, {"name": name}, ceiling, actor)
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"the permission service refused: {exc}")
+        return row
+    detail = ("connected; an agent granted it reads the Drive files, Docs, Sheets and Slides shared with its own "
+              "Google address" + (", and changes the ones shared with it as Editor" if writes else ""))
+    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
+    return row
+
+
 def _connect_okta(
     session: Session, clients: Clients | None, config: Config, bab, *, name: str, base_access: str, trust: str,
     actor: str, identity: dict[str, str], secrets: dict[str, str],
@@ -2489,6 +2544,8 @@ def connect(
     if auth == OKTA_AUTH:
         return _connect_okta(session, clients, config, bab, name=name, base_access=base_access, trust=trust,
                              actor=actor, identity=identity, secrets=secrets)
+    if auth == GWORKSPACE_AUTH:
+        return _connect_gworkspace(session, bab, name=name, base_access=base_access, actor=actor)
     if auth == MCP_SERVER_AUTH:
         return _connect_mcp_server(session, clients, config, bab, name=name, base_access=base_access, address=address,
                                    actor=actor, identity=identity, secrets=secrets,

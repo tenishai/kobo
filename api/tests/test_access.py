@@ -5784,6 +5784,9 @@ GATEWAY_CARDS: list[dict] = [
     _card("okta", "okta", "okta:read", [
         ("find_user", {"permissions": ["*"], "risk": "low"}),
         ("add_user_to_group", {"permissions": ["okta_access_write"], "required_scope": "okta:write", "risk": "write"})]),
+    _card("gworkspace", "gworkspace", "gworkspace:read", [
+        ("read_file", {"permissions": ["gworkspace_files_read", "gworkspace_files_write"], "risk": "low"}),
+        ("write_sheet", {"permissions": ["gworkspace_files_write"], "required_scope": "gworkspace:write", "risk": "write"})]),
     # No vendor: no permission opens it.
     _card("scratchpad", None, None, [("write", {})], tier="builtin"),
 ]
@@ -6673,6 +6676,62 @@ def test_okta_connects_with_a_checked_token_the_gateway_reads_and_its_two_levels
     r = client.post("/api/admin/integrations", json={**body, "secrets": {}}, headers=headers)
     assert r.status_code == 409 and "API token" in r.json()["error"]
     assert len(sero.puts) == stored
+
+
+GWORKSPACE_CATALOGUE = {"gworkspace": {"vendor": "gworkspace", "groups": [{"name": "Files", "permissions": [
+    {"name": "gworkspace_files_read", "tier": "read", "label": "Read shared files", "description": "Read what is shared with the agent"},
+    {"name": "gworkspace_files_write", "tier": "mutate", "label": "Change shared files", "description": "Edit what is shared as Editor"}]}],
+    "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}, {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]}}
+
+
+def test_google_workspace_connects_with_nothing_typed_and_an_agents_page_shows_its_own_google_address(tmp_path, fake_storage):
+    """Gate (authorization): Google Workspace holds no credential. Connect asks the permission
+    service whether it can mint, keeps the pattern of the agents' Google addresses on the row,
+    stores nothing, writes no gateway target, and holds the connection with the read ceiling;
+    the level that changes files is offered only on a connection made for reading and writing.
+    An agent's access page then carries that agent's own address, the one a person shares a
+    file with. A service that cannot mint connects nothing and says why."""
+    bab = FakeBab(integrations=[], catalogue=GWORKSPACE_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+    body = {"vendor": "gworkspace", "name": "Google Workspace", "base_access": "read", "auth": "google_workspace"}
+
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+
+    row = response.json()
+    assert row["id"] == "gworkspace" and row["state"] == "applied", row
+    assert "shared with its own Google address" in row["state_detail"] and "Editor" not in row["state_detail"]
+    assert row["spec"]["identity"] == {"address_pattern": "agent-{agent}@room-project.iam.gserviceaccount.com"}
+    assert row["spec"]["secret_keys"] == [] and not sero.puts and admin.targets == {}
+    (integ,) = bab.integrations("x")
+    assert integ["vendor"] == "gworkspace" and integ["ceiling"] == ["gworkspace_files_read"]
+    row = client.post("/api/admin/integrations", json={**body, "base_access": "write"}, headers=headers).json()
+    assert row["state"] == "applied" and "as Editor" in row["state_detail"]
+    (integ,) = bab.integrations("x")
+    assert sorted(integ["ceiling"]) == ["gworkspace_files_read", "gworkspace_files_write"]
+    # What each level opens on the gateway comes from the handler's card.
+    lanes = _lanes()
+    read = lanes.lane_for("gworkspace", "gworkspace_files_read")
+    write = lanes.lane_for("gworkspace", "gworkspace_files_write")
+    assert read.scopes == ("gworkspace:read",) and write.scopes == ("gworkspace:read", "gworkspace:write")
+    assert read.handlers == write.handlers == ("gworkspace",) and read.allow == ("gworkspace.*",)
+    # The agent's page: its own address, on the Google Workspace row and no other.
+    with sessionmaker(bind=create_engine(f"sqlite:///{tmp_path}/kobo.db"))() as s:
+        s.add(Agent(name="till", persona="helpful-generalist", model_id="m", skills=[], status=AgentStatus.READY,
+                    group_name=None, created_by="ops@example.com"))
+        s.commit()
+    access = client.get("/api/agents/till/access", headers=headers).json()
+    by_id = {v["id"]: v for v in access["vendors"]}
+    assert by_id["gworkspace"]["address"] == "agent-till@room-project.iam.gserviceaccount.com"
+    assert all("address" not in v for i, v in by_id.items() if i != "gworkspace")
+    # A room whose agents have no Google address connects nothing, in the service's own words.
+    bab.agent_addresses = ""
+    client.delete("/api/admin/integrations/gworkspace", headers=headers)
+    r = client.post("/api/admin/integrations", json=body, headers=headers)
+    assert r.status_code == 409 and "no Google address" in r.json()["error"]
+    assert not bab.integrations("x")
 
 
 _TIERS = [{"name": "read", "lease_seconds": 3600, "validity_days": None}, {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]

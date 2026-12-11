@@ -9,6 +9,7 @@ import {
   siFastly,
   siGithub,
   siGooglecloud,
+  siGoogledrive,
   siOkta,
   siSlack,
 } from "simple-icons";
@@ -25,6 +26,7 @@ const PATHS: Record<string, { path: string; hex: string; title: string }> = {
   // stays visible in dark mode.
   github: { ...siGithub, hex: "" },
   gcp: siGooglecloud,
+  gworkspace: siGoogledrive,
   okta: siOkta,
   slack: siSlack,
   // A plain mark, no brand: a ring (the outer circle wound one way, the inner the other).

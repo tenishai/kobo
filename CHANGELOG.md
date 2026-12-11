@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Google Workspace: Drive, Docs, Sheets and Slides.** A new row under Admin, Integrations,
+  with nothing to type: Connect asks the permission service whether agents have Google
+  addresses of their own here, and holds the connection. An agent granted **Read shared files**
+  or **Change shared files** then shows its own Google address on its Access tab with a Copy
+  button and one line: share a file, a folder or a shared drive with that address, Viewer to
+  read, Editor to change. The agent opens only what has been shared with it. Needs a permission
+  service that leases the `gworkspace` vendor and a gateway with the `gworkspace` tools; the
+  Drive, Docs, Sheets and Slides APIs must be on in the room's Google Cloud project.
+
 ## [0.3.103] - 2026-12-10
 
 ### Changed

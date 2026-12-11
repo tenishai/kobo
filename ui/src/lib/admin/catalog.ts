@@ -24,7 +24,7 @@
 // service account, read-only, one connection per data region (kobo#610). Both need the permission service, which keeps the credential
 // and leases it, so neither is offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
-export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "mcp_server" | "amplitude_service_account";
+export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
 
 export type CatalogField = {
   key: string;
@@ -92,7 +92,9 @@ export type McpSignIn = (typeof MCP_SIGN_INS)[number]["id"];
 export const AMPLITUDE_REGIONS = ["us", "eu"] as const;
 export const AMPLITUDE_AUTH = "amplitude_service_account";
 /** Kinds whose credential the permission service keeps and leases: offered only with it on. */
-export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH]);
+/** Google Workspace: nothing to type; each agent uses its own Google address. */
+export const GWORKSPACE_AUTH = "google_workspace";
+export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH]);
 
 export const CATALOG: CatalogEntry[] = [
   {
@@ -171,6 +173,11 @@ export const CATALOG: CatalogEntry[] = [
       { key: "TOKEN", label: "API token", secret: true },
     ],
     note: "Make the token in Okta's admin console under Security, API, Tokens, signed in as a dedicated admin account rather than a person. A token can do whatever the admin who made it can, and every agent shares it, so give that admin the narrowest role that fits: a read-only admin for lookups, a group membership admin over the groups agents may fill for changes. Okta retires a token nobody has used for 30 days.",
+  },
+  {
+    id: "gworkspace", name: "Google Workspace", summary: "Drive, Docs, Sheets and Slides.", auth: "google_workspace",
+    fields: [],
+    note: "Nothing to type. Turn on the Drive, Docs, Sheets and Slides APIs in your Google Cloud project first. Each agent gets a Google address of its own, and people share files with it.",
   },
   {
     id: "amplitude", name: "Amplitude", summary: "Product analytics: charts, dashboards and queries.", auth: "amplitude_service_account",

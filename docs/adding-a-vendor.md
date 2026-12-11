@@ -72,6 +72,16 @@ The key lives in the room's own Secret `self-hosted-<row id>` in the room's name
 
 Slack and GitHub connect like every vendor above: a catalogue entry in `ui/src/lib/admin/catalog.ts`, an auth kind and a `_connect_<vendor>` in `admin_integrations.py`, one row in the Integrations table with Replace and Remove. The one difference is that their credential is also the room's own: Slack's connection is the app-configuration token pair the room creates agents' Slack apps with, GitHub's is the App behind the room's own pull requests and agent repositories. So the credential is held where the room can read it back, in the room's own Secret (`kobo-room-slack`, `kobo-room-github-app`; the secrets add-on has no read-back lane), and every reader in the room goes through `kobo_api.room_credentials` rather than the row. Slack has no permission service row, no minter, no lane and no gateway target (agents never lease it); GitHub keeps all of those from gate 1 onward when the permission service is on, and connects as the room's app alone (`spec.room_only`) when it is off. An older install's deployment config (`slack_tokens_*`, `pr_app_*`) still stands behind a vendor with no row, shown as a row marked from the deployment config; a Secret left by the service rows these replaced becomes the connection's credential at boot (`room_credentials.migrate_service_rows`).
 
+## A vendor with no credential at all: each agent's own Google address (Google Workspace, 2026-12-11)
+
+Drive, Docs, Sheets and Slides decide what an account may open by who a file is shared with. So the room holds nothing for this vendor. Auth kind `google_workspace`, vendor id `gworkspace`, one row.
+
+- **Gate 2**: the minter leases a token for the agent's own Google account, with Workspace scopes and no other. It needs the pattern of those accounts set on the permission service.
+- **Gate 4**: the form has no fields. `_connect_gworkspace` asks the service to probe, reads the address pattern from its identity answer, and keeps the pattern on the row (`spec.identity.address_pattern`). Nothing goes to the secrets service.
+- **Gate 5**: a handler in the gateway, named `gworkspace`, calling Google's plain APIs. Google's own MCP servers answer an agent's token but ask a person to confirm before a file is read, so they are not used.
+- **Gate 6**: derived from the handler's card, as for Okta.
+- **The agent's page**: `GET /api/agents/{name}/access` carries `address` on the vendor's row, and the tab shows it once the agent holds a level. A person shares a file with that address; that sharing, not a picker in the room, is what scopes the agent.
+
 ## A vendor the gateway serves itself, with one token the room holds (Okta, 2026-11-16)
 
 Okta has no hosted MCP server the room would trust with a shared admin token and no per-agent credential to mint, so gates 2 and 5 take their other branches: no minter, and a handler in the gateway instead of a target.

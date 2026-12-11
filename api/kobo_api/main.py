@@ -989,7 +989,7 @@ class AdminConnectIntegration(BaseModel):
     # `secrets` (named values stored in the secrets service); see
     # kobo_api.admin_integrations.AUTH_KINDS.
     credential: str = Field(default="", max_length=20000)
-    auth: str = Field(default="token", pattern="^(token|basic_token|api_keys|aws_role|aws_hub|aws_spoke|gcp_identity|gcp_parent|azure_federated|datadog_service_account|github_app|slack_config_token|self_hosted_endpoint|okta_token|mcp_server|amplitude_service_account)$")
+    auth: str = Field(default="token", pattern="^(token|basic_token|api_keys|aws_role|aws_hub|aws_spoke|gcp_identity|gcp_parent|azure_federated|datadog_service_account|github_app|slack_config_token|self_hosted_endpoint|okta_token|google_workspace|mcp_server|amplitude_service_account)$")
     identity: dict[str, str] = Field(default_factory=dict)
     secrets: dict[str, str] = Field(default_factory=dict)
     address: str = Field(default="", max_length=500)
@@ -4909,6 +4909,11 @@ def create_app(
         vendors = admin_integrations_flow.offered_in_group(session, vendors, agent.group_name, holds)
         # Each MCP server is a row of its own, by its name.
         vendors = admin_integrations_flow.one_row_per_server(vendors)
+        # Google Workspace: the address a person shares a file with is the agent's own.
+        address = admin_integrations_flow.google_address(session, agent.name)
+        for v in vendors:
+            if v["id"] == admin_integrations_flow.GWORKSPACE_VENDOR and address:
+                v["address"] = address
         # The vendor row's failure line (kobo#382): the newest failed or refused
         # lease there in the last day, unless a lease landed since. Never a
         # reason to fail the tab.

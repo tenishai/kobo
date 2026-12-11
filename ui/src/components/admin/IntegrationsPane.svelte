@@ -140,6 +140,8 @@
   const SLACK_AUTH = "slack_config_token";
   // Okta: the gateway serves it from tools of its own, so the sheet has no MCP address.
   const OKTA_AUTH = "okta_token";
+  // Google Workspace: nothing to type, and no MCP address either.
+  const GWORKSPACE_AUTH = "google_workspace";
   // Connections through the permission service: the keys go to it alone, the
   // vendor's MCP server becomes a gateway target, and the read/write choice does
   // not apply (the ceiling is the read permissions agents are granted).
@@ -737,7 +739,7 @@
         </label>
         <p class="page__foot">Agents reach it with their own leased token, read-only; leave this blank for GitHub.com.</p>
       {:else}
-        {#if form.entry.auth !== OKTA_AUTH}
+        {#if form.entry.auth !== OKTA_AUTH && form.entry.auth !== GWORKSPACE_AUTH}
           <label class="field">
             <span>Vendor's MCP address <span class="quiet">(optional)</span></span>
             <input id="integration-address" type="url" bind:value={form.address} placeholder="https://" />
@@ -759,6 +761,7 @@
           {:else if form.entry.auth === GITHUB_AUTH && !accessOn}Saving the app for the room.
           {:else if SERVICE_AUTHS.has(form.entry.auth)}Checking with {VENDOR_OF_AUTH[form.entry.auth]}, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === OKTA_AUTH}Checking the token with Okta, then saving it.
+          {:else if form.entry.auth === GWORKSPACE_AUTH}Checking that agents have Google addresses here.
           {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn !== "token"}Asking the app for a token, then adding the server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === MCP_SERVER_AUTH}Asking the server for its tools, then adding it to the gateway. This can take up to a minute.
           {:else if form.entry.auth === AMPLITUDE_AUTH}Checking the service account with Amplitude, then adding its MCP server to the gateway. This can take up to a minute.

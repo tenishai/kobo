@@ -110,6 +110,17 @@
   let query = $state("");
   let picked = $state<string[]>([]);
   let note = $state("");
+  // Google Workspace: the agent's own Google address, copied to share a file with.
+  let addressCopied = $state(false);
+  async function copyAddress(address: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(address);
+      addressCopied = true;
+      setTimeout(() => (addressCopied = false), 1500);
+    } catch {
+      addressCopied = false;
+    }
+  }
 
   const grants = $derived((access.data?.grants ?? []).filter((g) => g.permission !== ASK_PERMISSION));
   const pending = $derived(
@@ -650,6 +661,16 @@
         lit={lit === v.id}
         onToggle={() => toggleVendor(v)}
       >
+        {#if v.address && grantsAt(v).length}
+          <!-- Google Workspace: what the agent opens is what people share with its own address. -->
+          <p class="vendor__copy vendor__share">
+            Share a file, folder or shared drive with this address. Viewer to read, Editor to change.
+            <code>{v.address}</code>
+            <button type="button" class="btn" onclick={() => copyAddress(v.address ?? "")}>
+              {addressCopied ? "Copied" : "Copy"}
+            </button>
+          </p>
+        {/if}
         {@render heldTable(grantsAt(v), pendingAt(v), access.data.can_decide)}
 
         {#if open && vendor && canAsk}
