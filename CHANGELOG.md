@@ -6,6 +6,14 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A room with no GitHub organization bootstraps.** With `github_org: ""` (the stack
+  installer's trial, which installs with no GitHub at all), `python -m kobo_api.bootstrap`
+  skips the config-repo and skills-repo steps with the reason, makes the two buckets, seeds
+  the personas and exits 0. Before, both repository steps failed and the installer's setup
+  step stopped. With no organization, both buckets must be named in the config.
+
 ## [0.3.104] - 2026-12-11
 
 ### Added

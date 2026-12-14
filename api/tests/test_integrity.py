@@ -6455,6 +6455,40 @@ def test_second_run_steps_1_through_5_skipped_step_6_still_done(
     assert github__bootstrap.open_pr_calls == []
 
 
+
+def test_bootstrap_of_a_room_with_no_github_org_writes_nothing_to_github(
+    tmp_path, github__bootstrap, storage__bootstrap
+):
+    """Data integrity: writes that stay in their box. A room with no GitHub
+    organization (github_org: "", the stack installer's trial) makes its two
+    buckets and seeds its personas, and the two repository steps are skipped
+    with the reason, not failed: nothing is asked of GitHub, and the exit code
+    is 0, so the installer's setup step passes. Run twice, it converges."""
+    config = Config(
+        github_org="",
+        workdir=tmp_path / "work",
+        db_url=f"sqlite:///{tmp_path / 'kobo.db'}",
+        skills_bucket=SKILLS_BUCKET__bootstrap,
+        personas_bucket=PERSONAS_BUCKET__bootstrap,
+        skills_publish_external=False,   # the org skip stands on its own
+    )
+    clients = _clients__bootstrap(github__bootstrap, storage__bootstrap)
+    for _ in range(2):
+        results = {r.name: r for r in run_bootstrap(config, clients, out=lambda _line: None)}
+        assert _exit_code(list(results.values())) == 0
+        for step in (bootstrap.STEP_ORG_CONFIG_REPO, bootstrap.STEP_SKILLS_PUBLISH):
+            assert results[step].status == "skipped", results[step]
+            assert "no GitHub organization" in results[step].detail
+    assert github__bootstrap.created_from_dir == [] and github__bootstrap.open_pr_calls == []
+    assert results[bootstrap.STEP_DEFAULT_PERSONAS].status == "skipped"   # seeded on the first run
+    assert results[bootstrap.STEP_CATALOG_INGEST].status == "done"
+    # with no org there is no name to default a bucket from: said, not "-skills"
+    bare = Config(github_org="", workdir=tmp_path / "w2", db_url=f"sqlite:///{tmp_path / 'k2.db'}")
+    out = {r.name: r for r in run_bootstrap(bare, clients, out=lambda _line: None)}
+    assert out[bootstrap.STEP_SKILLS_BUCKET].status == "failed"
+    assert "skills_bucket must be set" in out[bootstrap.STEP_SKILLS_BUCKET].detail
+
+
 # --- from test_bundle_publish.py ---
 
 
