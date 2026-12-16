@@ -1358,6 +1358,8 @@ export type AdminIntegration = {
   spec: {
     address?: string; trust?: string; pull_request?: string; ceiling?: string[]; kind?: "org" | "account"; parent?: string; account_id?: string;
     auth?: string; identity?: Record<string, string>;
+    /** What the permission service's probe warned of at connect: good, and reaching nothing. */
+    warnings?: string[];
     /** An MCP server connected by its address: the tools it listed when it was connected,
      * the ones it marks read-only and the rest. */
     tools?: { read: string[]; write: string[] };

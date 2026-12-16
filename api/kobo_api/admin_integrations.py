@@ -2509,7 +2509,7 @@ def _connect_amplitude(
                               label="Amplitude's MCP server")
 
 
-def connect(
+def _connect(
     session: Session,
     clients: Clients | None,
     config: Config,
@@ -2526,6 +2526,7 @@ def connect(
     secrets: dict[str, str] | None = None,
     groups: list[str] | None = None,
     room_groups: list[str] | None = None,
+    notes: ProbeNotes | None = None,
 ) -> AdminIntegration:
     """The three steps above. The row is committed by the caller; a
     projection that fails leaves the row `pending` with the failure in
@@ -2537,7 +2538,7 @@ def connect(
     check_auth(auth, identity, secrets)
     if groups and auth != MCP_SERVER_AUTH:
         raise ConnectRefused("only an MCP server can be offered to some groups and not to others")
-    bab = _bab(clients)
+    bab = notes if notes is not None and notes.service is not None else _bab(clients)
     if auth == SLACK_AUTH:
         return _connect_slack(session, clients, vendor=vendor, name=name, base_access=base_access, trust=trust,
                               actor=actor, identity=identity, secrets=secrets)
@@ -2573,6 +2574,55 @@ def connect(
     if (row.spec or {}).get("models"):
         # An AWS account with Bedrock ticked (kobo#390): the gateway learns its models now.
         _fill_models_gateway(session, clients, config, row)
+    return row
+
+
+def probe_warnings(answer: Any) -> list[str]:
+    """What a probe of the permission service says is worth a person's eye: the connection
+    is good, and something about what it can reach is not (an Amplitude service account
+    that can see no project, a Google Cloud folder with no project under it). Sentences
+    only, a handful at most; anything else in the answer is ignored."""
+    said = answer.get("warnings") if isinstance(answer, dict) else None
+    if not isinstance(said, list):
+        return []
+    return [w.strip() for w in said if isinstance(w, str) and w.strip()][:5]
+
+
+class ProbeNotes:
+    """The permission service as one connect sees it, remembering what its probes warned
+    of. Every `probe...` call goes through and its warnings are kept, whichever vendor's
+    connect made it, so a vendor that starts warning needs nothing new here. Everything
+    else is the service's own."""
+
+    def __init__(self, service):
+        self.service = service
+        self.warnings: list[str] = []
+
+    def __getattr__(self, name: str):
+        attr = getattr(self.service, name)
+        if not name.startswith("probe") or not callable(attr):
+            return attr
+
+        def noted(*args, **kwargs):
+            answer = attr(*args, **kwargs)
+            self.warnings += [w for w in probe_warnings(answer) if w not in self.warnings]
+            return answer
+
+        return noted
+
+
+def connect(session: Session, clients: Clients | None, config: Config, **fields) -> AdminIntegration:
+    """Connect one vendor (`_connect`), and keep on the row what the permission service's
+    probes warned of on the way (`spec.warnings`): a connection that is good and reaches
+    nothing says so on its row, not in an agent's empty answer a week later. A connect that
+    warns of nothing clears what the last one left."""
+    notes = ProbeNotes(_bab(clients))
+    row = _connect(session, clients, config, notes=notes, **fields)
+    spec = {k: v for k, v in (row.spec or {}).items() if k != "warnings"}
+    if notes.warnings:
+        spec["warnings"] = list(notes.warnings)
+    if spec != (row.spec or {}):
+        row.spec = spec
     return row
 
 

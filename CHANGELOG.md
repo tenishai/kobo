@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A connection that is good and reaches nothing says so.** The permission service's check
+  at connect can now pass with a warning (0.4.36: an Amplitude service account that can see no
+  project, a Google Cloud folder with no project under it). The room keeps the warning on the
+  integration's row (`spec.warnings`), shows it there, and answers the connect with "connected,
+  with a warning". A later connect that warns of nothing clears it. It is not tied to one
+  vendor: every check the room makes through the permission service is heard the same way.
+
 ### Changed
 
 - **The Amplitude connect sheet and the guide say how to give the service account its

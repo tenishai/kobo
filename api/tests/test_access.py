@@ -7098,6 +7098,40 @@ def test_amplitude_connects_with_a_service_account_the_service_checks_keeps_and_
     assert bab.credentials == kept
 
 
+def test_a_connection_that_is_good_and_reaches_nothing_says_so_on_its_row(tmp_path, fake_storage):
+    """Gate (authorization): the permission service's probe can pass with a warning (an
+    Amplitude service account that can see no project). The connect goes through, the row
+    is applied, and the warning is kept on the row for the page to show. A later connect
+    that warns of nothing clears it. Any vendor's probe is heard the same way."""
+    from kobo_api import admin_integrations
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    client.app.state.clients.liminal_admin = FakeLiminalAdmin()
+    body = {"vendor": "amplitude", "name": "Amplitude", "base_access": "read", "auth": "amplitude_service_account",
+            "identity": {"client_id": "sa-123", "region": "us"}, "secrets": {"CLIENT_SECRET": "amp-secret"}}
+    bab.amplitude_projects = 0
+
+    row = client.post("/api/admin/integrations", json=body, headers=headers).json()
+
+    assert row["state"] == "applied", row
+    assert row["spec"]["warnings"] == ["Amplitude shows this service account no projects, so agents will get empty answers."]
+    assert "amp-secret" not in str(row)
+    # The admin gives it projects and connects again: nothing to warn of, and the old warning goes.
+    bab.amplitude_projects = 3
+    row = client.post("/api/admin/integrations", json=body, headers=headers).json()
+    assert row["state"] == "applied" and "warnings" not in row["spec"]
+    listed = {i["id"]: i for i in client.get("/api/admin/integrations", headers=headers).json()["integrations"]}
+    assert "warnings" not in listed["amplitude"]["spec"]
+    # What counts as a warning: sentences, a handful at most, from any probe's answer.
+    assert admin_integrations.probe_warnings({"warnings": ["  one  ", "", 7, "two"]}) == ["one", "two"]
+    assert admin_integrations.probe_warnings({"ok": True}) == [] and admin_integrations.probe_warnings(None) == []
+    notes = admin_integrations.ProbeNotes(bab)
+    bab.amplitude_projects = 0
+    notes.probe_amplitude("sa-9", "s", "us", "x")
+    notes.probe_amplitude("sa-9", "s", "us", "x")
+    assert len(notes.warnings) == 1 and notes.integrations("x") == bab.integrations("x")
+
+
 def test_a_room_holds_one_amplitude_connection_per_data_region_each_with_a_lane_of_its_own(tmp_path, fake_storage, monkeypatch):
     """Gate (authorization, secrets): a room connects Amplitude once per data region (kobo#610). The
     first keeps the id, target and scope a room connected before this holds; the other region gets
