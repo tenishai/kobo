@@ -344,6 +344,18 @@ class Agent(Base):
         Boolean, nullable=False, default=False, server_default=false()
     )
     spend_limit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # How much of its model's limit a long task of this agent may fill
+    # before the oldest results are trimmed, as a percent, set in the admin
+    # panel (`kobo_api.context_use`). `context_percent_custom` False is every
+    # row until an admin says otherwise: the agent follows the room's
+    # setting. `context_written` is what the room last wrote into the
+    # agent's bundle, as `<trim at>:<stop at>` in tokens; NULL is nothing
+    # written.
+    context_percent_custom: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    context_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    context_written: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
     steps: Mapped[list[AgentStep]] = relationship(
         back_populates="agent", order_by="AgentStep.id"

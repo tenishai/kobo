@@ -46,6 +46,10 @@ SETTING_KEYS: dict[str, int] = {
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
+    # How much of its model's limit an agent's long task may fill, and the
+    # model limits an admin typed in (`kobo_api.context_use`):
+    # `{"percent": int, "sizes": {catalogue id: tokens}}`.
+    "context.use": 1,
     # The room's group list once it reads its groups from the directory
     # (`kobo_api.group_book`, which owns the shape and every write).
     "room.groups": 1,
@@ -184,6 +188,16 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
         if after.get("limit") is None:
             return f"Took {whose} monthly spend limit off"
         return f"Set {whose} monthly spend limit to ${float(after['limit']):,.2f}"
+    if action == "context_use.set":
+        after = after or {}
+        if object_type == "model_limit":
+            if after.get("size") is None:
+                return f"Took the typed-in limit off model {object_id}"
+            return f"Set model {object_id}'s limit to {int(after['size']):,} tokens"
+        if object_id != "room" and not after.get("custom"):
+            return f"Put {object_id} back on the room's setting for long tasks"
+        whose = "the room's" if object_id == "room" else f"{object_id}'s"
+        return f"Set {whose} long tasks to be trimmed at {after.get('percent')}% of the model's limit"
     if object_type == "groups":
         body = body or {}
         if action == "groups.read":

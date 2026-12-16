@@ -74,6 +74,7 @@ from kobo_api.clients import (
 from kobo_api.composer import (
     MODELS_GATEWAY_KEY_ENV,
     gateway_model_block,
+    update_agent_yaml_context,
     update_agent_yaml_model,
 )
 from kobo_api.config import Config, ModelChoice
@@ -599,6 +600,7 @@ def commit_gateway_model(
     github: GitHubClient, gojira: GojiraClient | None, *, repo: str, gojira_app_id: int | None,
     agent_name: str, config: Config, gateway_model: str,
     kubectl=None, issued: Mapping[str, Mapping[str, str]] | None = None,
+    context: tuple[tuple[int, int] | None] | None = None,
 ) -> str:
     """Change model with the gateway on, for a composed agent: one commit
     that rewrites `bundle/agent.yaml`'s model stanza to the gateway block,
@@ -607,7 +609,10 @@ def commit_gateway_model(
     the direct-Vertex path (a gateway agent carries none of the three); then
     one reprovision so the deploy contract regenerates. `issued` is the key
     minted for this change (`deliver_models_key`): the agent is restarted onto
-    it without waiting on a build. Returns how it went: `committed` or
+    it without waiting on a build. `context`, when given, is a one-tuple of
+    the bounds on a long task the new model comes to, or of None for a model
+    whose limit nobody knows (`kobo_api.context_use`): the same commit writes
+    them or takes the old model's out. Returns how it went: `committed` or
     `unchanged`. Raises `ClientError` on any refusal."""
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
@@ -615,6 +620,8 @@ def commit_gateway_model(
         changed = update_agent_yaml_model(
             workdir / "bundle", block=gateway_model_block(config.models_gateway_url, gateway_model)
         )
+        if context is not None:
+            changed = update_agent_yaml_context(workdir / "bundle", limits=context[0]) or changed
         gojira_yaml = workdir / "gojira.yaml"
         if gojira_yaml.exists():
             data = yaml.safe_load(gojira_yaml.read_text()) or {}
