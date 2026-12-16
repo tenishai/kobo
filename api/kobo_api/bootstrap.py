@@ -91,10 +91,14 @@ def _skills_repo_name(config: Config) -> str:
 
 
 def _skills_bucket_name(config: Config) -> str:
+    if not config.skills_bucket and not config.github_org:
+        raise ValueError("skills_bucket must be set: with no github_org there is no name to default it from")
     return config.skills_bucket or f"{config.github_org}-skills"
 
 
 def _personas_bucket_name(config: Config) -> str:
+    if not config.personas_bucket and not config.github_org:
+        raise ValueError("personas_bucket must be set: with no github_org there is no name to default it from")
     return config.personas_bucket or f"{config.github_org}-personas"
 
 
@@ -269,7 +273,16 @@ def render_publish_workflow(config: Config, bucket: str) -> str:
 # --- Steps --------------------------------------------------------------------
 
 
+# A room with no GitHub organization (`github_org: ""`: the stack installer's
+# trial, which installs with no GitHub at all) runs on its own config file and
+# keeps skills in its bucket alone: the two steps that make repositories are
+# skipped, said in a sentence, and the bucket and persona steps run as ever.
+NO_GITHUB_ORG = "this room has no GitHub organization (github_org is empty)"
+
+
 def _step_org_config_repo(config: Config, clients: Clients) -> StepResult:
+    if not config.github_org:
+        return StepResult(STEP_ORG_CONFIG_REPO, "skipped", f"{NO_GITHUB_ORG}: it runs on its own config")
     repo = f"{config.github_org}/kobo-config"
     if clients.github.repo_exists(repo):
         return StepResult(STEP_ORG_CONFIG_REPO, "skipped", f"{repo} already exists")
@@ -321,6 +334,8 @@ def _step_skills_publish(config: Config, clients: Clients) -> StepResult:
         # A real client already runs its own publisher into its bucket;
         # kobo adopts what lands there, never overwrites it.
         return StepResult(STEP_SKILLS_PUBLISH, "skipped", "publish pipeline managed by the org")
+    if not config.github_org:
+        return StepResult(STEP_SKILLS_PUBLISH, "skipped", f"{NO_GITHUB_ORG}: skills reach the room through its bucket")
 
     # `_skills_repo_name` is a BARE name (org.yaml's own stored convention —
     # see `_org_yaml_context`) — but every GitHub call bootstrap itself makes
