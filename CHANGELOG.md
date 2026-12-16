@@ -6,7 +6,23 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.106] - 2026-12-16
+
 ### Added
+
+- **A long task is trimmed at a share of the model's limit.** A task that makes many tool
+  calls sends every earlier result again with each model call, and nothing kept that under
+  what the model takes: the model refused the call and the person saw its raw error. The
+  room now writes two bounds into each agent it builds (`tools.compact.at_tokens` and
+  `tools.context_tokens`): old tool results are trimmed once a call reaches a share of the
+  model's limit, and at 90% the agent stops and answers from what it has. The share is a
+  room setting (65% unless changed, 30 to 80) with an agent's own setting above it, under
+  Admin, Usage, Long tasks. The model's limit is read from the model gateway, or typed in
+  by an admin for a model the gateway does not know; a model with no known limit gets
+  neither bound and its row says so. The bounds are written at birth, with a model change,
+  after a save and in the nightly pass, and an agent restarts once when they change. Needs
+  runtime 0.12.0 or later. Agents that run their own code are not written. One migration
+  (`c7f9b1d3e5a8`).
 
 - **A connection that is good and reaches nothing says so.** The permission service's check
   at connect can now pass with a warning (0.4.36: an Amplitude service account that can see no
