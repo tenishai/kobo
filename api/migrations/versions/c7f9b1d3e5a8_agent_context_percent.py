@@ -1,6 +1,6 @@
 """agents.context_percent_custom, agents.context_percent, agents.context_written
 
-Revision ID: b9e1a3c5d7f0
+Revision ID: c7f9b1d3e5a8
 Revises: e2b4d6f8a0c3
 Create Date: 2026-12-16 20:00:00.000000
 
@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision = 'b9e1a3c5d7f0'
+revision = 'c7f9b1d3e5a8'
 down_revision = 'e2b4d6f8a0c3'
 branch_labels = None
 depends_on = None
