@@ -2622,6 +2622,9 @@ class FakeBab:
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
         self.agent_addresses = "agent-{agent}@room-project.iam.gserviceaccount.com"
+        # Amplitude: how many projects the probed service account can see (None = an older
+        # service that does not say).
+        self.amplitude_projects: int | None = None
         self.reviewers: set[str] | None = None
         self.room_decides = True
         self.agent_route = True
@@ -2942,7 +2945,13 @@ class FakeBab:
         self.amplitude_probes.append((client_id, region))
         if "refuse" in client_id:
             raise ClientError(f"the permission service refused the Amplitude service account {client_id}: Amplitude refused: invalid_client")
-        return {"ok": True, "subject": client_id, "region": region, "scope": "all:read"}
+        out = {"ok": True, "subject": client_id, "region": region, "scope": "all:read"}
+        if self.amplitude_projects is not None:
+            # bab 0.4.36: what the account can see, and a warning when that is nothing.
+            out["projects"] = self.amplitude_projects
+            if not self.amplitude_projects:
+                out["warnings"] = ["Amplitude shows this service account no projects, so agents will get empty answers."]
+        return out
 
     def mcp_identity(self, actor):
         return self.identity("mcp", actor)

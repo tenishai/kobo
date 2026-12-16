@@ -332,7 +332,10 @@
       },
       {
         onSuccess: (row) => {
-          toast.success(replacing ? `${row.name} replaced` : `${row.name} connected`, row.state_detail ?? undefined);
+          // Connected, and something about what it can reach needs a person: say that first.
+          const warned = row.spec?.warnings ?? [];
+          if (warned.length) toast.error(`${row.name} connected, with a warning`, warned.join(" "));
+          else toast.success(replacing ? `${row.name} replaced` : `${row.name} connected`, row.state_detail ?? undefined);
           const openPicker = form?.mode === "gcp" && gcpMode === "parent";
           form = null;
           // A folder or organization connects nothing by itself: the picker opens on it.
@@ -458,6 +461,8 @@
                     {#if i.spec.address}<span class="quiet addr">{i.spec.address}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
                     {#if i.spec.auth === AMPLITUDE_AUTH}<span class="addr">Data region: {amplitudeRegion(i).toUpperCase()}</span>{/if}
+                    <!-- Connected, and reaching nothing: what the permission service's check warned of. -->
+                    {#each i.spec.warnings ?? [] as warning (warning)}<span class="addr fail">{warning}</span>{/each}
                     {#if i.spec.auth === MCP_SERVER_AUTH}
                       <span class="addr">{toolsLine(i)}</span>
                       {#if i.spec.identity?.owner}<span class="quiet addr">Owner: {i.spec.identity.owner}</span>{/if}
