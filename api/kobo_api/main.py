@@ -46,6 +46,7 @@ from kobo_api import (
     cloud_identity,
     connected_checks,
     connected_wiring,
+    context_use,
     delivery,
     gateway_lane,
     gateway_prs,
@@ -920,6 +921,21 @@ class AdminModelChange(BaseModel):
     id: str = Field(min_length=1, max_length=300)
     enabled: bool
     label: str | None = Field(default=None, max_length=200)
+
+
+class AdminContextUse(BaseModel):
+    """One change to how long tasks are trimmed, from the admin panel. With
+    `model`, `size` is that model's limit in tokens as an admin typed it,
+    or None to take the typed-in limit off. With `agent`, `custom` False
+    puts it back on the room's percent and True sets its own. With neither,
+    `percent` is the room's."""
+
+    model_config = ConfigDict(extra="forbid")
+    agent: str | None = Field(default=None, max_length=120)
+    custom: bool = True
+    percent: int | None = None
+    model: str | None = Field(default=None, max_length=300)
+    size: int | None = None
 
 
 class AdminSpendLimit(BaseModel):
@@ -4770,6 +4786,75 @@ def create_app(
         if not missed:
             return None
         return f"Renamed. Still under the old name: {' and '.join(missed)}. Rename it back and again to retry."
+
+
+    def _sync_context(only: str | None) -> None:
+        """After a save: bring the agents it reached in step, one commit
+        and one restart each. Its own session, after the answer went out."""
+        clients = app.state.clients
+        github = getattr(clients, "github", None) if clients is not None else None
+        if github is None:
+            return
+        session = app.state.session_factory()
+        try:
+            sizes = context_use.read_sizes(session, app.state.config, clients)
+            out = context_use.sync(session, github, sizes, only=only)
+            if out["written"] or out["failed"]:
+                log.warning("long tasks: bounds written for %d agent(s), %d failed", out["written"], out["failed"])
+        except Exception:
+            session.rollback()
+            log.exception("long tasks: could not bring agents in step after a save")
+        finally:
+            session.close()
+
+    @app.get("/api/admin/context")
+    def admin_context(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The Usage pane's long tasks table: the percent of its model's
+        limit at which an agent's long task is trimmed, for the room and
+        for each agent, and the limit of each model an agent runs."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        sizes = context_use.read_sizes(session, app.state.config, app.state.clients)
+        return JSONResponse(context_use.view(session, sizes))
+
+    @app.put("/api/admin/context")
+    def admin_put_context(
+        payload: AdminContextUse, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Set the room's percent, one agent's, or a model's limit. The room
+        keeps what was asked and then writes it into each agent it reaches,
+        after this answers: `restarting` names those agents, which restart
+        once each."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        only: str | None = None
+        try:
+            if payload.model is not None:
+                event_id = context_use.set_size(session, payload.model.strip(), payload.size, actor=actor, request=request)
+            elif payload.agent is not None:
+                agent = session.query(Agent).filter_by(name=payload.agent).one_or_none()
+                if agent is None:
+                    return JSONResponse({"error": f"there is no agent {payload.agent!r}"}, status_code=404)
+                event_id = context_use.set_agent(
+                    session, agent, custom=payload.custom, percent=payload.percent, actor=actor, request=request,
+                )
+                only = agent.name
+            else:
+                event_id = context_use.set_room(session, payload.percent, actor=actor, request=request)
+        except context_use.BadSetting as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        admin_store.mark_landed(session, event_id, landed=admin_store.LANDED_APPLIED, detail="kept by the room")
+        session.commit()
+        sizes = context_use.read_sizes(session, app.state.config, app.state.clients)
+        restarting = [agent.name for agent, _ in context_use.out_of_step(session, sizes, only=only)]
+        if restarting:
+            background_tasks.add_task(_sync_context, only)
+        return JSONResponse({"restarting": restarting})
 
     @app.get("/api/admin/groups")
     def admin_groups(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
@@ -12768,6 +12853,10 @@ def create_app(
         cfg: Config = app.state.config
         model_id = body.model.strip()
         clients = app.state.clients
+        # The bounds on a long task follow the model's limit, so they move
+        # in the same commit (`kobo_api.context_use`). None leaves the
+        # bundle's own alone: the nightly pass puts them right.
+        bounds: tuple[tuple[int, int] | None] | None = None
         if model_providers.gateway_on(cfg):
             # Through the room's model gateway (kobo#390): the model block in
             # the agent's bundle is rewritten to the gateway, a key is minted
@@ -12789,6 +12878,12 @@ def create_app(
                 return JSONResponse({"error": refusal}, status_code=409)
             try:
                 known = room_models.all_entries(session)
+                plan = context_use.plan_for(
+                    agent, context_use.room_percent(session), context_use.read_sizes(session, cfg, clients),
+                    model_id=model_id,
+                )
+                if plan.off not in (context_use.OFF_UNREAD, context_use.OFF_OWN_CODE):
+                    bounds = (plan.limits,)
                 issued = model_providers.deliver_models_key(
                     clients, cfg, agent, models=model_providers.key_models(entries, rows, known, model_id),
                     acting_email=getattr(request.state, "iap_email", None) or agent.created_by,
@@ -12798,7 +12893,7 @@ def create_app(
                     clients.github, clients.gojira, repo=agent.repo_full_name, gojira_app_id=agent.gojira_app_id,
                     agent_name=agent.name, config=cfg,
                     gateway_model=model_providers.gateway_model_for(known, model_id),
-                    kubectl=clients.kubectl, issued=issued,
+                    kubectl=clients.kubectl, issued=issued, context=bounds,
                 )
             except ClientError as exc:
                 return _lane_failed("model change", agent, exc, AGENT_FILES_UNREACHABLE)
@@ -12840,6 +12935,8 @@ def create_app(
 
         previous = agent.model_id
         agent.model_id = model_id
+        if bounds is not None:
+            agent.context_written = context_use.record(bounds[0])
         audit.record(
             session, request=request, action="agent.model.change", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, summary=f"{audit.who(request)} moved agent {agent.name} to {choice.label}",

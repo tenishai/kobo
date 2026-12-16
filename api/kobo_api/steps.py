@@ -47,6 +47,7 @@ import yaml
 
 from kobo_api import (
     audit,
+    context_use,
     delivery,
     gateway_lane,
     github_access,
@@ -93,6 +94,7 @@ from kobo_api.composer import (
     effective_colleague_mode,
     update_agent_yaml_allow,
     update_agent_yaml_ask,
+    update_agent_yaml_context,
     update_agent_yaml_memory,
     validate_agent_yaml,
 )
@@ -1063,6 +1065,16 @@ class RepoStep:
         born_asking = may_ask(agent, spec.runtime_image)
         if born_asking:
             update_agent_yaml_ask(compose_dir / "bundle", on=True)
+        # And with a long task bounded, where the room knows its model's
+        # limit and the runtime trims (`kobo_api.context_use`). A model
+        # gateway that does not answer just now costs the birth nothing:
+        # the nightly pass writes the bounds.
+        born_bounded = context_use.plan_for(
+            agent, context_use.room_percent(ctx.session),
+            context_use.read_sizes(ctx.session, config, ctx.clients), runtime_image=spec.runtime_image,
+        ).limits
+        if born_bounded is not None:
+            update_agent_yaml_context(compose_dir / "bundle", limits=born_bounded)
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1093,6 +1105,7 @@ class RepoStep:
         agent.built_runtime_image = spec.runtime_image
         agent.memory_on = born_with_memory
         agent.asks_people = born_asking
+        agent.context_written = context_use.record(born_bounded)
         if born_people is not None:
             agent.memory_people = people_record(born_people)
         if starter is not None:

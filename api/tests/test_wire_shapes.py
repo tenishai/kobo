@@ -6324,3 +6324,74 @@ def test_an_agent_always_gets_a_portrait(tmp_path):
     assert len(down.prompts) == 1
     assert Image.open(io.BytesIO(picture)).size == (512, 512)
     assert [call for call in blocked_github.calls if "avatar" in call] == []
+
+
+def test_a_long_task_is_trimmed_at_a_share_of_the_models_limit(tmp_path):
+    """Wire shape and data integrity: an admin sets the share of its model's
+    limit at which an agent's long task is trimmed, for the room or for one
+    agent. The room writes it into the agent's bundle as two counts of
+    tokens, the trim and a stop above it, once it knows the model's limit:
+    from the model gateway, or typed in. An agent whose model has no known
+    limit, or whose runtime does not trim, carries nothing and says why; a
+    model gateway that does not answer changes nothing."""
+    from kobo_api import room_models
+
+    runtime = "registry.example/agents/daedalus-runtime:v0.15.0"
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path / "tree"))
+    gateway = FakeModelsGateway()
+    client, headers, session_factory = _models_room(tmp_path / "room", gateway=gateway, github=github)
+    with session_factory() as session:
+        for name, built in (("clio", runtime), ("older", runtime.replace("0.15.0", "0.11.0"))):
+            session.add(Agent(
+                name=name, persona="helpful-generalist", model_id=OLD_MODEL, status=AgentStatus.READY,
+                repo_full_name=f"acme/agent-{name}", built_runtime_image=built,
+            ))
+        session.commit()
+        asked_as = model_providers.gateway_model_for(room_models.all_entries(session), OLD_MODEL)
+    view = lambda: client.get("/api/admin/context", headers=headers).json()
+    line = lambda name: next(a for a in view()["agents"] if a["agent"] == name)
+    put = lambda **body: client.put("/api/admin/context", headers=headers, json=body)
+
+    def bounds():
+        tools = yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]
+        return tools["compact"]["at_tokens"], tools["context_tokens"]
+
+    # Nobody knows the model's limit yet: nothing is written, and each line says why.
+    assert (view()["room"], view()["lowest"], view()["highest"], view()["stop"]) == (65, 30, 80, 90)
+    assert line("clio") == {"agent": "clio", "custom": False, "percent": 65, "model": OLD_MODEL, "size": None,
+                            "off": "size", "in_force": True}
+    assert line("older")["off"] == "runtime"
+    assert put(percent=70).json() == {"restarting": []} and github.push_count == 0
+
+    # The model gateway reports the limit: the room's share of it goes into the bundle, once.
+    gateway.add_model(model_name=asked_as, model_id="m1", litellm_params={}, model_info={"max_input_tokens": 1_000_000})
+    assert (line("clio")["size"], line("clio")["off"], line("clio")["in_force"]) == (1_000_000, None, False)
+    assert view()["models"] == [{"id": OLD_MODEL, "label": view()["models"][0]["label"], "size": 1_000_000, "source": "gateway"}]
+    assert put(percent=65).json() == {"restarting": ["clio"]}
+    assert bounds() == (650_000, 900_000) and line("clio")["in_force"] is True and github.push_count == 1
+
+    # An agent's own share wins over the room's, and goes back to it.
+    assert put(agent="clio", percent=50).json() == {"restarting": ["clio"]} and bounds() == (500_000, 900_000)
+    assert put(percent=80).json() == {"restarting": []} and line("clio")["custom"] is True
+    assert put(agent="clio", custom=False).json() == {"restarting": ["clio"]} and bounds() == (800_000, 900_000)
+    assert put(percent=81).status_code == 422 and put(percent=29).status_code == 422
+    assert put(agent="nobody", percent=50).status_code == 404
+
+    # A typed-in limit wins over what the model gateway reports.
+    assert put(model=OLD_MODEL, size=200_000).json() == {"restarting": ["clio"]} and bounds() == (160_000, 180_000)
+    assert view()["models"][0]["source"] == "typed"
+
+    # A model gateway that does not answer: the room cannot say, and nothing moves.
+    pushes = github.push_count
+    gateway.fails = True
+    assert put(model=OLD_MODEL, size=None).json() == {"restarting": []}
+    assert line("clio")["off"] == "unread" and view()["gateway_answered"] is False and github.push_count == pushes
+    gateway.fails = False
+    assert line("clio")["in_force"] is False
+    with session_factory() as session:
+        summaries = [r.summary for r in session.query(AuditLog).filter(AuditLog.action == "context_use.set").order_by(AuditLog.id)]
+    assert summaries[:3] == [
+        "Set the room's long tasks to be trimmed at 70% of the model's limit",
+        "Set the room's long tasks to be trimmed at 65% of the model's limit",
+        "Set clio's long tasks to be trimmed at 50% of the model's limit",
+    ]

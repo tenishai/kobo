@@ -7,6 +7,7 @@
   import { formatCost, formatCount } from "../../lib/api";
   import { formatHash } from "../../lib/router.svelte";
   import { roomSpendQuery } from "../../lib/queries";
+  import LongTasks from "./LongTasks.svelte";
   import SpendLimits from "./SpendLimits.svelte";
 
   let days = $state(30);
@@ -94,6 +95,7 @@
     </p>
   {/if}
   <SpendLimits />
+  <LongTasks />
 </section>
 
 <style>

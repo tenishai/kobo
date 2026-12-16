@@ -176,6 +176,9 @@ import {
   fetchSpendLimits,
   putSpendLimit,
   type SpendLimitChange,
+  fetchContextUse,
+  putContextUse,
+  type ContextUseChange,
   type AuditAgentsFilters,
   type AuditFilters,
   fetchAdminAudit,
@@ -984,6 +987,27 @@ export function putSpendLimitMutation(queryClient: QueryClient) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "spend", "limits"] });
       queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
+  };
+}
+
+/** How long tasks are trimmed. Key: ["admin", "context"]. A save reads it
+ * again, now and a little later: the agents it reached restart after the
+ * save answers. */
+export function contextUseQuery() {
+  return queryOptions({
+    queryKey: ["admin", "context"] as const,
+    queryFn: fetchContextUse,
+    staleTime: 30_000,
+  });
+}
+
+export function putContextUseMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (change: ContextUseChange) => putContextUse(change),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "context"] });
+      setTimeout(() => queryClient.invalidateQueries({ queryKey: ["admin", "context"] }), 20_000);
     },
   };
 }

@@ -1920,6 +1920,55 @@ def update_agent_yaml_memory_revision(bundle_dir: Path, *, revision: str) -> Non
     agent_yaml_path.write_text(updated)
 
 
+def update_agent_yaml_context(bundle_dir: Path, *, limits: tuple[int, int] | None) -> bool:
+    """Bound how much of its model's limit a long task may fill, in an
+    already-composed `bundle_dir/agent.yaml`, or take the bound away.
+    Returns whether the file changed; nothing else in the tools block moves.
+
+    `limits` is `(trim at, stop at)` in input tokens of one model call. The
+    first is the runtime's `tools.compact.at_tokens`: a call whose prompt
+    reaches it has its oldest tool results cut to one line each before the
+    next call. The second is `tools.context_tokens`: a call that reaches it
+    ends the task with the agent's best answer from what it has. Any other
+    key a hand wrote under `compact` is kept.
+
+    None takes both out. It has nothing to take out of a file that is
+    missing, does not parse or has no tools section, and leaves that alone;
+    a pair to write raises `ClientError` on such a file. Either raises when
+    the section is laid out in a way the room cannot rewrite.
+    """
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+        data = yaml.safe_load(text)
+    except OSError as exc:
+        if limits is None:
+            return False
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    except yaml.YAMLError as exc:
+        if limits is None:
+            return False
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
+        if limits is None:
+            return False
+        raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    tools = dict(data["tools"])
+    if limits is None:
+        tools.pop("compact", None)
+        tools.pop("context_tokens", None)
+    else:
+        trim_at, stop_at = limits
+        compact = dict(tools["compact"]) if isinstance(tools.get("compact"), dict) else {}
+        compact["at_tokens"] = int(trim_at)
+        tools["compact"] = compact
+        tools["context_tokens"] = int(stop_at)
+    if tools == data["tools"]:
+        return False
+    _splice_tools_section(agent_yaml_path, text, tools)
+    return True
+
+
 # Matches the `model:` stanza's `max_tokens:` line anywhere in an already-
 # composed `agent.yaml` -- this module's own `_render_agent_yaml` always
 # renders `model:` as a block-style mapping (`id`, `max_tokens`, and `budget`

@@ -2069,6 +2069,61 @@ export async function putSpendLimit(change: SpendLimitChange): Promise<{ failed:
   return parse<{ failed: string[] }>(res);
 }
 
+/** One agent on the long tasks table. `percent` is the share of its model's
+ * limit at which a long task is trimmed: its own when `custom`, else the
+ * room's. `size` is the model's limit in tokens. `off` is why nothing is
+ * trimmed for it; `in_force: false` is a setting the agent has not
+ * restarted with yet. */
+export type ContextLine = {
+  agent: string;
+  custom: boolean;
+  percent: number;
+  model: string | null;
+  size: number | null;
+  off: "own_code" | "runtime" | "size" | "unread" | null;
+  in_force: boolean | null;
+};
+
+/** A model an agent runs, with its limit in tokens: reported by the model
+ * gateway, typed in by an admin, or not known (`size: null`). */
+export type ContextModel = { id: string; label: string; size: number | null; source: "gateway" | "typed" | null };
+
+/** How long tasks are trimmed. `room` covers every agent without a
+ * setting of its own; `lowest` and `highest` bound what can be saved;
+ * `stop` is the share at which a task ends with what it has. */
+export type ContextUse = {
+  room: number;
+  lowest: number;
+  highest: number;
+  stop: number;
+  agents: ContextLine[];
+  models: ContextModel[];
+  gateway_answered: boolean;
+};
+
+export async function fetchContextUse(): Promise<ContextUse> {
+  const res = await fetch("/api/admin/context");
+  return parse<ContextUse>(res);
+}
+
+/** `percent` alone sets the room's. With `agent`, `custom: false` puts it
+ * back on the room's. With `model`, `size` is its limit in tokens, and
+ * `size: null` takes a typed-in limit off. `restarting` names the agents
+ * that restart with the change. */
+export type ContextUseChange =
+  | { percent: number }
+  | { agent: string; custom: boolean; percent: number | null }
+  | { model: string; size: number | null };
+
+export async function putContextUse(change: ContextUseChange): Promise<{ restarting: string[] }> {
+  const res = await fetch("/api/admin/context", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parse<{ restarting: string[] }>(res);
+}
+
 /** The version half of an image ref: the tag when the ref has one, also
  * for `repo:tag@sha256:...`; the digest's first 12 hex for a digest-only
  * ref; `latest` for a bare repository (the card's rule,

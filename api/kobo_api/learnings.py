@@ -678,6 +678,7 @@ def run_nightly(app) -> None:
                 return
             _adopt_memory(session, app.state.clients)
             _adopt_ask(session, app.state.clients)
+            _sync_context(session, app.state.config, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
             _audit_prune(session, app.state.config)
@@ -714,6 +715,26 @@ def _adopt_memory(session, clients) -> None:
         return
     if out["updated"] or out["failed"]:
         log.warning("memory: people updated for %d agent(s), %d failed", out["updated"], out["failed"])
+
+
+def _sync_context(session, config, clients) -> None:
+    """Every agent's bundle carries the bounds on a long task that the
+    room's setting, its own and its model's limit come to
+    (`kobo_api.context_use.sync`). Fail-soft like the passes around it;
+    deferred import for the same reason."""
+    from kobo_api import context_use
+
+    github = getattr(clients, "github", None)
+    if github is None:
+        return
+    try:
+        out = context_use.sync(session, github, context_use.read_sizes(session, config, clients))
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("long tasks: nightly pass skipped: %s", exc)
+        return
+    if out["written"] or out["failed"]:
+        log.warning("long tasks: bounds written for %d agent(s), %d failed", out["written"], out["failed"])
 
 
 def _adopt_ask(session, clients) -> None:
