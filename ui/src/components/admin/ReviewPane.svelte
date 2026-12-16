@@ -41,7 +41,12 @@
         onSuccess: (results) => {
           const granted = results.filter((r) => r.status === "approved").length;
           const refused = results.flatMap((r) => Object.values(r.outcome ?? {})).filter((o) => o.startsWith("refused")).length;
-          toast.success(`${granted} approved`, refused ? `${refused} permission${refused === 1 ? "" : "s"} refused by the ceiling; open a row to see which.` : "The agents may borrow credentials for these now.");
+          if (granted === 0 && refused > 0) {
+            // Nothing landed: a success message here read as approved (kobo#658).
+            toast.error("Nothing was granted", `The connection does not allow ${refused === 1 ? "that permission" : "those permissions"}. Open the row to see why.`);
+          } else {
+            toast.success(`${granted} approved`, refused ? `${refused} permission${refused === 1 ? " was" : "s were"} not granted; open a row to see why.` : "The agents may borrow credentials for these now.");
+          }
           ticked = [];
         },
         onError: (err: unknown) => toast.error("Could not decide", errorMessage(err, "Try again.")),
