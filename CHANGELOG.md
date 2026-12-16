@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.107] - 2026-12-16
+
 ### Added
 
 - **An owner sets where their agent's long tasks are trimmed, on the agent's page.** The
