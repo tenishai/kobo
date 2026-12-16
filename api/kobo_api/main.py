@@ -923,6 +923,15 @@ class AdminModelChange(BaseModel):
     label: str | None = Field(default=None, max_length=200)
 
 
+class AgentContextUse(BaseModel):
+    """Where one agent's long tasks are trimmed, from its own page: `custom`
+    True with its own `percent`, or False to follow the room's."""
+
+    model_config = ConfigDict(extra="forbid")
+    custom: bool
+    percent: int | None = None
+
+
 class AdminContextUse(BaseModel):
     """One change to how long tasks are trimmed, from the admin panel. With
     `model`, `size` is that model's limit in tokens as an admin typed it,
@@ -4855,6 +4864,54 @@ def create_app(
         if restarting:
             background_tasks.add_task(_sync_context, only)
         return JSONResponse({"restarting": restarting})
+
+    @app.get("/api/agents/{name}/context")
+    def agent_context(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The agent page's long tasks row: the percent of its model's limit
+        at which this agent's long task is trimmed, its own or the room's,
+        and what that comes to in tokens."""
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return agent
+        sizes = context_use.read_sizes(session, app.state.config, app.state.clients)
+        return JSONResponse(context_use.agent_view(session, agent, sizes))
+
+    @app.put("/api/agents/{name}/context")
+    def set_agent_context(
+        name: str, payload: AgentContextUse, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Give this agent its own percent, or put it back on the room's.
+        The same setting an admin edits under Usage, from the agent's own
+        page: owner or operator, READY, and an agent whose files the room
+        writes. The room keeps it, then writes it into the agent's files
+        after this answers; `restarting` says whether the agent restarts."""
+        agent = _ready_agent_or_error(
+            session, request, name, not_ready_message="agent is not ready for this change yet"
+        )
+        if isinstance(agent, JSONResponse):
+            return agent
+        blocked = _room_edits_this_agent_or_409(agent)
+        if blocked is not None:
+            return blocked
+        gate = _owner_or_operator_or_403(agent, request)
+        if gate is not None:
+            return gate
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            event_id = context_use.set_agent(
+                session, agent, custom=payload.custom, percent=payload.percent, actor=actor, request=request,
+            )
+        except context_use.BadSetting as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        admin_store.mark_landed(session, event_id, landed=admin_store.LANDED_APPLIED, detail="kept by the room")
+        session.commit()
+        sizes = context_use.read_sizes(session, app.state.config, app.state.clients)
+        restarting = bool(context_use.out_of_step(session, sizes, only=agent.name))
+        if restarting:
+            background_tasks.add_task(_sync_context, agent.name)
+        return JSONResponse({**context_use.agent_view(session, agent, sizes), "restarting": restarting})
 
     @app.get("/api/admin/groups")
     def admin_groups(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008

@@ -6377,6 +6377,18 @@ def test_a_long_task_is_trimmed_at_a_share_of_the_models_limit(tmp_path):
     assert put(percent=81).status_code == 422 and put(percent=29).status_code == 422
     assert put(agent="nobody", percent=50).status_code == 404
 
+    # The same setting from the agent's own page: its line with the room's beside it, and the counts it comes to.
+    own = lambda **body: client.put("/api/agents/clio/context", headers=headers, json=body)
+    assert client.get("/api/agents/clio/context", headers=headers).json() == {
+        "agent": "clio", "custom": False, "percent": 80, "model": OLD_MODEL, "size": 1_000_000, "off": None,
+        "in_force": True, "room": 80, "lowest": 30, "highest": 80, "stop": 90, "trim_at": 800_000, "stop_at": 900_000,
+    }
+    saved = own(custom=True, percent=40).json()
+    assert (saved["restarting"], saved["custom"], saved["trim_at"]) == (True, True, 400_000) and bounds() == (400_000, 900_000)
+    assert own(custom=True, percent=85).status_code == 422 and own(custom=True).status_code == 422
+    assert own(custom=False).json()["percent"] == 80 and bounds() == (800_000, 900_000)
+    assert client.put("/api/agents/older/context", headers=headers, json={"custom": True, "percent": 40}).json()["restarting"] is False
+
     # A typed-in limit wins over what the model gateway reports.
     assert put(model=OLD_MODEL, size=200_000).json() == {"restarting": ["clio"]} and bounds() == (160_000, 180_000)
     assert view()["models"][0]["source"] == "typed"

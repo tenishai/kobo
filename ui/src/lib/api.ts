@@ -2124,6 +2124,37 @@ export async function putContextUse(change: ContextUseChange): Promise<{ restart
   return parse<{ restarting: string[] }>(res);
 }
 
+/** One agent's long tasks setting, for its own page: its line, the room's
+ * share beside it, and what the share comes to in tokens on its model
+ * (`null` where nothing is trimmed). */
+export type AgentContextUse = ContextLine & {
+  room: number;
+  lowest: number;
+  highest: number;
+  stop: number;
+  trim_at: number | null;
+  stop_at: number | null;
+};
+
+export async function fetchAgentContextUse(name: string): Promise<AgentContextUse> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/context`);
+  return parse<AgentContextUse>(res);
+}
+
+/** `custom: false` puts the agent back on the room's share. `restarting`
+ * is whether the agent restarts with the change. */
+export async function putAgentContextUse(
+  name: string,
+  change: { custom: boolean; percent: number | null },
+): Promise<AgentContextUse & { restarting: boolean }> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/context`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parse<AgentContextUse & { restarting: boolean }>(res);
+}
+
 /** The version half of an image ref: the tag when the ref has one, also
  * for `repo:tag@sha256:...`; the digest's first 12 hex for a digest-only
  * ref; `latest` for a bare repository (the card's rule,

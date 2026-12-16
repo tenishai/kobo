@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An owner sets where their agent's long tasks are trimmed, on the agent's page.** The
+  share of the model's limit was an admin setting only, under Usage. The Harness tab's Model
+  and runtime section now has a Long tasks row: the share in force, what it comes to in
+  tokens on the agent's model, and whether it is the room's or the agent's own. The agent's
+  owner or an operator presses Edit to give the agent its own share (30 to 80) or put it back
+  on the room's (`GET` and `PUT /api/agents/{name}/context`). Same setting, same bounds and
+  the same one restart as the admin table, which shows the change. An agent that runs its own
+  code has no row.
+
 ## [0.3.106] - 2026-12-16
 
 ### Added

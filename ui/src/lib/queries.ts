@@ -178,6 +178,8 @@ import {
   type SpendLimitChange,
   fetchContextUse,
   putContextUse,
+  fetchAgentContextUse,
+  putAgentContextUse,
   type ContextUseChange,
   type AuditAgentsFilters,
   type AuditFilters,
@@ -1008,6 +1010,31 @@ export function putContextUseMutation(queryClient: QueryClient) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "context"] });
       setTimeout(() => queryClient.invalidateQueries({ queryKey: ["admin", "context"] }), 20_000);
+    },
+  };
+}
+
+/** One agent's long tasks setting, on its own page. A save changes the
+ * admin table too, and the agent restarts a little later, so both are
+ * read again now and once more after the restart. */
+export function agentContextUseQuery(name: string) {
+  return queryOptions({
+    queryKey: ["agents", name, "context"] as const,
+    queryFn: () => fetchAgentContextUse(name),
+    staleTime: 30_000,
+  });
+}
+
+export function putAgentContextUseMutation(queryClient: QueryClient, name: string) {
+  const again = () => {
+    queryClient.invalidateQueries({ queryKey: ["agents", name, "context"] });
+    queryClient.invalidateQueries({ queryKey: ["admin", "context"] });
+  };
+  return {
+    mutationFn: (change: { custom: boolean; percent: number | null }) => putAgentContextUse(name, change),
+    onSuccess: () => {
+      again();
+      setTimeout(again, 20_000);
     },
   };
 }

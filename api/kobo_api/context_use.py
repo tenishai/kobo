@@ -315,6 +315,29 @@ def set_size(session: Session, model_id: str, size: int | None, *, actor: str, r
     return event.id
 
 
+def _line(agent: Agent, room: int, plan: Plan) -> dict[str, Any]:
+    """One agent's line: its percent, its model's limit, why it carries
+    nothing (`off`), and whether its bundle carries what it should."""
+    return {
+        "agent": agent.name, "custom": bool(agent.context_percent_custom), "percent": percent_for(agent, room),
+        "model": agent.model_id, "size": plan.size, "off": plan.off,
+        "in_force": None if plan.off == OFF_UNREAD or plan.off == OFF_OWN_CODE else plan.limits == written(agent),
+    }
+
+
+def agent_view(session: Session, agent: Agent, sizes: Sizes) -> dict[str, Any]:
+    """What the agent's own page shows: its line, the room's percent beside
+    it, the bounds a percent may take, and the two counts of tokens it comes
+    to on this agent's model (None where it carries nothing)."""
+    room = room_percent(session)
+    plan = plan_for(agent, room, sizes)
+    trim_at, stop_at = plan.limits or (None, None)
+    return {
+        **_line(agent, room, plan), "room": room, "lowest": LOWEST, "highest": HIGHEST, "stop": STOP_PERCENT,
+        "trim_at": trim_at, "stop_at": stop_at,
+    }
+
+
 def view(session: Session, sizes: Sizes) -> dict[str, Any]:
     """What the admin panel's long tasks table shows: the room's percent,
     one line per agent, and the limit of each model an agent runs.
@@ -324,11 +347,7 @@ def view(session: Session, sizes: Sizes) -> dict[str, Any]:
     lines, models = [], {}
     for agent in session.query(Agent).order_by(Agent.name).all():
         plan = plan_for(agent, room, sizes)
-        lines.append({
-            "agent": agent.name, "custom": bool(agent.context_percent_custom), "percent": percent_for(agent, room),
-            "model": agent.model_id, "size": plan.size, "off": plan.off,
-            "in_force": None if plan.off == OFF_UNREAD or plan.off == OFF_OWN_CODE else plan.limits == written(agent),
-        })
+        lines.append(_line(agent, room, plan))
         if agent.model_id and plan.off != OFF_OWN_CODE and agent.model_id not in models:
             size, source = sizes.of(agent.model_id)
             models[agent.model_id] = {
