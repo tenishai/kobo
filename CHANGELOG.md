@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.105] - 2026-12-16
+
 ### Changed
 
 - **A room with no GitHub organization bootstraps.** With `github_org: ""` (the stack
