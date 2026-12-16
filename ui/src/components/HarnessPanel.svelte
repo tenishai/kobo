@@ -53,6 +53,7 @@
   import AgentToAgentPanel from "./AgentToAgentPanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import LongTaskSetting from "./LongTaskSetting.svelte";
   import ModelUsePanel from "./ModelUsePanel.svelte";
   import SkillsPanel from "./SkillsPanel.svelte";
   import GuardrailsPanel from "./GuardrailsPanel.svelte";
@@ -373,6 +374,13 @@
               </dd>
               <dt>Runtime</dt>
               <dd class="harness__ref">{runtimeImage ?? "Not reported."}</dd>
+              {#if !connected}
+                <!-- Where a long task is trimmed: the room's share of the
+                     model's limit, or this agent's own. Same gate as the
+                     model row. An agent that runs its own code has none. -->
+                <dt>Long tasks</dt>
+                <dd><LongTaskSetting {agentName} canEdit={canChangeModel} {frozen} /></dd>
+              {/if}
               {#if colleagueMode && !connected}
                 <dt>Asks other agents</dt>
                 <dd>
