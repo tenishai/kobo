@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The Amplitude connect sheet and the guide say how to give the service account its
+  projects.** A new Amplitude service account can see no project until an admin assigns
+  some, and the room's check at connect passes without any, so an agent's Amplitude tools
+  answered with empty lists and no error. The sheet's note and the guide's Integrations
+  paragraph now give the step: Settings, Members & Groups, the row named SA: and the
+  account's name, Manage Project Access, the projects, Viewer.
+
 ## [0.3.105] - 2026-12-16
 
 ### Changed

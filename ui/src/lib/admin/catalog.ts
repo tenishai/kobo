@@ -186,7 +186,7 @@ export const CATALOG: CatalogEntry[] = [
       { key: "CLIENT_SECRET", label: "Service account client secret", secret: true },
       { key: "region", label: "Data region", secret: false, choices: AMPLITUDE_REGIONS.map((r) => ({ value: r, label: r.toUpperCase() })) },
     ],
-    note: "Make the service account in Amplitude's organization settings, in the data region you pick here. It reads and never changes anything, and every agent shares it: Amplitude's own log shows the service account, and the room's audit shows which agent asked. A room holds one connection for each data region: add Amplitude again for the other one.",
+    note: "Make the service account in Amplitude's organization settings, in the data region you pick here. Then give it projects, or it sees nothing: in Amplitude, Settings, Members & Groups, tick SA: and its name, Manage Project Access, pick the projects, Viewer. It only reads, and every agent shares it: Amplitude's log shows the service account, the room's audit shows which agent asked. One connection per data region: add Amplitude again for the other.",
   },
   {
     id: MCP_SERVER, name: "MCP server", summary: "Any MCP server, yours or a vendor's, at its HTTPS address.", auth: "mcp_server",
