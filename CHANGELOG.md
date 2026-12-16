@@ -14,6 +14,14 @@ All notable changes to kobo are documented here. The format follows
   the personas and exits 0. Before, both repository steps failed and the installer's setup
   step stopped. With no organization, both buckets must be named in the config.
 
+### Fixed
+
+- **Review says so when an approval granted nothing.** Approving a request the permission
+  service then refused (a permission the connection does not allow) answered with a success
+  message, "0 approved", which read as approved. It now says "Nothing was granted" and points
+  at the row, which carries the reason. The cause of the most common case, a permission added
+  to the catalogue after the connection was made, is fixed in the permission service.
+
 ## [0.3.104] - 2026-12-11
 
 ### Added
