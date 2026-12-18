@@ -29,7 +29,7 @@ from kobo_api import audit, delivery
 from kobo_api.agent_memory import known_at_least
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_ask
-from kobo_api.kinds import KIND_DIRECTORY, is_connected
+from kobo_api.kinds import writes_after_birth
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
 
@@ -41,8 +41,10 @@ ASK_MIN_RUNTIME = (0, 15, 0)
 
 def writes_bundle(agent) -> bool:
     """Whether the room writes `agent`'s bundle after birth: not for an agent
-    that runs its team's own code, and not for one that lives in a folder."""
-    return not is_connected(agent) and getattr(agent, "kind", None) != KIND_DIRECTORY
+    that runs its team's own code, not for one that lives in a folder, and
+    not yet for one the deploy platform runs from a contract
+    (`kobo_api.kinds.writes_after_birth`)."""
+    return writes_after_birth(agent)
 
 
 def may_ask(agent, runtime_image: str | None) -> bool:

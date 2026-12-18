@@ -394,7 +394,12 @@ class Config(BaseModel):
     # `directory_reload_url` with `{"name", "path"}` when set, otherwise a
     # `.ready` marker file in the agent's folder for a watcher. Destroy for
     # that kind removes the folder and the directory listing, never a
-    # namespace or a repository.
+    # namespace or a repository. `gojira` (issue #655, a room with no GitHub
+    # organization) composes the bundle, publishes it to `bundle_registry` and
+    # sends the deploy platform the agent's contract (`gojira_url`, on
+    # `gojira_cluster`); the platform runs `runtime_image` on it in the
+    # agent's own namespace, and destroy deletes the platform's app. Needs
+    # `bundle_registry`.
     delivery_backend: str = "deployed"
     directory_root: str = ""
     directory_reload_url: str = ""
@@ -899,12 +904,14 @@ class Config(BaseModel):
 
     @model_validator(mode="after")
     def _delivery_backend_is_known_and_a_directory_has_a_root(self) -> Config:
-        if self.delivery_backend not in ("deployed", "directory"):
+        if self.delivery_backend not in ("deployed", "directory", "gojira"):
             raise ValueError(
-                f"delivery_backend must be 'deployed' or 'directory', not {self.delivery_backend!r}"
+                f"delivery_backend must be 'deployed', 'directory' or 'gojira', not {self.delivery_backend!r}"
             )
         if self.delivery_backend == "directory" and not self.directory_root:
             raise ValueError("delivery_backend: directory needs directory_root (where agent folders go)")
+        if self.delivery_backend == "gojira" and not self.bundle_registry:
+            raise ValueError("delivery_backend: gojira needs bundle_registry (where the agent's files are published)")
         return self
 
     @model_validator(mode="after")

@@ -66,6 +66,7 @@ from kobo_api.avatars import (
 from kobo_api.bab import ROOM_ACTOR as BAB_ROOM_ACTOR
 from kobo_api.catalog import _DESCRIPTION_HEADER_RE
 from kobo_api.clients import (
+    MODEL_ACCESS_ROLE,
     CabalError,
     ClientError,
     GojiraConflict,
@@ -99,7 +100,12 @@ from kobo_api.composer import (
     validate_agent_yaml,
 )
 from kobo_api.config import Config, vertex_location_for
-from kobo_api.directory import sync_directory, sync_directory_from_path
+from kobo_api.directory import (
+    register_card,
+    served_card,
+    sync_directory,
+    sync_directory_from_path,
+)
 from kobo_api.guardrails import (
     GUARDRAILS_FILE,
     record_starter_rows,
@@ -110,6 +116,7 @@ from kobo_api.kinds import (
     KIND_CONNECTED,
     RUN_MODE_HEADLESS,
     is_connected,
+    is_contract,
     is_directory,
     owns_repo,
 )
@@ -1241,6 +1248,270 @@ class LoadStep:
             return f"running set told to load {ctx.agent.name}"
         (target / READY_MARKER).write_text(datetime.now(UTC).isoformat())
         return f"no reload URL configured; wrote {READY_MARKER} in {target} for a watcher"
+
+
+# --- The contract backend (issue #655): an agent with no repository ----------
+#
+# A room with no GitHub organization still makes agents. The bundle the
+# composer writes is published to the bundle registry, as it is for an agent
+# with a repository once the room runs on artifacts (#434), and the deploy
+# platform gets the agent's settings as a contract instead of reading them
+# from a gojira.yaml in a repository: the room's runtime image, the bundle,
+# the memory volume, the model environment, the Secrets the pod reads. The
+# platform copies the image, makes the pod's identity (the Vertex role for an
+# agent that reaches the model directly) and applies the render; a change to
+# the settings is the same contract sent again (`set_contract`), which the
+# platform provisions again. Destroy deletes the platform's app
+# (`kobo_api.destroy`), which takes the namespace with it.
+#
+# The platform's app row is the record: `agent.gojira_app_id`, as for every
+# deployed agent, and no `repo_full_name`.
+
+COMPOSE_DIR = "compose"
+"""Where a run composes a contract agent's files under its workdir."""
+
+
+def composed_bundle_dir(ctx: Ctx) -> Path:
+    """The bundle this pipeline run composed, for a step after the compose
+    that reads a file from it (the agent's card). A retry that starts after
+    the compose, on a pod that lost the workdir, has nothing to read here and
+    says so."""
+    bundle_dir = ctx.workdir / COMPOSE_DIR / "bundle"
+    if not bundle_dir.is_dir():
+        raise RuntimeError(
+            f"{ctx.agent.name}'s composed files are not on this pod any more; retry from the compose step"
+        )
+    return bundle_dir
+
+
+def agent_contract(agent: Agent, config: Config, *, secrets_from: list[str] | None = None) -> str:
+    """The settings the deploy platform runs a contract agent from: what
+    `_update_gojira_yaml` writes into a repository's gojira.yaml, as the text
+    the platform's API takes. `secrets_from` names the Secrets the pod must
+    have (the colleague pass, the model gateway key), delivered before the
+    contract that names them is sent. The pod's identity is the platform's to
+    make, so the contract asks for the model role instead of naming an
+    account, and the platform names the pod's service account itself."""
+    data: dict = {
+        "app": agent.name,
+        "class": WORKLOAD_CLASS_AGENT,
+        "image": agent.runtime_image or config.runtime_image,
+        "bundle_image": delivery.bundle_artifact(config.bundle_registry, agent.name),
+    }
+    _set_service_account_and_model_env(data, agent, config)
+    data.pop("service_account")
+    data["env"] = {
+        **delivery.runtime_env(agent.name, registry=config.bundle_registry, replica_bucket=config.memory_replica_bucket),
+        **data["env"],
+    }
+    if not gateway_on(config):
+        data["identity"] = {"gcp_roles": [MODEL_ACCESS_ROLE]}
+    data["data_mount"] = {"pvc": f"agent-{agent.name}-techne", "path": "/techne", "fs_group": TECHNE_FS_GROUP}
+    if secrets_from:
+        data["secrets_from"] = list(secrets_from)
+    data["secrets_from_optional"] = delivery.optional_secrets(agent.name)
+    return yaml.safe_dump(data, sort_keys=False)
+
+
+def contract_base_files(agent: Agent) -> dict[str, str]:
+    """The files beside the contract: the memory volume's claim, which the
+    platform applies with its render and never writes itself."""
+    return {"pvc.yaml": PVC_YAML_TEMPLATE.format(name=agent.name)}
+
+
+class ComposeBundleStep:
+    """RepoStep's counterpart for the contract backend: compose the same
+    bundle RepoStep would push, validate it, publish it to the bundle
+    registry under the agent's pointer. Nothing is created on GitHub."""
+
+    name = "compose"
+    label = "Compose the agent"
+
+    def run(self, ctx: Ctx) -> str:
+        agent = ctx.agent
+        config = ctx.config
+        storage = ctx.clients.storage
+        engine = ctx.session.get_bind()
+
+        persona_body, starter = _born_persona_and_rules(
+            config, _resolve_persona_body(config, storage, engine, agent)
+        )
+        staging_dir = ctx.workdir / "staging"
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        staged_skills = _stage_skills(storage, config, agent, staging_dir)
+        spec = BundleSpec(
+            name=agent.name,
+            persona_body=persona_body,
+            model_id=agent.model_id,
+            skills=staged_skills,
+            runtime_image=agent.runtime_image or config.runtime_image,
+            vertex_project=config.vertex_project,
+            vertex_location=vertex_location_for(config, agent.model_id),
+            team=agent.team or "shared",
+            group=agent.group_name,
+            purpose_tags=decode_tags(agent.purpose_tags),
+            cabal_url=config.cabal_url,
+            capability=agent.capability,
+            colleagues=_colleague_roster(ctx.session, agent),
+            memory_replica_bucket=config.memory_replica_bucket,
+            liminal_url=config.liminal_url,
+            archetype=agent.archetype,
+            colleague_mode=effective_colleague_mode(agent.colleague_mode),
+            models_gateway_url=config.models_gateway_url,
+            gateway_model=gateway_model_for(_model_entries(ctx.session), agent.model_id) if gateway_on(config) else None,
+            bundle_artifact=delivery.bundle_artifact(config.bundle_registry, agent.name),
+        )
+        compose_dir = ctx.workdir / COMPOSE_DIR
+        shutil.rmtree(compose_dir, ignore_errors=True)
+        compose(spec, compose_dir)
+        _write_starter_guardrails(compose_dir / "bundle", starter)
+        # Born as RepoStep's agents are (memory, asking a person, a bounded
+        # long task), each where the room can read it off the runtime.
+        born_with_memory = takes_memory_by_default(agent, spec.runtime_image)
+        born_people = people_for(ctx.session, agent, spec.runtime_image) if born_with_memory else None
+        if born_with_memory:
+            update_agent_yaml_memory(compose_dir / "bundle", on=True, people=born_people)
+        born_asking = may_ask(agent, spec.runtime_image)
+        if born_asking:
+            update_agent_yaml_ask(compose_dir / "bundle", on=True)
+        born_bounded = context_use.plan_for(
+            agent, context_use.room_percent(ctx.session),
+            context_use.read_sizes(ctx.session, config, ctx.clients), runtime_image=spec.runtime_image,
+        ).limits
+        if born_bounded is not None:
+            update_agent_yaml_context(compose_dir / "bundle", limits=born_bounded)
+        if not agent.skip_baseline and config.skills_repo:
+            _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
+        validate_agent_yaml(compose_dir / "bundle")
+
+        agent.built_runtime_image = spec.runtime_image
+        agent.memory_on = born_with_memory
+        agent.asks_people = born_asking
+        agent.context_written = context_use.record(born_bounded)
+        if born_people is not None:
+            agent.memory_people = people_record(born_people)
+        if starter is not None:
+            record_starter_rows(ctx.session, agent, starter)
+        ctx.session.commit()
+
+        pointer = delivery.publish_tree(compose_dir, agent.name)
+        return f"published {pointer}"
+
+
+def _wait_leaving_failed(gojira, app_id: int) -> None:
+    """After a run was asked for again, the platform's row can still read the
+    old run's terminal `failed` for a poll (the read-after-write race
+    OnboardStep absorbs); give the new run a bounded moment to show."""
+    for grace_poll in range(ONBOARD_REPROVISION_GRACE_POLLS):
+        if gojira.app_status(app_id).get("status") != "failed":
+            return
+        if grace_poll < ONBOARD_REPROVISION_GRACE_POLLS - 1:
+            _sleep(POLL_INTERVAL_S)
+    raise RuntimeError(
+        f"gojira app {app_id} is still 'failed' after its settings were sent again and "
+        f"{ONBOARD_REPROVISION_GRACE_POLLS} poll(s) of grace — the platform did not start the run"
+    )
+
+
+class ContractStep:
+    """OnboardStep's counterpart for the contract backend: send the agent's
+    settings to the deploy platform as a contract and wait for it to reach
+    `active`. The resume rules are OnboardStep's: a conflict with an app the
+    room never recorded is adopted only when the platform holds one under
+    this exact name with no repository; a recorded app stuck in `failed` is
+    sent its settings again, which runs the platform's provision again."""
+
+    name = "onboard"
+    label = "Deployment setup"
+
+    def run(self, ctx: Ctx) -> str:
+        agent = ctx.agent
+        config = ctx.config
+        gojira = ctx.clients.gojira
+        contract = agent_contract(agent, config)
+        base_files = contract_base_files(agent)
+
+        try:
+            app_id = gojira.create_contract_app(
+                name=agent.name, contract=contract, base_files=base_files,
+                cluster=config.gojira_cluster, namespace=agent.name,
+            )
+        except GojiraConflict as exc:
+            if agent.gojira_app_id is None:
+                found = gojira.find_contract_app(name=agent.name)
+                if found is None:
+                    raise RuntimeError(
+                        f"the deploy platform already has an app named {agent.name!r} that is not "
+                        f"the room's to adopt: {exc}"
+                    ) from exc
+                log.info("onboard: adopting platform app %s for agent %s (a prior run created it "
+                         "and did not record it)", found, agent.name)
+                agent.gojira_app_id = found
+                ctx.session.commit()
+            app_id = agent.gojira_app_id
+            if gojira.app_status(app_id).get("status") == "failed":
+                gojira.set_contract(app_id, contract=contract, base_files=base_files)
+                _wait_leaving_failed(gojira, app_id)
+        else:
+            agent.gojira_app_id = app_id
+            # Committed now: `_wait_active` runs for minutes, and a crash inside
+            # it must not forget the id.
+            ctx.session.commit()
+
+        return _wait_active(ctx, app_id)
+
+
+class ContractWireStep:
+    """WireStep's counterpart for the contract backend. The Secrets the pod
+    must have are delivered into its namespace first (the colleague pass
+    when the switchboard is on, the model gateway key when the gateway is),
+    then the contract naming them is sent, and the platform's provision
+    rolls the agent onto them. The namespace exists by now: ContractStep
+    waited for the platform's first deploy. A room with neither has nothing
+    to wire and only confirms the app is active."""
+
+    name = "wire"
+    label = "Deploy wiring"
+
+    def run(self, ctx: Ctx) -> str:
+        agent = ctx.agent
+        config = ctx.config
+        gojira = ctx.clients.gojira
+        secrets_from: list[str] = []
+        if cabal_enabled(config) and ctx.clients.cabal is not None:
+            deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, agent, ctx.clients.sero)
+            secrets_from.append(f"{agent.name}-cabal")
+        if gateway_on(config) and ctx.clients.models_gateway is not None:
+            deliver_models_key(
+                ctx.clients, config, agent,
+                models=key_models(
+                    _offered_entries(ctx.session, config), _integration_rows(ctx.session),
+                    _model_entries(ctx.session), agent.model_id,
+                ),
+                acting_email=agent.created_by,
+                spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
+            )
+            secrets_from.append(models_secret_name(agent.name))
+        if not secrets_from:
+            _wait_active(ctx, agent.gojira_app_id)
+            return "nothing to wire; app active"
+        gojira.set_contract(agent.gojira_app_id, contract=agent_contract(agent, config, secrets_from=secrets_from))
+        _wait_leaving_active(gojira, agent.gojira_app_id)
+        return _wait_active(ctx, agent.gojira_app_id)
+
+
+def _wait_leaving_active(gojira, app_id: int) -> None:
+    """After a contract is sent, the platform provisions in the background and
+    its row can still read the last run's `active` for a moment. Wait a
+    bounded moment for the new run to show, so the wait that follows is on
+    it and not on the run before; a platform that marks the row at once
+    costs this nothing. Never raises: a run too quick to catch is a run that
+    finished."""
+    for grace_poll in range(ONBOARD_REPROVISION_GRACE_POLLS):
+        if gojira.app_status(app_id).get("status") != "active":
+            return
+        if grace_poll < ONBOARD_REPROVISION_GRACE_POLLS - 1:
+            _sleep(POLL_INTERVAL_S)
 
 
 class ConnectStep:
@@ -3565,6 +3836,14 @@ class DirectoryStep:
             sync_directory_from_path(
                 ctx.clients.cabal, ctx.config, ctx.agent, agent_directory(ctx.config, ctx.agent.name) / "bundle"
             )
+        elif is_contract(ctx.agent):
+            # No repository (#655): the running agent serves its card, and the
+            # files this run composed are the fallback while it is not up yet.
+            card = served_card(ctx.config, ctx.agent.name)
+            if card is not None:
+                register_card(ctx.clients.cabal, ctx.config, ctx.agent, card)
+            else:
+                sync_directory_from_path(ctx.clients.cabal, ctx.config, ctx.agent, composed_bundle_dir(ctx))
         else:
             sync_directory(ctx.clients.github, ctx.clients.cabal, ctx.config, ctx.agent)
         return f"registered {ctx.agent.name} in the directory"

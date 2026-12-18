@@ -107,10 +107,13 @@ personas_bucket: ""
 storage_backend: gcs
 storage_root: ""
 # How a created agent is delivered: `deployed` (repository + cluster, the
-# default) or `directory`, which composes the bundle into
+# default); `directory`, which composes the bundle into
 # <directory_root>/<agent>/ for a running set of local agent processes to load
 # and then POSTs {"name","path"} to directory_reload_url (or, when that is
-# empty, writes a .ready marker in the folder for a watcher).
+# empty, writes a .ready marker in the folder for a watcher); or `gojira`, for
+# a room with no GitHub organization: the bundle is published to
+# bundle_registry and the deploy platform (gojira_url, gojira_cluster) runs
+# runtime_image on it from a contract the room sends, no repository made.
 delivery_backend: deployed
 directory_root: ""
 directory_reload_url: ""

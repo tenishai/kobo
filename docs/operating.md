@@ -301,3 +301,13 @@ workspace are not told apart here; an agent's Guardrails people list is where th
 `.ready` marker when that is unset; `storage_backend: directory` with `storage_root` keeps the
 persona and skill catalogs in folders. The defaults, `deployed` and `gcs`, are what every other
 section of this page describes.
+
+**Rooms with a cluster and no GitHub organization** (the stack's trial): `delivery_backend:
+gojira` with `bundle_registry` set. Create composes the agent's files and publishes them to the
+registry, then sends the deploy platform the agent's settings (the room's runtime image, the
+files, the memory volume, the model role) as a contract; the platform copies the image, makes
+the agent's identity and runs it in its own namespace, and the page shows the platform's
+progress as for any agent. No repository is made. Destroy deletes the platform's app, which
+takes the namespace with it. For now such an agent is edited by destroying and creating it:
+the persona, skills and memory settings an owner changes after birth still write to a
+repository, and republishing the files from the room is the next step.

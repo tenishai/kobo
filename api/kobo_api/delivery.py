@@ -31,6 +31,7 @@ behaves exactly as it did.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import subprocess
@@ -45,11 +46,13 @@ import yaml
 
 from kobo_api.agent_env import CI_WORKFLOW, GOJIRA_YAML, contract_behind
 from kobo_api.bundle_publish import (
+    BUNDLE_DIR,
     POINTER_TAG,
     BundlePublisher,
     PublishError,
     bundle_changed_paths,
     bundle_reference,
+    bundle_tarball,
     publish_if_changed,
 )
 from kobo_api.clients import (
@@ -360,6 +363,27 @@ def publish(workdir: Path, name: str, *, head_sha: str) -> str | None:
     except PublishError as exc:
         raise ClientError(f"{NOT_DELIVERED}: {exc}; try again") from exc
     return published.pointer if published else None
+
+
+def publish_tree(workdir: Path, name: str) -> str:
+    """Publish a composed tree's bundle (no repository behind it; the contract
+    backend, issue #655) and move the agent's pointer. The artifact is tagged
+    by the content of the bundle, so the same files publish to the same tag.
+    Returns the pointer. Raises ClientError when the room has no registry or
+    the registry refuses."""
+    if _delivery is None:
+        raise ClientError("the room has no bundle registry to publish the agent's files to")
+    bundle_dir = workdir / BUNDLE_DIR
+    tag = hashlib.sha256(bundle_tarball(bundle_dir)).hexdigest()[:12]
+    reference = bundle_reference(_delivery.registry, name, tag)
+    pointer = bundle_reference(_delivery.registry, name, POINTER_TAG)
+    try:
+        digest = _delivery.publisher.push(bundle_dir, reference)
+        _delivery.publisher.tag(reference, POINTER_TAG)
+    except PublishError as exc:
+        raise ClientError(f"{NOT_DELIVERED}: {exc}; try again") from exc
+    log.info("bundle published for %s: %s (%s), pointer %s", name, reference, digest[:19], pointer)
+    return pointer
 
 
 def named_commit(dep: dict | None) -> str | None:

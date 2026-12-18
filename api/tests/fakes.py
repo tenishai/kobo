@@ -1196,6 +1196,8 @@ class FakeGojira:
         # for asserting which workload class an agent was onboarded under,
         # without a test having to spy on the method itself.
         self.create_app_calls: list[dict] = []
+        self.contract_calls: list[dict] = []
+        self.set_contract_calls: list[dict] = []
         self.calls: list[str] = []
 
     def create_app(
@@ -1317,6 +1319,44 @@ class FakeGojira:
             # One way, as on the platform: both flags, and it stays.
             self.handed_over_calls.append(app_id)
             app["auto_merge_setup_pr"] = app["handed_over"] = True
+        app["status"] = "pending"
+        app["polls"] = 0
+
+    def create_contract_app(self, *, name, contract, base_files, cluster, namespace) -> int:
+        """The contract backend's create (issue #655): no repository on the
+        row; `conflict_repos` holding the agent's NAME makes it a 409, the
+        way a repository name does for `create_app`."""
+        self.calls.append(f"create_contract_app:{name}")
+        self.contract_calls.append({"name": name, "contract": contract, "base_files": base_files,
+                                    "cluster": cluster, "namespace": namespace})
+        if name in self._conflict_repos:
+            raise GojiraConflict(f"the deploy platform already has an app named {name!r}")
+        app_id = self._next_id
+        self._next_id += 1
+        self._apps[app_id] = {
+            "id": app_id, "name": name, "repo_full_name": None, "cluster": cluster, "namespace": namespace,
+            "workload_class": "agent", "status": "pending", "polls": 0, "setup_pr_url": None,
+            "auto_merge_setup_pr": False, "handed_over": False, "steps": [], "contract": contract,
+            "base_files": base_files,
+        }
+        return app_id
+
+    def find_contract_app(self, *, name: str) -> int | None:
+        self.calls.append(f"find_contract_app:{name}")
+        for app_id, app in self._apps.items():
+            if app["name"] == name and not app["repo_full_name"]:
+                return app_id
+        return None
+
+    def set_contract(self, app_id: int, *, contract: str, base_files=None) -> None:
+        """A new contract starts a run: like `reprovision`, the row goes back
+        to pending and walks to `end_status` again."""
+        self.calls.append(f"set_contract:{app_id}")
+        self.set_contract_calls.append({"app_id": app_id, "contract": contract, "base_files": base_files})
+        app = self._apps[app_id]
+        app["contract"] = contract
+        if base_files is not None:
+            app["base_files"] = base_files
         app["status"] = "pending"
         app["polls"] = 0
 

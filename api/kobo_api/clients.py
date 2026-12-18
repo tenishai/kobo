@@ -1423,6 +1423,27 @@ class GojiraClient(Protocol):
         """
         ...
 
+    def create_contract_app(
+        self, *, name: str, contract: str, base_files: dict[str, str], cluster: str, namespace: str
+    ) -> int:
+        """POST /api/v1/apps with a contract and no repository (issue #655;
+        the platform's issue #198): the platform stores the contract, copies
+        the image it names and applies the render, with `base_files` beside
+        it (the agent's memory volume). Returns the new app id; raises
+        GojiraConflict on 409 (an app of this name already there)."""
+        ...
+
+    def find_contract_app(self, *, name: str) -> int | None:
+        """The id of the platform app with exactly this `name` and no
+        repository, or None: the one such app the room could have made."""
+        ...
+
+    def set_contract(self, app_id: int, *, contract: str, base_files: dict[str, str] | None = None) -> None:
+        """PUT /api/v1/apps/{id}/contract: a new contract for an app deployed
+        from one; the platform provisions again, which rolls the agent.
+        `base_files` omitted keeps the platform's."""
+        ...
+
 
 class HttpxGojiraClient:
     """Talks to gojira's onboarding API over httpx."""
@@ -1577,6 +1598,39 @@ class HttpxGojiraClient:
         if resp.status_code != 202:
             raise ClientError(f"delete_app({app_id}) failed ({resp.status_code}): {resp.text}")
         return resp.json()
+
+    def create_contract_app(self, *, name, contract, base_files, cluster, namespace) -> int:
+        body = {
+            "name": name,
+            "contract": contract,
+            "base_files": base_files,
+            "environments": [{"name": "dev", "cluster": cluster, "namespace": namespace}],
+        }
+        resp = self._client.post(f"{self._base_url}/api/v1/apps", json=body, headers=self._headers())
+        if resp.status_code == 409:
+            raise GojiraConflict(f"the deploy platform already has an app named {name!r}")
+        if resp.status_code != 201:
+            raise ClientError(f"create_contract_app failed ({resp.status_code}): {resp.text}")
+        return resp.json()["id"]
+
+    def find_contract_app(self, *, name: str) -> int | None:
+        resp = self._client.get(f"{self._base_url}/api/v1/apps", headers=self._headers())
+        if resp.status_code != 200:
+            raise ClientError(f"find_contract_app failed ({resp.status_code}): {resp.text}")
+        for app in resp.json().get("apps", []):
+            if app.get("name") == name and not app.get("repo_full_name"):
+                return int(app["id"])
+        return None
+
+    def set_contract(self, app_id: int, *, contract: str, base_files: dict[str, str] | None = None) -> None:
+        body: dict = {"contract": contract}
+        if base_files is not None:
+            body["base_files"] = base_files
+        resp = self._client.put(
+            f"{self._base_url}/api/v1/apps/{app_id}/contract", json=body, headers=self._headers()
+        )
+        if resp.status_code != 202:
+            raise ClientError(f"set_contract({app_id}) failed ({resp.status_code}): {resp.text}")
 
 
 # --- Cloud (GCP) ------------------------------------------------------------------

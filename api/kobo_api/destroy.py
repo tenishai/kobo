@@ -50,7 +50,7 @@ from kobo_api.clients import ClientError, cabal_enabled
 from kobo_api.cloud_identity import runs_direct
 from kobo_api.config import Config
 from kobo_api.directory import retire_directory
-from kobo_api.kinds import KIND_COMPOSED, is_connected, is_directory
+from kobo_api.kinds import KIND_COMPOSED, is_connected, is_contract, is_directory
 from kobo_api.model_providers import gateway_on, revoke_models_key
 from kobo_api.models import (
     A2AInvite,
@@ -131,9 +131,26 @@ DIRECTORY_DESTROY_STEPS = (
 )
 
 
+# The contract backend's teardown (issue #655): the stored secrets, the
+# platform's app (which takes the namespace and the identity the platform
+# made with it), the Slack app if one was wired, the directory listing, the
+# row. No repository to archive and no access of the room's own to revoke.
+CONTRACT_DESTROY_STEPS = (
+    "destroy-secrets",
+    "destroy-platform",
+    "destroy-slack",
+    "destroy-directory",
+    "destroy-forget",
+)
+
+
 def destroy_steps_for(agent: Agent) -> tuple[str, ...]:
     """The stage list this agent's kind runs, chosen in one place."""
-    return DIRECTORY_DESTROY_STEPS if is_directory(agent) else DESTROY_STEPS
+    if is_directory(agent):
+        return DIRECTORY_DESTROY_STEPS
+    if is_contract(agent):
+        return CONTRACT_DESTROY_STEPS
+    return DESTROY_STEPS
 
 
 DESTROY_STEP_LABELS: dict[str, str] = {

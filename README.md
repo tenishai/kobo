@@ -144,7 +144,9 @@ personas; guardrails; the admin panel (integrations, connections, roles, people,
 the MCP surface; released images, checked before they publish.
 
 Not yet: more than one org per room; a setup path that does not need gojira and a cluster
-(`delivery_backend: directory` composes into a folder and stops there).
+(`delivery_backend: directory` composes into a folder and stops there); edits after birth to an
+agent made without GitHub (`delivery_backend: gojira` deploys it through gojira from a contract,
+and changing it is destroy and create for now).
 
 [docs/what-the-room-does.md](https://github.com/tenishai/kobo/blob/main/docs/what-the-room-does.md) is the long form, with every rule
 the room enforces; [ROADMAP.md](https://github.com/tenishai/kobo/blob/main/ROADMAP.md) is the plan.
