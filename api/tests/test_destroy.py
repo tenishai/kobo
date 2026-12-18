@@ -2471,7 +2471,7 @@ def _config(tmp_path, **overrides) -> Config:
 
 
 BODY = {"vendor": "datadog", "name": "Datadog", "base_access": "read", "credential": "dd-secret-token",
-        "address": "https://mcp.datadoghq.com", "trust": "untrusted"}
+        "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}
 
 
 def test_disconnect_reverses_the_three_steps(tmp_path, fake_storage):

@@ -314,10 +314,17 @@ def _slug(text: str) -> str:
 
 
 def integration_dict(row: AdminIntegration) -> dict[str, Any]:
+    """A connection as the API and the audit log show it. An MCP server's
+    address is always shown whole, as `url`: a row written before the room
+    kept it whole holds `address`, the same address without its `/mcp`
+    (tenishai/kobo#672), and reads here as the address that is called."""
+    spec = dict(row.spec or {})
+    if not spec.get("url") and spec.get("address"):
+        spec["url"] = f"{str(spec['address']).rstrip('/')}/mcp"
     return {
         "id": row.id, "vendor": row.vendor, "name": row.name, "base_access": row.base_access,
         "state": row.state, "state_detail": row.state_detail, "credential_ref": row.credential_ref,
-        "spec": dict(row.spec or {}), "created_by": row.created_by,
+        "spec": spec, "created_by": row.created_by,
         "created_at": rfc3339(row.created_at), "updated_at": rfc3339(row.updated_at),
     }
 

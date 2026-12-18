@@ -18,7 +18,7 @@
     signIn?: McpSignIn;
     /** The token address typed so far: the audience, unless the room has a fixed one. */
     tokenUrl?: string;
-    /** The server address typed so far: tokens are for it with /mcp on the end. */
+    /** The server address typed so far: tokens are for it, exactly as typed. */
     address?: string;
   } = $props();
 
@@ -35,8 +35,7 @@
   });
 
   const audience = $derived(identity?.audience || tokenUrl.trim() || "the token address you give below");
-  const server = $derived(address.trim().replace(/\/+$/, "").replace(/\/mcp$/, ""));
-  const resource = $derived(server ? `${server}/mcp` : "the server address you give below, with /mcp on the end");
+  const resource = $derived(address.trim() || "the server address you give below, exactly as you give it");
   const minutes = $derived(Math.round((setup.data?.token_seconds ?? 900) / 60));
   const handOver = $derived(
     identity ? `Issuer: ${identity.issuer}\nSubject: ${identity.subject}\nAudience: ${audience}\nTokens are for: ${resource}` : "",

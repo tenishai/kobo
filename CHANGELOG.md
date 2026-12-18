@@ -6,6 +6,38 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Upgrading
+
+- **An MCP server whose address does not end in `/mcp` needs a tool gateway that takes a target's
+  `url`** (tenishai/liminal#279). On an older gateway such a connect is refused with that reason
+  and nothing is kept. Every other address works on any gateway.
+- **Give an MCP server's whole address.** Through the API, `address` on
+  `POST /api/admin/integrations` used to be taken with or without a trailing `/mcp`. It is now
+  used exactly as sent, so a script that sends `https://tools.example.com` has to send
+  `https://tools.example.com/mcp`. A host with no path is refused with an example.
+- Nothing is rewritten at the upgrade. Connections made before it are read as they always were
+  and call the same address; nobody connects anything again. A connection made or replaced
+  after it keeps its address as `spec.url`, which a room rolled back to an older version does
+  not read: such a connection has to be connected again there.
+
+### Changed
+
+- **An MCP server is called at exactly the address an admin gives** (tenishai/kobo#672). The room
+  stripped a trailing `/mcp` from every MCP address and the room and its gateway added it back on
+  each call, so only a server whose address ended in `/mcp` could be reached. An app that serves
+  several servers on one host, one path each (`https://tools.example.com/mcp/reports`), was called
+  at `/mcp/reports/mcp`, and for an app that issues its own tokens the `resource` in the token
+  request was that wrong address too. The address is now kept, checked, handed to the gateway and
+  named as `resource` exactly as given, with only the whitespace around it trimmed. A host with
+  no path is refused, since nobody can say which path its server answers at, and an address
+  nothing answers at (HTTP 404) is refused at connect where the room checks the server itself.
+  The vendors the room knows (GitHub, Datadog, Amplitude, Atlassian) keep their usual address
+  whole and are called where they were. `GET /api/admin/integrations` shows every server's whole
+  address as `spec.url`; a connection made before this keeps `spec.address` as well. The form's
+  **Server address** says so, Replace opens on the whole address, and the guide's **Custom app
+  MCP access** page says the address is used as given, that the room only ever asks for `read`
+  or `read write`, and that an app with several environments is one connection for each.
+
 ## [0.3.107] - 2026-12-16
 
 ### Added

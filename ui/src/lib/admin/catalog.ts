@@ -106,7 +106,7 @@ export const CATALOG: CatalogEntry[] = [
       { key: "email", label: "Email of the account the token belongs to", secret: false, placeholder: "someone@example.com" },
       { key: "TOKEN", label: "API token", secret: true },
     ],
-    address: "https://mcp.atlassian.com/v2",
+    address: "https://mcp.atlassian.com/v2/mcp",
     note: "An Atlassian admin makes the service account under Directory, Service accounts, gives it Jira and Confluence access like a user, and creates its API key with scopes (Jira and Confluence read and search; Jira write too if agents may write). Scopes are fixed when the key is made, so choose them all then. Turn on API token access for the Rovo MCP server under Rovo in Atlassian administration. The room checks the key with Atlassian before it saves; agents reach Jira and Confluence through the gateway with it, each in its own session, once granted Atlassian on their Access tab. With read and write, an agent granted Write issues can create, edit, comment on and move Jira issues; nothing else writes.",
   },
   {

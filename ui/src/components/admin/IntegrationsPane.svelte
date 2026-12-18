@@ -150,7 +150,7 @@
   // The room's own two (kobo#377): the values are held by the room itself, no read/write choice.
   const ROOM_AUTHS = new Set([GITHUB_AUTH, SLACK_AUTH]);
   function datadogMcpAddress(site: string): string {
-    return `https://mcp.${site.trim() || "datadoghq.com"}/v1`;
+    return `https://mcp.${site.trim() || "datadoghq.com"}/v1/mcp`;
   }
   let suggestedAddress = $state("");
   $effect(() => {
@@ -201,7 +201,8 @@
       parent: null,
       vendor: entry.id,
       name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
-      address: (server && replacing?.spec.address) || (entry.address ?? ""),
+      // A server's address is shown whole and sent back exactly as it stands.
+      address: (server && replacing?.spec.url) || (entry.address ?? ""),
       base_access: server && replacing ? replacing.base_access : "read",
       trust: "untrusted",
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
@@ -458,7 +459,7 @@
                   <VendorMark id={i.vendor} name={i.name} size={16} />
                   <div class="who__text">
                     <span class="name">{i.name}</span>
-                    {#if i.spec.address}<span class="quiet addr">{i.spec.address}</span>{/if}
+                    {#if i.spec.url}<span class="quiet addr">{i.spec.url}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
                     {#if i.spec.auth === AMPLITUDE_AUTH}<span class="addr">Data region: {amplitudeRegion(i).toUpperCase()}</span>{/if}
                     <!-- Connected, and reaching nothing: what the permission service's check warned of. -->
@@ -710,9 +711,9 @@
       {:else if form.entry.auth === MCP_SERVER_AUTH}
         <label class="field">
           <span>Server address</span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://tools.example.com" pattern="https://.+" required />
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://tools.example.com/mcp" pattern="https://.+" required />
         </label>
-        <p class="page__foot">HTTPS only. The room calls the server at this address with /mcp on the end.</p>
+        <p class="page__foot">HTTPS only. Give the whole address, path included. The room calls the server at exactly this address and adds nothing to it.</p>
         <fieldset class="field">
           <legend>Agents may</legend>
           {#if mcpSignIn === "token"}
@@ -734,13 +735,13 @@
       {:else if form.entry.auth === DATADOG_AUTH}
         <label class="field">
           <span>Datadog MCP server</span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://mcp.datadoghq.com/v1" />
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://mcp.datadoghq.com/v1/mcp" />
         </label>
         <p class="page__foot">Agents reach it with their own leased key; change this only if your site differs.</p>
       {:else if form.entry.auth === GITHUB_AUTH}
         <label class="field">
           <span>GitHub MCP server <span class="quiet">(optional)</span></span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://api.githubcopilot.com" />
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://api.githubcopilot.com/mcp" />
         </label>
         <p class="page__foot">Agents reach it with their own leased token, read-only; leave this blank for GitHub.com.</p>
       {:else}
@@ -749,6 +750,7 @@
             <span>Vendor's MCP address <span class="quiet">(optional)</span></span>
             <input id="integration-address" type="url" bind:value={form.address} placeholder="https://" />
           </label>
+          <p class="page__foot">The whole address, path included. The room calls it exactly as given.</p>
         {/if}
         <!-- A connection through the permission service has its ceiling in the read
              permissions agents are granted; the read/write choice does not apply. -->

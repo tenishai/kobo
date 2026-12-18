@@ -1356,6 +1356,8 @@ export type AdminIntegration = {
   state_detail: string | null;
   credential_ref: string | null;
   spec: {
+    /** An MCP server's whole address, as the room and its gateway call it. */
+    url?: string;
     address?: string; trust?: string; pull_request?: string; ceiling?: string[]; kind?: "org" | "account"; parent?: string; account_id?: string;
     auth?: string; identity?: Record<string, string>;
     /** What the permission service's probe warned of at connect: good, and reaching nothing. */

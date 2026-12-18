@@ -3130,7 +3130,7 @@ def _client__api_admin_connections(tmp_path, fake_storage, *, github: FakeGitHub
 
 def _connect_datadog(client, headers, base_access="read"):
     r = client.post("/api/admin/integrations", json={"vendor": "datadog", "name": "Datadog", "base_access": base_access,
-                    "credential": "dd-token", "address": "https://mcp.datadoghq.com", "trust": "untrusted"}, headers=headers)
+                    "credential": "dd-token", "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}, headers=headers)
     assert r.status_code == 201, r.text
 
 
@@ -3274,7 +3274,7 @@ def _config(tmp_path, **overrides) -> Config:
 
 
 BODY = {"vendor": "datadog", "name": "Datadog", "base_access": "read", "credential": "dd-secret-token",
-        "address": "https://mcp.datadoghq.com", "trust": "untrusted"}
+        "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}
 
 
 class FakeAwsAdmin:

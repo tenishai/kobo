@@ -5886,7 +5886,7 @@ def _client__api_admin_connections(tmp_path, fake_storage, *, github: FakeGitHub
 
 def _connect_datadog(client, headers, base_access="read"):
     r = client.post("/api/admin/integrations", json={"vendor": "datadog", "name": "Datadog", "base_access": base_access,
-                    "credential": "dd-token", "address": "https://mcp.datadoghq.com", "trust": "untrusted"}, headers=headers)
+                    "credential": "dd-token", "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}, headers=headers)
     assert r.status_code == 201, r.text
 
 
@@ -6405,7 +6405,7 @@ def test_datadog_through_the_permission_service_adds_its_mcp_server_to_the_gatew
             "secrets": {"API_KEY": "dd-api", "MGMT_APP_KEY": "dd-mgmt"}}
     row = client.post("/api/admin/integrations", json=body, headers=headers).json()
     assert row["state"] == "pending" and row["spec"]["pull_request"].startswith("https://"), row
-    assert row["spec"]["address"] == "https://mcp.us3.datadoghq.com/v1", "derived from the site when nothing is pasted"
+    assert row["spec"]["url"] == "https://mcp.us3.datadoghq.com/v1/mcp", "derived from the site when nothing is pasted"
     targets = github.pushed_file("targets.toml")
     for line in ('name = "datadog-mcp"', 'auth_method = "service-headers"', 'address = "https://mcp.us3.datadoghq.com/v1"',
                  "[target.credential_headers]", 'DD_APPLICATION_KEY = "DD_APP_KEY"', 'required_scope = "datadog:read"'):
@@ -6442,7 +6442,7 @@ def test_datadog_through_the_permission_service_adds_its_mcp_server_to_the_gatew
     client.delete(f"/api/admin/integrations/{row['id']}", headers=headers)
     # A pasted address is kept without the `/mcp` the gateway adds itself.
     row = client.post("/api/admin/integrations", json={**body, "address": "https://mcp.us5.datadoghq.com/v1/mcp"}, headers=headers).json()
-    assert row["spec"]["address"] == "https://mcp.us5.datadoghq.com/v1"
+    assert row["spec"]["url"] == "https://mcp.us5.datadoghq.com/v1/mcp"
 
 
 DATADOG_SA_BODY = {"vendor": "datadog", "name": "Datadog", "base_access": "read", "auth": "datadog_service_account",
@@ -6538,10 +6538,10 @@ def test_an_email_and_api_token_vendor_is_checked_then_served_as_basic_auth(tmp_
             "identity": {"email": "bot@example.com"}, "secrets": {"TOKEN": "tok-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
     row = client.post("/api/admin/integrations", json=body, headers=headers).json()
     assert row["state"] == "applied" and "Atlassian accepted the email and API token" in row["state_detail"], row
-    assert probes == [("Atlassian", "https://mcp.atlassian.com/v2", "bot@example.com", "tok-1")]
+    assert probes == [("Atlassian", "https://mcp.atlassian.com/v2/mcp", "bot@example.com", "tok-1")]
     target = admin.targets["atlassian"]
     assert target["auth_method"] == "bearer" and target["auth_scheme"] == "basic"
-    assert target["address"] == "https://mcp.atlassian.com/v2"
+    assert target["url"] == "https://mcp.atlassian.com/v2/mcp"
     assert target["session"] == "per-persona" and target["required_scope"] == "atlassian:read"
     # v2 lists writing tools beside the reads: the Jira field tools behind the scope the Write issues
     # permission opens, the Jira prose tools and the executors behind one no lane ever will (the words
@@ -6753,9 +6753,43 @@ ACME_TOOLS = [
 ]
 
 
+def test_a_connection_made_before_addresses_were_kept_whole_calls_where_it_always_did():
+    """Data integrity (tenishai/kobo#672): a row written when the gateway added `/mcp` holds its
+    address without that ending. It reads as the address that was always called, to the gateway
+    and through the API, and a row that holds its whole address is read as written, so nothing
+    is converted twice. A vendor the room knows is called where it was before."""
+    from kobo_api import admin_integrations as ai
+    from kobo_api.models import AdminIntegration
+
+    def row(vendor: str, **spec) -> AdminIntegration:
+        return AdminIntegration(id=vendor, vendor=vendor, name=vendor, base_access="read", created_by="ops@example.com", spec=spec)
+
+    old = row("acme-tools", auth=ai.MCP_SERVER_AUTH, address="https://tools.acme.test")
+    assert ai.mcp_server_target_spec(old)["url"] == "https://tools.acme.test/mcp"
+    assert admin_store.integration_dict(old)["spec"]["url"] == "https://tools.acme.test/mcp"
+    whole = row("acme-reports", auth=ai.MCP_SERVER_AUTH, url="https://tools.acme.test/mcp/reports")
+    assert ai.mcp_server_target_spec(whole)["url"] == "https://tools.acme.test/mcp/reports"
+    assert admin_store.integration_dict(whole)["spec"]["url"] == "https://tools.acme.test/mcp/reports"
+    assert "address" not in ai.mcp_server_target_spec(old) and "address" not in ai.mcp_server_target_spec(whole)
+
+    assert ai.datadog_target_spec(row("datadog", auth=ai.DATADOG_AUTH, address="https://mcp.us3.datadoghq.com/v1"))["url"] == (
+        "https://mcp.us3.datadoghq.com/v1/mcp")
+    assert ai.github_target_spec(row("github", auth=ai.GITHUB_AUTH))["url"] == "https://api.githubcopilot.com/mcp"
+    assert ai.amplitude_target_spec(row("amplitude", auth=ai.AMPLITUDE_AUTH, address="https://mcp.eu.amplitude.com"))["url"] == (
+        "https://mcp.eu.amplitude.com/mcp")
+    # A page loaded before this rule suggests a vendor's usual address without its ending: it is the usual address.
+    assert ai.mcp_address("https://api.githubcopilot.com", ai.GITHUB_MCP_ADDRESS) == "https://api.githubcopilot.com/mcp"
+    assert ai.mcp_address(" https://tools.acme.test/mcp/reports ") == "https://tools.acme.test/mcp/reports"
+
+    # The pull request writes a gateway's file, and a gateway that predates `url` would not start on
+    # the key: an address ending in /mcp is written the way every gateway reads, any other as `url`.
+    assert 'address = "https://tools.acme.test"\n' in ai._render_stanza(old, "acme-tools-mcp", ai.mcp_server_target_spec(old))
+    assert 'url = "https://tools.acme.test/mcp/reports"\n' in ai._render_stanza(whole, "x", ai.mcp_server_target_spec(whole))
+
+
 def _mcp_server_body(**changes) -> dict:
     body = {"vendor": "mcp", "name": "Acme Tools", "base_access": "read", "auth": "mcp_server",
-            "address": "https://tools.acme.test/mcp/", "identity": {"owner": "dana@example.com", "audit_log": "yes"},
+            "address": "https://tools.acme.test/mcp/reports", "identity": {"owner": "dana@example.com", "audit_log": "yes"},
             "secrets": {"TOKEN": "acme-room-token"}}
     return {**body, **changes}
 
@@ -6782,7 +6816,7 @@ def test_an_mcp_server_connects_by_address_with_its_token_kept_by_the_service_an
 
     row = response.json()
     assert row["id"] == "acme-tools" and row["vendor"] == "mcp" and row["state"] == "applied", row
-    assert asked == [("Acme Tools", "https://tools.acme.test", "acme-room-token")]
+    assert asked == [("Acme Tools", "https://tools.acme.test/mcp/reports", "acme-room-token")]
     assert "lists 4 tools: 2 marked read-only, 2 not" in row["state_detail"]
     assert row["spec"]["tools"] == {"read": ["get_order", "search_orders"], "write": ["refund_order", "tag_order"]}
     assert row["spec"]["identity"] == {"owner": "dana@example.com"} and row["spec"]["audit_log"] is True
@@ -6793,7 +6827,7 @@ def test_an_mcp_server_connects_by_address_with_its_token_kept_by_the_service_an
     (integ,) = bab.integrations("x")
     assert integ["vendor"] == "mcp" and integ["name"] == "Acme Tools" and integ["ceiling"] == ["mcp_tools_read"]
     assert admin.targets == {"acme-tools-mcp": {
-        "transport": "http", "address": "https://tools.acme.test", "trust": "untrusted", "on_untrusted": "flag",
+        "transport": "http", "url": "https://tools.acme.test/mcp/reports", "trust": "untrusted", "on_untrusted": "flag",
         "identity": "forward", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
         "client_name": "liminal-gateway", "catalog_token_provider": "lease:acme-tools",
         "required_scope": "acme-tools:write", "tool_scopes": {"get_order": "acme-tools:read", "search_orders": "acme-tools:read"},
@@ -6907,6 +6941,8 @@ def test_an_mcp_server_is_refused_without_an_owner_an_audit_log_https_or_a_name_
     assert "named owner" in refused(identity={"owner": "the data team", "audit_log": "yes"})
     assert "its own audit log" in refused(identity={"owner": "dana@example.com"})
     assert "https://" in refused(address="http://tools.acme.test")
+    # The address is used exactly as given, so a host alone is not one: nobody can say its path.
+    assert "names a host and no path" in refused(address="https://tools.acme.test")
     assert "did not accept the token" in refused(secrets={"TOKEN": "bad"})
     assert "the token the room calls it with" in refused(secrets={})
     assert "is taken" in refused(name="GitHub")
@@ -6958,22 +6994,22 @@ def test_an_app_that_issues_its_own_tokens_connects_with_the_services_identity_a
 
     row = response.json()
     assert row["id"] == "acme-tools" and row["state"] == "applied", row
-    assert bab.mcp_probes == [{"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp",
+    assert bab.mcp_probes == [{"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp/reports",
                                "sign_in": "identity", "client_id": None}]
     (integ,) = bab.integrations("x")
-    assert integ["spec"] == {"name": "Acme Tools", "address": "https://tools.acme.test", "owner": "dana@example.com",
+    assert integ["spec"] == {"name": "Acme Tools", "address": "https://tools.acme.test/mcp/reports", "owner": "dana@example.com",
                              "sign_in": "identity", "token_url": "https://auth.acme.test/token",
-                             "resource": "https://tools.acme.test/mcp"}
+                             "resource": "https://tools.acme.test/mcp/reports"}
     assert integ["ceiling"] == ["mcp_tools_read"]
     # No secret anywhere: none sent, none kept, and the row says so.
     assert bab.credentials == {} and not sero.puts and not sero.syncs
     assert "no secret is kept anywhere" in row["state_detail"] and "subject 102000000000000000000" in row["state_detail"]
     spec = row["spec"]
     assert (spec["sign_in"], spec["token_url"], spec["resource"]) == (
-        "identity", "https://auth.acme.test/token", "https://tools.acme.test/mcp")
+        "identity", "https://auth.acme.test/token", "https://tools.acme.test/mcp/reports")
     assert spec["identity"] == {"owner": "dana@example.com"} and spec["secret_keys"] == [] and "tools" not in spec
     assert admin.targets == {"acme-tools-mcp": {
-        "transport": "http", "address": "https://tools.acme.test", "trust": "untrusted", "on_untrusted": "flag",
+        "transport": "http", "url": "https://tools.acme.test/mcp/reports", "trust": "untrusted", "on_untrusted": "flag",
         "identity": "forward", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
         "client_name": "liminal-gateway", "catalog_token_provider": "lease:acme-tools",
         "required_scope": "acme-tools:read",
@@ -7006,7 +7042,7 @@ def test_an_app_that_issues_its_own_tokens_connects_with_the_services_identity_a
 
     row = response.json()
     assert row["id"] == "acme-tools" and row["state"] == "applied", row
-    assert bab.mcp_probes[-1] == {"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp",
+    assert bab.mcp_probes[-1] == {"token_url": "https://auth.acme.test/token", "resource": "https://tools.acme.test/mcp/reports",
                                   "sign_in": "client_secret", "client_id": "room-1"}
     assert bab.credentials == {"acme-tools": {"client_id": "room-1", "client_secret": "s3cret-pair"}}
     (integ,) = bab.integrations("x")
@@ -7044,17 +7080,17 @@ def test_listing_an_mcp_servers_tools_sends_the_token_only_to_the_named_address_
         return httpx.Response(202)
     monkeypatch.setattr(admin_integrations.httpx, "post", fake_post)
 
-    tools = admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test", "acme-room-token")
+    tools = admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test/mcp/reports", "acme-room-token")
 
     assert [t["name"] for t in tools] == ["search_orders", "tag_order"]
-    assert {c["url"] for c in calls} == {"https://tools.acme.test/mcp"}
+    assert {c["url"] for c in calls} == {"https://tools.acme.test/mcp/reports"}
     assert all(c["headers"]["Authorization"] == "Bearer acme-room-token" and c["follow_redirects"] is False for c in calls)
     assert [c["json"]["method"] for c in calls] == ["initialize", "notifications/initialized", "tools/list", "tools/list"]
     assert all(c["headers"]["Mcp-Session-Id"] == "s-1" for c in calls[1:]) and calls[3]["json"]["params"] == {"cursor": "p2"}
     for status, said in ((401, "did not accept the token"), (302, "with /mcp on the end"), (404, "with /mcp on the end")):
         state["status"] = status
         with pytest.raises(admin_integrations.ConnectRefused) as refused:
-            admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test", "acme-room-token")
+            admin_integrations.list_mcp_tools("Acme Tools", "https://tools.acme.test/mcp/reports", "acme-room-token")
         assert said in str(refused.value) and "acme-room-token" not in str(refused.value)
 
 
@@ -7082,7 +7118,7 @@ def test_amplitude_connects_with_a_service_account_the_service_checks_keeps_and_
     (integ,) = bab.integrations("x")
     assert integ["vendor"] == "amplitude" and integ["ceiling"] == ["amplitude_read"] and integ["spec"]["region"] == "eu"
     assert admin.targets == {"amplitude-mcp": {
-        "transport": "http", "address": "https://mcp.eu.amplitude.com", "trust": "untrusted", "on_untrusted": "flag",
+        "transport": "http", "url": "https://mcp.eu.amplitude.com/mcp", "trust": "untrusted", "on_untrusted": "flag",
         "identity": "none", "session": "per-persona", "auth_method": "service-token", "credential_key": "TOKEN",
         "client_name": "liminal-gateway", "catalog_token_provider": "lease:amplitude", "required_scope": "amplitude:read",
     }}
@@ -7161,9 +7197,9 @@ def test_a_room_holds_one_amplitude_connection_per_data_region_each_with_a_lane_
     assert bab.credentials == {"amplitude": {"client_id": "sa-us", "client_secret": "us-secret"},
                                "amplitude-eu": {"client_id": "sa-eu", "client_secret": "eu-secret"}}
     assert {i["integration"]: i["spec"]["region"] for i in bab.integrations("x")} == {"amplitude": "us", "amplitude-eu": "eu"}
-    assert {name: (t["address"], t["catalog_token_provider"], t["required_scope"]) for name, t in admin.targets.items()} == {
-        "amplitude-mcp": ("https://mcp.amplitude.com", "lease:amplitude", "amplitude:read"),
-        "amplitude-eu-mcp": ("https://mcp.eu.amplitude.com", "lease:amplitude-eu", "amplitude-eu:read"),
+    assert {name: (t["url"], t["catalog_token_provider"], t["required_scope"]) for name, t in admin.targets.items()} == {
+        "amplitude-mcp": ("https://mcp.amplitude.com/mcp", "lease:amplitude", "amplitude:read"),
+        "amplitude-eu-mcp": ("https://mcp.eu.amplitude.com/mcp", "lease:amplitude-eu", "amplitude-eu:read"),
     }
     # A grant on one region earns that region's lane alone; an agent with both holds both.
     bab._grants[1] = {"id": 1, "agent": "sage", "integration": "amplitude", "permission": "amplitude_read", "state": "active"}
@@ -7273,7 +7309,7 @@ def test_an_atlassian_service_account_key_is_checked_as_a_bearer_then_served_as_
     monkeypatch.setattr(admin_integrations, "_bearer_probe", lambda name, address, token: probes.append((name, address, token)))
     row = client.post("/api/admin/integrations", json=body, headers=headers).json()
     assert row["state"] == "applied" and "accepted the service account API key" in row["state_detail"], row
-    assert probes == [("Atlassian", "https://mcp.atlassian.com/v2", "key-1")]
+    assert probes == [("Atlassian", "https://mcp.atlassian.com/v2/mcp", "key-1")]
     target = admin.targets["atlassian"]
     assert target["auth_method"] == "bearer" and "auth_scheme" not in target
     assert target["session"] == "per-persona" and target["required_scope"] == "atlassian:read"
@@ -7282,7 +7318,7 @@ def test_an_atlassian_service_account_key_is_checked_as_a_bearer_then_served_as_
     assert put[2] == {"TOKEN": "key-1"}
     # A token vendor without an MCP server to ask is kept without a probe, as before.
     r = client.post("/api/admin/integrations", json={"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "token",
-                                                      "identity": {}, "secrets": {"TOKEN": "f-1"}, "address": "https://mcp.fastly.example"}, headers=headers)
+                                                      "identity": {}, "secrets": {"TOKEN": "f-1"}, "address": "https://mcp.fastly.example/mcp"}, headers=headers)
     assert r.status_code in (200, 201) and len(probes) == 1
 
 
@@ -7575,7 +7611,7 @@ def test_a_github_connect_uses_the_rooms_app_writes_the_secret_and_puts_the_gith
     assert target["auth_method"] == "service-token" and target["credential_key"] == "GITHUB_TOKEN"
     assert target["required_scope"] == "github:read" and target["headers"] == {"X-MCP-Readonly": "true"}
     assert target["catalog_token_provider"] == "github-app" and "catalog_headers_env" not in target
-    assert target["address"] == "https://api.githubcopilot.com" and "abc" not in str(admin.targets)
+    assert target["url"] == "https://api.githubcopilot.com/mcp" and "abc" not in str(admin.targets)
     write = admin.targets["github-mcp-write"]
     assert write == github_write_target_spec(model)
     assert write["required_scope"] == "github:review" and "headers" not in write

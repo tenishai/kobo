@@ -377,8 +377,8 @@ describe("AdminPanel", () => {
     expect(await screen.findByLabelText("Email of the account the token belongs to")).toBeTruthy();
     expect(screen.getByLabelText("API token")).toBeTruthy();
     expect(document.querySelectorAll("#integration-form input[type=password]").length).toBe(1);
-    // The gateway's client appends /mcp itself, so the usual address is the base above it.
-    expect((screen.getByLabelText(/Vendor's MCP address/) as HTMLInputElement).value).toBe("https://mcp.atlassian.com/v2");
+    // The address is called exactly as given, so the usual one is the vendor's whole address.
+    expect((screen.getByLabelText(/Vendor's MCP address/) as HTMLInputElement).value).toBe("https://mcp.atlassian.com/v2/mcp");
     expect(screen.getByText(/Turn on API token access for the Rovo MCP server/)).toBeTruthy();
   });
 
@@ -624,7 +624,7 @@ describe("AdminPanel", () => {
     // last of the ways a server signs the room in (kobo#616), picked here.
     const ORDERS = {
       id: "order-tools", vendor: "mcp", name: "Order tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
-      spec: { auth: "mcp_server", address: "https://tools.example.com", identity: { owner: "dana@example.com" }, tools: { read: ["get_order", "search_orders"], write: ["refund_order"] } },
+      spec: { auth: "mcp_server", url: "https://tools.example.com/mcp", identity: { owner: "dana@example.com" }, tools: { read: ["get_order", "search_orders"], write: ["refund_order"] } },
       created_by: "k", created_at: "2026-12-02T10:00:00Z", updated_at: "2026-12-02T10:00:00Z",
     };
     const routes = {
@@ -656,7 +656,7 @@ describe("AdminPanel", () => {
     await fireEvent.click(screen.getByLabelText("One fixed token every agent shares"));
     expect((screen.getByLabelText("Token the room calls it with") as HTMLInputElement).type).toBe("password");
     await fireEvent.input(screen.getByLabelText("Name for this server"), { target: { value: "Billing tools" } });
-    await fireEvent.input(address, { target: { value: "https://billing.example.com" } });
+    await fireEvent.input(address, { target: { value: "https://billing.example.com/mcp" } });
     await fireEvent.input(screen.getByLabelText("Owner's email"), { target: { value: "sam@example.com" } });
     await fireEvent.input(screen.getByLabelText("Token the room calls it with"), { target: { value: "room-token" } });
     await fireEvent.click(log);
@@ -666,7 +666,7 @@ describe("AdminPanel", () => {
     await waitFor(() => expect(posts().length).toBe(1));
     const server = JSON.parse(String(posts()[0]?.[1]?.body));
     expect(server).toMatchObject({
-      vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com", base_access: "write",
+      vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com/mcp", base_access: "write",
       identity: { owner: "sam@example.com", audit_log: "yes" }, secrets: { TOKEN: "room-token" },
     });
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Connect an MCP server" })).toBeNull());
@@ -698,7 +698,7 @@ describe("AdminPanel", () => {
     // no signed identity says so and asks for a client id and secret. Such a row lists no tools.
     const ACME = {
       id: "acme-tools", vendor: "mcp", name: "Acme tools", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
-      spec: { auth: "mcp_server", address: "https://acme.example.com", sign_in: "identity", token_url: "https://acme.example.com/oauth/token", resource: "https://acme.example.com/mcp", identity: { owner: "dana@example.com" }, groups: ["growth"] },
+      spec: { auth: "mcp_server", url: "https://acme.example.com/mcp", sign_in: "identity", token_url: "https://acme.example.com/oauth/token", resource: "https://acme.example.com/mcp", identity: { owner: "dana@example.com" }, groups: ["growth"] },
       created_by: "k", created_at: "2026-12-07T10:00:00Z", updated_at: "2026-12-07T10:00:00Z",
     };
     const routes = {
@@ -716,7 +716,7 @@ describe("AdminPanel", () => {
       await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
       await fireEvent.click(await screen.findByRole("button", { name: "Add MCP server" }));
       await fireEvent.input(screen.getByLabelText("Name for this server"), { target: { value: "Billing tools" } });
-      await fireEvent.input(screen.getByLabelText("Server address"), { target: { value: "https://billing.example.com/" } });
+      await fireEvent.input(screen.getByLabelText("Server address"), { target: { value: "https://billing.example.com/mcp/reports" } });
       await fireEvent.input(screen.getByLabelText("Owner's email"), { target: { value: "sam@example.com" } });
       await fireEvent.input(screen.getByLabelText("Token address"), { target: { value: "https://billing.example.com/oauth/token" } });
       await fireEvent.click(screen.getByLabelText("This server keeps its own audit log of the calls it takes"));
@@ -737,13 +737,14 @@ describe("AdminPanel", () => {
     expect(await screen.findByText("https://accounts.example.com")).toBeTruthy();
     expect(screen.getByText("102000000000000000000")).toBeTruthy();
     expect(screen.getByText("https://billing.example.com/oauth/token")).toBeTruthy();
-    expect(screen.getByText("https://billing.example.com/mcp")).toBeTruthy();
+    // Tokens are for the server address exactly as typed: nothing is added to it.
+    expect(screen.getByText("https://billing.example.com/mcp/reports")).toBeTruthy();
     expect(screen.queryByLabelText("Token the room calls it with")).toBeNull();
     expect(screen.queryByLabelText("Client secret")).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await waitFor(() => expect(posts().length).toBe(1));
     const trusted = JSON.parse(String(posts()[0]?.[1]?.body));
-    expect(trusted).toMatchObject({ vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com/", base_access: "read" });
+    expect(trusted).toMatchObject({ vendor: "mcp", name: "Billing tools", auth: "mcp_server", address: "https://billing.example.com/mcp/reports", base_access: "read" });
     expect(trusted.identity).toEqual({ owner: "sam@example.com", token_url: "https://billing.example.com/oauth/token", audit_log: "yes", sign_in: "identity" });
     expect(trusted.secrets).toEqual({});
     expect(trusted.groups).toEqual(["payments"]);

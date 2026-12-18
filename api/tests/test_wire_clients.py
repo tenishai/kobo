@@ -888,6 +888,41 @@ def test_render_manifest_thread_and_channel_modes_subscribe_channel_messages():
     )
 
 
+def test_a_gateway_that_predates_url_is_sent_the_older_form_or_told_it_is_too_old():
+    """Wire shape (gateway admin plane, tenishai/liminal#279): a target names its server by `url`,
+    called as written. A gateway that predates the key refuses it (422, the unknown keys listed).
+    The same server is then sent as `address` without its `/mcp`, which such a gateway adds itself;
+    a server whose address does not end in `/mcp` cannot be said that way and is refused with what
+    the gateway needs. Any other 422 is the gateway's own sentence."""
+    sent = []
+    unknown_url = httpx.Response(422, json={"detail": "[[target]] #0 ('acme-mcp') has unknown key(s): ['url']. "
+                                                      "Known keys: ['address', 'name', 'transport', 'trust']"})
+
+    def older_gateway(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return unknown_url if "url" in body else httpx.Response(200, json={"name": "acme-mcp", "status": "ready"})
+
+    client = HttpxLiminalAdminClient("http://liminal-admin.local", lambda: "room-token",
+                                     client=httpx.Client(transport=httpx.MockTransport(older_gateway)))
+    spec = {"transport": "http", "url": "https://tools.example.com/v1/mcp", "trust": "untrusted"}
+    assert client.put_target("acme-mcp", spec) == {"name": "acme-mcp", "status": "ready"}
+    assert sent == [spec, {"transport": "http", "address": "https://tools.example.com/v1", "trust": "untrusted"}]
+
+    sent.clear()
+    with pytest.raises(ClientError, match="too old to call an MCP server whose address does not end in /mcp"):
+        client.put_target("acme-mcp", {**spec, "url": "https://tools.example.com/mcp/reports"})
+    assert len(sent) == 1, "nothing else is tried"
+
+    def other_refusal(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "target 'acme-mcp': url 'x' must be the upstream's full MCP endpoint"})
+
+    client = HttpxLiminalAdminClient("http://liminal-admin.local", lambda: "room-token",
+                                     client=httpx.Client(transport=httpx.MockTransport(other_refusal)))
+    with pytest.raises(ClientError, match="must be the upstream's full MCP endpoint"):
+        client.put_target("acme-mcp", spec)
+
+
 def test_gateway_targets_go_out_as_the_stanza_and_a_plain_404_is_an_older_admin_plane():
     """Wire shape (gateway admin plane, liminal#222): a target is PUT as the stanza's keys with the
     room's bearer token; the gateway's 409/422 sentence is the error raised; FastAPI's plain
