@@ -108,7 +108,8 @@ def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
     if carrier:
         return {"name": name, "mcp": {"host": f"{carrier.rstrip('/')}{MCP_SUFFIX}/{integration}"},
                 "policies": {"backendAuth": {"passthrough": {}}}}
-    return {"name": name, "mcp": {"host": _mcp_address(spec.get("address") or "")}}
+    # A target's `url` is called as written; an older one's `address` gets its `/mcp` back.
+    return {"name": name, "mcp": {"host": str(spec.get("url") or "") or _mcp_address(spec.get("address") or "")}}
 
 
 def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, audience: str = AUDIENCE,
@@ -240,11 +241,11 @@ class AgentGatewayAdmin:
     def put_target(self, name: str, spec: dict) -> dict:
         if "_" in name:
             raise ClientError(f"the gateway names a tool <target>_<tool>, so a target's name cannot hold an underscore: {name}")
-        if not str(spec.get("address") or "").startswith(("https://", "http://")):
+        if not str(spec.get("url") or spec.get("address") or "").startswith(("https://", "http://")):
             raise ClientError(f"the {name} target has no address the gateway can call")
         with self._file.lock:
             state = self._file.state()
-            state["targets"][name] = {key: spec[key] for key in ("address", "required_scope", "tool_scopes") if key in spec}
+            state["targets"][name] = {key: spec[key] for key in ("url", "address", "required_scope", "tool_scopes") if key in spec}
             self._file.write(state)
         return {"name": name, "status": "ready"}
 

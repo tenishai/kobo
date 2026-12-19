@@ -188,6 +188,7 @@ import {
   fetchAdminAwsSetup,
   fetchAdminGcpSetup,
   fetchAdminMcpSetup,
+  fetchAdminMcpVendors,
   fetchAdminConnections,
   fetchAdminIntegrations,
   fetchAdminModels,
@@ -688,6 +689,17 @@ export function adminAwsSetupQuery(input: AwsSetupRequest) {
     queryKey: ["admin", "integrations", "aws-setup", input.mode ?? "role", input.integration ?? "", input.parent ?? "", input.account_id ?? "", [...input.packs].sort().join(",")] as const,
     queryFn: () => fetchAdminAwsSetup(input),
     staleTime: 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** The vendors the Add an integration list offers by name. The list changes only with the room's version. */
+export function adminMcpVendorsQuery(enabled: boolean) {
+  return queryOptions({
+    queryKey: ["admin", "integrations", "mcp-vendors"] as const,
+    queryFn: fetchAdminMcpVendors,
+    enabled,
+    staleTime: 10 * 60_000,
     retry: shouldRetry,
   });
 }

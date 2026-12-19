@@ -13,10 +13,12 @@ The room proves who it is with a signed identity token, not a secret. Your app k
 Issuer: https://accounts.example.com
 Subject: 1234567890
 Audience: your token address, exactly as you give it to the admin
-Tokens are for: your MCP server's address, ending in /mcp
+Tokens are for: your MCP server's address, exactly as you give it to the admin
 ```
 
 These are example values. A room that has a signed identity shows its own here.
+
+The room uses both of your addresses exactly as you give them. It adds nothing to them and takes nothing off, so give each one whole, path included. Your server's address can be any path your app serves it at, such as `https://tools.example.com/mcp` or `https://tools.example.com/mcp/reports`. That same address is the `resource` in every token request, so it is the audience your tokens carry.
 
 Accept a token request only when the identity token in it is signed by that issuer, carries that subject and that audience, and has not expired. Check the signature against the keys the issuer publishes.
 
@@ -34,7 +36,7 @@ resource=https://tools.example.com/mcp
 ```
 
 - There is no `client_id`. The identity token is the whole proof of who is asking.
-- `scope` is `read`, or `read write`.
+- `scope` is `read`, or `read write`. The room sends those two words and no others. If your app has scope names of its own, map these to them at your token address.
 - `agent` is missing when the room asks for itself: once when the admin connects your app, and when the tool gateway lists your tools. Those ask for `read`. Record them as the room.
 
 ## What your app answers
@@ -59,6 +61,8 @@ Answer `200` with JSON:
 
 1. **Build it.** The token address, and the trust rule from the values above. Both of your addresses are HTTPS and answer the room directly, with no browser sign-in in front of them.
 2. **Tell a room admin** your server address, your token address, the email of the person who owns the app, whether agents only read or also change things, and which groups' agents should be offered it if not every group's.
+
+   An app with more than one environment, or more than one server, is one connection for each. Each has its own server address and its own token address, and an agent asks for the ones it needs. Name each for what it reaches, such as Reports Dev and Reports Prod.
 3. **The admin connects it** under Admin, Integrations, **MCP server**. The room asks your app for one token there and then. If your app refuses, the admin sees why and nothing is connected.
 4. **Each agent asks for access** on its own page, under **What this agent can reach**, and one of the room's reviewers approves. Only then is a token asked for in that agent's name.
 

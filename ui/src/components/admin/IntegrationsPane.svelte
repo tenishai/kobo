@@ -23,18 +23,23 @@
   import { toast } from "../../lib/toast.svelte";
   import {
     adminIntegrationsQuery,
+    adminMcpVendorsQuery,
     checkOrgAccountsMutation,
     checkSelfHostedModelsMutation,
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
   // the service mints scoped keys from (kobo#322) rather than a key pair for the gateway.
   let { item = null, accessOn = false }: { item?: string | null; accessOn?: boolean } = $props();
-  const catalog = $derived(catalogFor(accessOn));
+  // Vendors the room lists by name (`kobo_api.mcp_vendors`): each is an MCP server whose
+  // address the room knows, so its tile asks for the key alone. The permission service
+  // keeps the key, so they are offered only with it on.
+  const vendors = createQuery(() => adminMcpVendorsQuery(accessOn));
+  const catalog = $derived([...catalogFor(accessOn), ...(accessOn ? (vendors.data ?? []).map(vendorEntry) : [])]);
 
   const queryClient = useQueryClient();
   const integrations = createQuery(() => (adminIntegrationsQuery()));
@@ -76,12 +81,20 @@
   // A second AWS organization, a second Google Cloud project, a second self-hosted
   // endpoint or a second MCP server is a second row, so those stay addable; Amplitude
   // stays until the room holds both of its data regions.
+  // A listed vendor is one connection, so its tile goes once the room holds it.
   const addable = $derived(
     catalog
-      .filter((c) => c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || (c.auth === AMPLITUDE_AUTH ? amplitudeOpen.length > 0 : !connected.has(c.id)))
+      .filter((c) => c.preset ? !all.some((i) => i.id === c.preset?.id)
+        : c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || (c.auth === AMPLITUDE_AUTH ? amplitudeOpen.length > 0 : !connected.has(c.id)))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
   );
+  // The Add an integration list, narrowed by what the admin types.
+  let tileSearch = $state("");
+  const shownTiles = $derived(addable.filter((c) => {
+    const q = tileSearch.trim().toLowerCase();
+    return !q || c.name.toLowerCase().includes(q) || c.summary.toLowerCase().includes(q);
+  }));
 
   let catalogOpen = $state(false);
   let form = $state<{
@@ -150,7 +163,7 @@
   // The room's own two (kobo#377): the values are held by the room itself, no read/write choice.
   const ROOM_AUTHS = new Set([GITHUB_AUTH, SLACK_AUTH]);
   function datadogMcpAddress(site: string): string {
-    return `https://mcp.${site.trim() || "datadoghq.com"}/v1`;
+    return `https://mcp.${site.trim() || "datadoghq.com"}/v1/mcp`;
   }
   let suggestedAddress = $state("");
   $effect(() => {
@@ -165,7 +178,7 @@
   // A deep link `#/admin/integrations/<vendor>` opens that vendor's form.
   $effect(() => {
     if (item && !form) {
-      const preset = catalog.find((c) => c.id === item);
+      const preset = catalog.find((c) => tileId(c) === item);
       if (preset) openConnect(preset);
     }
   });
@@ -187,7 +200,7 @@
     keepsLog = false;
     const server = entry.id === MCP_SERVER;
     // Replace opens on the way the server signs the room in today; a row from before the choice is a fixed token.
-    mcpSignIn = server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
+    mcpSignIn = entry.preset ? "token" : server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
     mcpGroups = server && replacing ? [...(replacing.spec.groups ?? [])] : [];
     const kept: Record<string, string | undefined> = server && replacing
       ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
@@ -200,8 +213,9 @@
       mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : "other",
       parent: null,
       vendor: entry.id,
-      name: replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
-      address: (server && replacing?.spec.address) || (entry.address ?? ""),
+      name: entry.preset?.name || replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
+      // A server's address is shown whole and sent back exactly as it stands.
+      address: entry.preset?.url || (server && replacing?.spec.url) || (entry.address ?? ""),
       base_access: server && replacing ? replacing.base_access : "read",
       trust: "untrusted",
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
@@ -214,6 +228,7 @@
 
   // Atlassian's service-account shape has no email: the key is the whole credential.
   function visibleFields(entry: CatalogEntry): CatalogField[] {
+    if (entry.preset) return entry.fields;
     if (entry.id === MCP_SERVER) return entry.fields.filter((f) => (mcpKind.fields as readonly string[]).includes(f.key));
     if (entry.id !== "atlassian" || atlassianKind !== "service") return entry.fields;
     return entry.fields.filter((f) => f.key !== "email");
@@ -315,6 +330,8 @@
         if (!v) continue;
         (f.secret ? secrets : identity)[f.key] = v;
       }
+      // A listed vendor: the room fills in its name, its address, its owner and that it keeps a log.
+      if (form.entry.preset) identity.catalog = form.entry.preset.id;
       if (auth === MCP_SERVER_AUTH && keepsLog) identity.audit_log = "yes";
       if (auth === MCP_SERVER_AUTH && mcpSignIn !== "token") identity.sign_in = mcpSignIn;
     }
@@ -351,7 +368,8 @@
   /** Replace (kobo#377): the same Add, with new values, over the row the room holds
    * or the one the deployment config stands behind; the room's value wins. */
   function openReplace(row: AdminIntegration): void {
-    const entry = catalog.find((c) => c.id === row.vendor);
+    // A connection made from a listed vendor's tile opens that tile again.
+    const entry = (row.spec.catalog && catalog.find((c) => c.preset?.id === row.spec.catalog)) || catalog.find((c) => !c.preset && c.id === row.vendor);
     if (entry) openConnect(entry, row);
   }
 
@@ -415,7 +433,7 @@
     return ok === models.length ? `${models.length} ${noun}` : `${ok} of ${models.length} ${noun} answer`;
   }
   const formTitle = $derived(
-    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : form.entry.id === MCP_SERVER ? "Connect an MCP server" : `Add ${form.name || "an integration"}`,
+    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : form.entry.preset ? `Connect ${form.entry.preset.name}` : form.entry.id === MCP_SERVER ? "Connect an MCP server" : `Add ${form.name || "an integration"}`,
   );
   const fromDeployment = (i: AdminIntegration): boolean => i.spec.source === "deployment";
   const roomOwn = (i: AdminIntegration): boolean => ROOM_VENDORS.has(i.vendor) && i.spec.source !== "access";
@@ -434,7 +452,7 @@
 
   <div class="page__toolbar">
     <input class="field__input page__search" type="search" placeholder="Search integrations" bind:value={search} aria-label="Search integrations" />
-    <button type="button" class="btn btn--primary" onclick={() => (catalogOpen = true)}>Add integration</button>
+    <button type="button" class="btn btn--primary" onclick={() => { tileSearch = ""; catalogOpen = true; }}>Add integration</button>
   </div>
 
   {#if integrations.isPending}
@@ -455,10 +473,10 @@
             <tr>
               <td>
                 <div class="who">
-                  <VendorMark id={i.vendor} name={i.name} size={16} />
+                  <VendorMark id={i.spec.catalog ?? i.vendor} name={i.name} size={16} />
                   <div class="who__text">
                     <span class="name">{i.name}</span>
-                    {#if i.spec.address}<span class="quiet addr">{i.spec.address}</span>{/if}
+                    {#if i.spec.url}<span class="quiet addr">{i.spec.url}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
                     {#if i.spec.auth === AMPLITUDE_AUTH}<span class="addr">Data region: {amplitudeRegion(i).toUpperCase()}</span>{/if}
                     <!-- Connected, and reaching nothing: what the permission service's check warned of. -->
@@ -606,16 +624,19 @@
 
 <Modal open={catalogOpen} title="Add an integration" size="wide" onclose={() => (catalogOpen = false)}>
   <p class="catalog__lead">Pick a vendor. The room holds one connection to it and lends agents only what you grant under Permissions. Self-hosted models is the one that is only models: name an endpoint you run and its models join the pickers.</p>
+  <input class="catalog__search" type="search" bind:value={tileSearch} placeholder="Search" aria-label="Search the vendors" autocomplete="off" />
   <div class="catalog">
-    {#each addable as c (c.id)}
+    {#each shownTiles as c (tileId(c))}
       <div class="catalog__card">
-        <VendorMark id={c.id} name={c.name} size={22} />
+        <VendorMark id={tileId(c)} name={c.name} size={22} />
         <div class="catalog__text">
           <span class="catalog__name">{c.name}</span>
           <p class="catalog__desc">{c.summary}</p>
         </div>
         <button type="button" class="btn catalog__add" aria-label={`Add ${c.name}`} onclick={() => openConnect(c)}>Add</button>
       </div>
+    {:else}
+      <p class="panel__empty">No vendor by that name. Any MCP server connects by its address: search for "MCP server".</p>
     {/each}
   </div>
 </Modal>
@@ -662,10 +683,12 @@
     </form>
   {:else if form}
     <form id="integration-form" class="form" onsubmit={submitConnect}>
-      <label class="field">
-        <span>{form.entry.id === SELF_HOSTED ? "Name for this endpoint" : form.entry.id === MCP_SERVER ? "Name for this server" : "Name"}</span>
-        <input id="integration-name" type="text" bind:value={form.name} placeholder={form.entry.id === SELF_HOSTED ? "e.g. lab-gpu-pool" : form.entry.id === MCP_SERVER ? "e.g. Order tools" : ""} required autocomplete="off" readonly={form.entry.id === MCP_SERVER && form.mode === "replace"} />
-      </label>
+      {#if !form.entry.preset}
+        <label class="field">
+          <span>{form.entry.id === SELF_HOSTED ? "Name for this endpoint" : form.entry.id === MCP_SERVER ? "Name for this server" : "Name"}</span>
+          <input id="integration-name" type="text" bind:value={form.name} placeholder={form.entry.id === SELF_HOSTED ? "e.g. lab-gpu-pool" : form.entry.id === MCP_SERVER ? "e.g. Order tools" : ""} required autocomplete="off" readonly={form.entry.id === MCP_SERVER && form.mode === "replace"} />
+        </label>
+      {/if}
       {#if form.entry.id === "atlassian"}
         <fieldset class="field">
           <legend>Credential</legend>
@@ -674,7 +697,7 @@
           {/each}
         </fieldset>
       {/if}
-      {#if form.entry.id === MCP_SERVER}
+      {#if form.entry.id === MCP_SERVER && !form.entry.preset}
         <McpSignIn bind:signIn={mcpSignIn} tokenUrl={form.values.token_url ?? ""} address={form.address} />
       {/if}
       {#each visibleFields(form.entry) as f (f.key)}
@@ -700,7 +723,13 @@
           {/if}
         </label>
       {/each}
-      {#if form.entry.note}<p class="page__foot">{form.entry.note}{#if form.entry.id === MCP_SERVER} {mcpKind.note}{/if}</p>{/if}
+      {#if form.entry.preset}
+        <p class="page__foot">
+          {form.entry.preset.token_help}
+          {#if form.entry.preset.token_url}<a href={form.entry.preset.token_url} target="_blank" rel="noopener noreferrer">Open that page</a>.{/if}
+          Every agent granted {form.entry.preset.name} calls it with this one key, so use a key that belongs to a service account or a shared account, not to one person.
+        </p>
+      {:else if form.entry.note}<p class="page__foot">{form.entry.note}{#if form.entry.id === MCP_SERVER} {mcpKind.note}{/if}</p>{/if}
       {#if form.entry.auth === SLACK_AUTH}
         <!-- Nothing for the gateway and no read/write choice: the pair is the room's own. -->
       {:else if form.entry.auth === SELF_HOSTED_AUTH}
@@ -708,11 +737,13 @@
       {:else if form.entry.auth === AMPLITUDE_AUTH}
         <!-- Amplitude's own server for the data region, read-only: no address and no read/write choice. -->
       {:else if form.entry.auth === MCP_SERVER_AUTH}
-        <label class="field">
-          <span>Server address</span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://tools.example.com" pattern="https://.+" required />
-        </label>
-        <p class="page__foot">HTTPS only. The room calls the server at this address with /mcp on the end.</p>
+        {#if !form.entry.preset}
+          <label class="field">
+            <span>Server address</span>
+            <input id="integration-address" type="url" bind:value={form.address} placeholder="https://tools.example.com/mcp" pattern="https://.+" required />
+          </label>
+          <p class="page__foot">HTTPS only. Give the whole address, path included. The room calls the server at exactly this address and adds nothing to it.</p>
+        {/if}
         <fieldset class="field">
           <legend>Agents may</legend>
           {#if mcpSignIn === "token"}
@@ -726,21 +757,25 @@
         {#if mcpSignIn !== "token"}
           <p class="page__foot">The app holds each token to what it was issued for. The room asks for reading, or for reading and writing, as the agent is granted; it cannot tell this server's tools apart itself.</p>
         {/if}
-        <label class="check">
-          <input id="integration-audit_log" type="checkbox" bind:checked={keepsLog} required />
-          <span>This server keeps its own audit log of the calls it takes</span>
-        </label>
+        {#if form.entry.preset}
+          <p class="page__foot">The room calls {form.entry.preset.name}'s own server at <span class="catalog__address">{form.entry.preset.url}</span>.</p>
+        {:else}
+          <label class="check">
+            <input id="integration-audit_log" type="checkbox" bind:checked={keepsLog} required />
+            <span>This server keeps its own audit log of the calls it takes</span>
+          </label>
+        {/if}
         <McpGroups bind:groups={mcpGroups} />
       {:else if form.entry.auth === DATADOG_AUTH}
         <label class="field">
           <span>Datadog MCP server</span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://mcp.datadoghq.com/v1" />
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://mcp.datadoghq.com/v1/mcp" />
         </label>
         <p class="page__foot">Agents reach it with their own leased key; change this only if your site differs.</p>
       {:else if form.entry.auth === GITHUB_AUTH}
         <label class="field">
           <span>GitHub MCP server <span class="quiet">(optional)</span></span>
-          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://api.githubcopilot.com" />
+          <input id="integration-address" type="url" bind:value={form.address} placeholder="https://api.githubcopilot.com/mcp" />
         </label>
         <p class="page__foot">Agents reach it with their own leased token, read-only; leave this blank for GitHub.com.</p>
       {:else}
@@ -749,6 +784,7 @@
             <span>Vendor's MCP address <span class="quiet">(optional)</span></span>
             <input id="integration-address" type="url" bind:value={form.address} placeholder="https://" />
           </label>
+          <p class="page__foot">The whole address, path included. The room calls it exactly as given.</p>
         {/if}
         <!-- A connection through the permission service has its ceiling in the read
              permissions agents are granted; the read/write choice does not apply. -->
@@ -792,7 +828,7 @@
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (form = null)}>Cancel</button>
     <button type="submit" form="integration-form" class="btn btn--primary" disabled={connect.isPending}>
-      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
+      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.entry.preset ? `Checking with ${form.entry.preset.name}…` : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
       {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.vendor === SELF_HOSTED || (form?.vendor === MCP_SERVER && form.mode !== "replace") ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
     </button>
   {/snippet}
@@ -861,6 +897,18 @@
     margin: 0 0 var(--space-md);
     color: var(--ink);
     font-size: 0.875rem;
+  }
+
+  .catalog__address {
+    font-family: var(--font-display-mono);
+    font-size: 0.92em;
+    overflow-wrap: anywhere;
+  }
+
+  .catalog__search {
+    width: 100%;
+    max-width: 22rem;
+    margin-bottom: var(--space-sm);
   }
 
   .catalog {

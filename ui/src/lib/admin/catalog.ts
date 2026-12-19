@@ -49,6 +49,23 @@ export type CatalogEntry = {
   note?: string;
   /** Placeholder for the vendor's MCP address, when there is a usual one. */
   address?: string;
+  /** A vendor the room lists by name: an MCP server whose name, address and sign-in are settled. */
+  preset?: McpVendor;
+};
+
+/** A vendor whose own MCP server takes a key (`GET /api/admin/integrations/mcp/vendors`). The
+ * room keeps the list, so a vendor is added there and nowhere else. */
+export type McpVendor = {
+  id: string;
+  name: string;
+  summary: string;
+  /** The server's whole address. */
+  url: string;
+  /** What the vendor calls its key, where a person makes one, and the page for it. */
+  token_label: string;
+  token_help: string;
+  token_url: string;
+  checked: string;
 };
 
 const TOKEN: CatalogField[] = [{ key: "TOKEN", label: "API token", secret: true }];
@@ -106,7 +123,7 @@ export const CATALOG: CatalogEntry[] = [
       { key: "email", label: "Email of the account the token belongs to", secret: false, placeholder: "someone@example.com" },
       { key: "TOKEN", label: "API token", secret: true },
     ],
-    address: "https://mcp.atlassian.com/v2",
+    address: "https://mcp.atlassian.com/v2/mcp",
     note: "An Atlassian admin makes the service account under Directory, Service accounts, gives it Jira and Confluence access like a user, and creates its API key with scopes (Jira and Confluence read and search; Jira write too if agents may write). Scopes are fixed when the key is made, so choose them all then. Turn on API token access for the Rovo MCP server under Rovo in Atlassian administration. The room checks the key with Atlassian before it saves; agents reach Jira and Confluence through the gateway with it, each in its own session, once granted Atlassian on their Access tab. With read and write, an agent granted Write issues can create, edit, comment on and move Jira issues; nothing else writes.",
   },
   {
@@ -228,6 +245,20 @@ export const DATADOG_GATEWAY: CatalogEntry = {
  * their credential (kobo#377), whatever agents may be granted. */
 export function catalogFor(accessOn: boolean): CatalogEntry[] {
   return accessOn ? CATALOG : CATALOG.filter((c) => !ACCESS_ONLY.has(c.auth)).map((c) => (c.id === "datadog" ? DATADOG_GATEWAY : c));
+}
+
+/** A listed vendor as a tile: the MCP server form with everything but the key filled in. */
+export function vendorEntry(v: McpVendor): CatalogEntry {
+  return {
+    id: MCP_SERVER, name: v.name, summary: v.summary, auth: "mcp_server", address: v.url, preset: v,
+    fields: [{ key: "TOKEN", label: v.token_label, secret: true }],
+    note: v.token_help,
+  };
+}
+
+/** The mark and the key a tile goes by: a listed vendor's own id, else the entry's. */
+export function tileId(c: CatalogEntry): string {
+  return c.preset?.id ?? c.id;
 }
 
 /** The vendors whose credential is also the room's own (kobo#377). */

@@ -6,6 +6,8 @@
 // some upstream that isn't kobo-api) into an ApiError too, instead of
 // letting a raw SyntaxError leak out of `JSON.parse`.
 
+import type { McpVendor } from "./admin/catalog";
+
 /** Is the agent running right now, from the cluster (kobo_api.health):
  * `down` when its Deployment has fewer available pods than it wants, with
  * the count and the worst container's restarts and wait reason. `null`
@@ -1407,6 +1409,8 @@ export type AdminIntegration = {
   state_detail: string | null;
   credential_ref: string | null;
   spec: {
+    /** An MCP server's whole address, as the room and its gateway call it. */
+    url?: string;
     address?: string; trust?: string; pull_request?: string; ceiling?: string[]; kind?: "org" | "account"; parent?: string; account_id?: string;
     auth?: string; identity?: Record<string, string>;
     /** What the permission service's probe warned of at connect: good, and reaching nothing. */
@@ -1418,6 +1422,8 @@ export type AdminIntegration = {
      * (`identity` or `client_secret`), where the app issues tokens and the server a token is for.
      * Such a row lists no tools: the room never holds one of the app's tokens. */
     sign_in?: string; token_url?: string; resource?: string;
+    /** The vendor a listed connection was made from: its tile and its mark. */
+    catalog?: string;
     /** An MCP server kept to some of the room's groups: only their agents are offered it.
      * Absent when every group's agents are. */
     groups?: string[];
@@ -1640,6 +1646,12 @@ export type AdminMcpSetup = {
 export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
   const res = await fetch("/api/admin/integrations/mcp/setup");
   return parse<AdminMcpSetup>(res);
+}
+
+/** The vendors the Add an integration list offers by name. */
+export async function fetchAdminMcpVendors(): Promise<McpVendor[]> {
+  const res = await fetch("/api/admin/integrations/mcp/vendors");
+  return (await parse<{ vendors: McpVendor[] }>(res)).vendors;
 }
 
 export type GcpSetupRequest = {

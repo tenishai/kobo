@@ -110,6 +110,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from sqlalchemy.orm import Session
@@ -118,6 +119,7 @@ from . import (
     admin_store,
     cloud_access,
     gateway_lane,
+    mcp_vendors,
     model_providers,
     room_credentials,
     room_services,
@@ -127,7 +129,7 @@ from . import bab as bab_mod
 from .agent_env import require_our_branch
 from .clients import ClientError, Clients, GitHubClient
 from .config import SHARED_GROUP, Config
-from .liminal_admin import TargetNotFound, targets_unsupported
+from .liminal_admin import TargetNotFound, older_target_spec, targets_unsupported
 from .models import AdminIntegration
 
 log = logging.getLogger(__name__)
@@ -152,8 +154,9 @@ BASIC_AUTH = "basic_token"
 BASIC_USER_KEY = "email"
 TOKEN_AUTHS = ("token", BASIC_AUTH)
 BASIC_PROBE_TIMEOUT_S = 15.0
-# The gateway's client appends this to a target's address itself; a pasted address that ends in
-# it (Atlassian's docs give https://mcp.atlassian.com/v1/mcp) loses it, or the call would 404.
+# The room and its gateway call an MCP server at exactly the address a connection names: nothing
+# is added to it and nothing is taken off (`mcp_url`, tenishai/kobo#672). A row written before
+# that holds its address without this ending, because the gateway's client used to add it.
 MCP_SUFFIX = "/mcp"
 # What a token vendor's target needs beyond the credential, by vendor. Atlassian's server keeps an
 # Mcp-Session-Id per client, so each agent gets its own upstream session over the shared credential;
@@ -241,14 +244,14 @@ DATADOG_AUTH = "datadog_service_account"
 GITHUB_AUTH = room_credentials.GITHUB_AUTH
 SLACK_AUTH = room_credentials.SLACK_AUTH
 GITHUB_SECRET = room_credentials.BAB_GITHUB_SECRET
-# GitHub's hosted MCP server: the gateway's client appends /mcp. Read lanes send
+# GitHub's hosted MCP server, at its whole address. Read lanes send
 # X-MCP-Readonly on every request (the server only honours it per request, not
 # per session). The server refuses an unauthenticated initialize and wants the
 # credential on Authorization, which liminal's catalog_headers_env may not set,
 # so the catalog fetch names a catalog token provider the gateway registers
 # (liminal 0.9.2): the gateway mints its own App installation token before
 # every fetch, and nobody stores or rotates a long-lived token for it.
-GITHUB_MCP_ADDRESS = "https://api.githubcopilot.com"
+GITHUB_MCP_ADDRESS = "https://api.githubcopilot.com/mcp"
 GITHUB_MCP_SCOPE = "github:read"
 GITHUB_MCP_CATALOG_PROVIDER = "github-app"
 # The second target per GitHub connection (kobo#365): the same server without the
@@ -359,8 +362,8 @@ MCP_VENDOR = gateway_lane.MCP_VENDOR
 AMPLITUDE_VENDOR = gateway_lane.AMPLITUDE_VENDOR
 AMPLITUDE_SECRET_KEY = "CLIENT_SECRET"
 AMPLITUDE_DEFAULT_REGION = "us"
-# Amplitude's hosted MCP server by data region, without the `/mcp` the gateway adds.
-AMPLITUDE_ADDRESSES = {"us": "https://mcp.amplitude.com", "eu": "https://mcp.eu.amplitude.com"}
+# Amplitude's hosted MCP server by data region, at its whole address.
+AMPLITUDE_ADDRESSES = {"us": "https://mcp.amplitude.com/mcp", "eu": "https://mcp.eu.amplitude.com/mcp"}
 assert set(AMPLITUDE_ADDRESSES) == set(gateway_lane.AMPLITUDE_REGIONS)
 # What an MCP server's connection is called everywhere (the row, the permission service, the
 # gateway's `<id>-mcp` target, the `<id>:read` scope): the slug of its name.
@@ -616,18 +619,54 @@ def mcp_write_target_name(integration_id: str) -> str:
 
 
 def datadog_mcp_address(site: str | None = None) -> str:
-    """Datadog's hosted MCP server for a site, without the trailing `/mcp`
-    the gateway adds itself."""
-    return f"https://mcp.{site or DATADOG_DEFAULT_SITE}/v1"
+    """Datadog's hosted MCP server for a site, at its whole address."""
+    return f"https://mcp.{site or DATADOG_DEFAULT_SITE}/v1/mcp"
 
 
-def _mcp_address(pasted: str, default: str) -> str:
-    """A pasted MCP address as the target wants it: whitespace, a trailing
-    `/mcp` and a trailing slash gone; the default when nothing was pasted."""
-    address = pasted.strip().rstrip("/")
-    if address.endswith("/mcp"):
-        address = address[: -len("/mcp")].rstrip("/")
-    return address or default
+def mcp_url(spec: dict[str, Any] | None, default: str = "") -> str:
+    """The MCP server a connection names, as the address the gateway calls.
+    A row written since tenishai/kobo#672 keeps it whole, as `url`. An older
+    row keeps `address`, the same address without its `/mcp`, which is put
+    back here: such a row is read this way for as long as it lives and never
+    rewritten, so no address is converted twice. `default` when the row names
+    no server."""
+    spec = spec or {}
+    if spec.get("url"):
+        return str(spec["url"])
+    address = str(spec.get("address") or "").rstrip("/")
+    return f"{address}{MCP_SUFFIX}" if address else default
+
+
+def _named_server(spec: dict[str, Any]) -> dict[str, str]:
+    """The key a target names its server by: `url`, whole. A connection that
+    names no server keeps the empty `address` it always sent, so the gateway
+    answers it as it always has."""
+    url = mcp_url(spec)
+    return {"url": url} if url else {"address": ""}
+
+
+def mcp_address(pasted: str, default: str = "") -> str:
+    """A pasted MCP address as the room keeps it and the gateway calls it:
+    exactly as given, with only the whitespace around it gone; `default` when
+    nothing was pasted. The room adds nothing to an address and takes nothing
+    off, so it has to be the whole one: a host alone is refused, since nobody
+    can say which path its server answers at. One exception, for a page
+    loaded before this rule: a vendor's usual address pasted without its
+    `/mcp`, as the form used to suggest it, is the usual address."""
+    address = pasted.strip()
+    if not address:
+        return default
+    if default and address.rstrip("/") + MCP_SUFFIX == default:
+        return default
+    parts = urlsplit(address)
+    if any(c.isspace() for c in address) or parts.fragment or not parts.netloc:
+        raise ConnectRefused(f"{address!r} is not one web address; give the MCP server's whole address, "
+                             "such as https://tools.example.com/mcp")
+    if parts.path in ("", "/"):
+        raise ConnectRefused(f"{address} names a host and no path. The room calls an MCP server at exactly the "
+                             "address you give and adds nothing to it, so give the whole address, such as "
+                             f"{address.rstrip('/')}/mcp if that is where the server answers")
+    return address
 
 
 def target_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -642,7 +681,7 @@ def target_spec(row: AdminIntegration) -> dict[str, Any]:
         raise ValueError(f"no live target spec for the {auth!r} kind")
     out: dict[str, Any] = {
         "transport": "http",
-        "address": spec.get("address", ""),
+        **_named_server(spec),
         "trust": spec.get("trust", "untrusted"),
         "auth_method": "bearer",
         "bearer_token_env": token_env(row.id),
@@ -657,25 +696,22 @@ def target_spec(row: AdminIntegration) -> dict[str, Any]:
     return out
 
 
-def gateway_address(address: str) -> str:
-    """The MCP base the gateway takes for a token vendor: trimmed, no trailing
-    slash, and without the `/mcp` the gateway's client appends itself."""
-    address = address.strip().rstrip("/")
-    if address.endswith(MCP_SUFFIX):
-        address = address[: -len(MCP_SUFFIX)].rstrip("/")
-    return address
+# What a connect says when nothing that speaks MCP answers at the address it was given.
+NOT_AT_THIS_ADDRESS = ("the room and its gateway call an MCP server at exactly the address given and add nothing to "
+                       "it, so give the server's whole address, with /mcp on the end when that is where it answers")
 
 
 def _probe_mcp(name: str, address: str, authorization: str, what: str) -> None:
     """Ask the vendor's MCP server to initialize with the credential as the
-    gateway will send it. 401 or 403 is a refusal of the credential; any other
-    answer means the server took it (a protocol complaint still passed the
-    door). Raises `ConnectRefused` with the vendor's sentence. The credential
-    is never logged."""
+    gateway will send it, at the address exactly as given. 401 or 403 is a
+    refusal of the credential and 404 an address no server answers at; any
+    other answer means the server took it (a protocol complaint still passed
+    the door). Raises `ConnectRefused` with the vendor's sentence. The
+    credential is never logged."""
     body = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kobo", "version": "0"}}}
     try:
-        resp = httpx.post(f"{address}{MCP_SUFFIX}", json=body, timeout=BASIC_PROBE_TIMEOUT_S,
+        resp = httpx.post(address, json=body, timeout=BASIC_PROBE_TIMEOUT_S,
                           headers={"Authorization": authorization, "Accept": "application/json, text/event-stream"})
     except httpx.HTTPError as exc:
         raise ConnectRefused(f"{name}'s MCP server at {address} could not be reached from the room "
@@ -683,6 +719,8 @@ def _probe_mcp(name: str, address: str, authorization: str, what: str) -> None:
     if resp.status_code in (401, 403):
         raise ConnectRefused(f"{name} did not accept {what} (HTTP {resp.status_code}); check it, and "
                              "that API token access to its MCP server is turned on for the organization; nothing was connected")
+    if resp.status_code == 404:
+        raise ConnectRefused(f"nothing answers at {address} (HTTP 404); {NOT_AT_THIS_ADDRESS}; nothing was connected")
     if resp.status_code == 200:
         _probe_scopes(name, address, authorization, what, resp.headers.get("Mcp-Session-Id"))
 
@@ -704,9 +742,9 @@ def _probe_scopes(name: str, address: str, authorization: str, what: str, sessio
     if session_id:
         headers["Mcp-Session-Id"] = session_id
     try:
-        httpx.post(f"{address}{MCP_SUFFIX}", json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        httpx.post(address, json={"jsonrpc": "2.0", "method": "notifications/initialized"},
                    timeout=BASIC_PROBE_TIMEOUT_S, headers=headers)
-        resp = httpx.post(f"{address}{MCP_SUFFIX}", timeout=BASIC_PROBE_TIMEOUT_S, headers=headers,
+        resp = httpx.post(address, timeout=BASIC_PROBE_TIMEOUT_S, headers=headers,
                           json={"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                                 "params": {"name": SCOPE_PROBE_TOOL, "arguments": {}}})
     except httpx.HTTPError:
@@ -765,12 +803,12 @@ def _mcp_answer(raw: str, request_id: int) -> dict | None:
 
 def list_mcp_tools(name: str, address: str, token: str) -> list[dict[str, Any]]:
     """The tools an MCP server lists to the token, asked the way the gateway
-    will: `initialize` and then `tools/list` at the address with `/mcp` on
-    the end, the token as a Bearer. A refused token, a server that is not
+    will: `initialize` and then `tools/list` at the address exactly as given,
+    the token as a Bearer. A refused token, a server that is not
     there and one that lists nothing readable each refuse the connect in one
     sentence. A redirect is never followed, so the token goes to the address
     named and nowhere else. The token is never logged."""
-    url = f"{address}{MCP_SUFFIX}"
+    url = address
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
 
     def post(body: dict[str, Any]) -> httpx.Response:
@@ -785,8 +823,8 @@ def list_mcp_tools(name: str, address: str, token: str) -> list[dict[str, Any]]:
     if resp.status_code in (401, 403):
         raise ConnectRefused(f"{name} did not accept the token (HTTP {resp.status_code}); nothing was connected")
     if resp.status_code != 200:
-        raise ConnectRefused(f"{name} answered HTTP {resp.status_code} at {url}; the room and its gateway reach an MCP "
-                             "server at its address with /mcp on the end; nothing was connected")
+        raise ConnectRefused(f"{name} answered HTTP {resp.status_code} at {url}; {NOT_AT_THIS_ADDRESS}; "
+                             "nothing was connected")
     if session_id := resp.headers.get("Mcp-Session-Id"):
         headers["Mcp-Session-Id"] = session_id
     post({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -859,7 +897,7 @@ def datadog_target_spec(row: AdminIntegration) -> dict[str, Any]:
     spec = row.spec or {}
     return {
         "transport": "http",
-        "address": spec.get("address", ""),
+        "url": mcp_url(spec),
         "trust": "untrusted",
         "on_untrusted": "flag",
         "identity": "none",
@@ -882,7 +920,7 @@ def github_target_spec(row: AdminIntegration) -> dict[str, Any]:
     spec = row.spec or {}
     return {
         "transport": "http",
-        "address": spec.get("address") or GITHUB_MCP_ADDRESS,
+        "url": mcp_url(spec, GITHUB_MCP_ADDRESS),
         "trust": "untrusted",
         "on_untrusted": "flag",
         "identity": "none",
@@ -916,7 +954,7 @@ def _leased_target_spec(row: AdminIntegration, address: str) -> dict[str, Any]:
     catalog fetch asks the service for one of its own."""
     return {
         "transport": "http",
-        "address": address,
+        "url": address,
         "trust": "untrusted",
         "on_untrusted": "flag",
         "identity": "none",
@@ -944,7 +982,7 @@ def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
     the header is only a convenience there."""
     spec = row.spec or {}
     read, write = gateway_lane.server_scopes(row.id)
-    out = _leased_target_spec(row, spec.get("address", ""))
+    out = _leased_target_spec(row, mcp_url(spec))
     out["identity"] = "forward"
     if issues_its_own_tokens(row):
         out["required_scope"] = read
@@ -959,7 +997,7 @@ def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
     region: every tool behind the connection's one read scope. The service
     account is read-only at the vendor, which is the outer wall."""
     spec = row.spec or {}
-    out = _leased_target_spec(row, spec.get("address") or AMPLITUDE_ADDRESSES[AMPLITUDE_DEFAULT_REGION])
+    out = _leased_target_spec(row, mcp_url(spec, AMPLITUDE_ADDRESSES[AMPLITUDE_DEFAULT_REGION]))
     out["required_scope"] = gateway_lane.amplitude_lane(row.id).scopes[0]
     return out
 
@@ -1019,8 +1057,14 @@ def live_target_spec(row: AdminIntegration) -> dict[str, Any] | None:
 def _render_stanza(row: AdminIntegration, name: str, spec: dict[str, Any]) -> str:
     """One `[[target]]` in TOML from the spec the admin plane takes: the
     room's comment, `name`, the scalar keys in order, then one
-    `[target.<key>]` table per object value. The same bytes whichever lane
-    carries the target."""
+    `[target.<key>]` table per object value.
+
+    One key differs from the live lane. A gateway reads its file at start and
+    one that predates `url` would not start on it, so an address that ends in
+    `/mcp` is written the older way, as `address` without the ending, which
+    every gateway reads; only an address that needs `url` is written as `url`,
+    and the pull request then needs a gateway that knows the key."""
+    spec = older_target_spec(spec) or spec
     scalars = [f'{key} = "{value}"\n' for key, value in spec.items() if not isinstance(value, dict)]
     tables = []
     for key, value in spec.items():
@@ -1047,7 +1091,7 @@ def target_stanza(row: AdminIntegration) -> str:
         return _render_stanza(row, row.id, target_spec(row))
     lines = [
         _render_stanza(row, row.id, {
-            "transport": "http", "address": spec.get("address", ""), "trust": spec.get("trust", "untrusted"), "auth_method": auth,
+            "transport": "http", **_named_server(spec), "trust": spec.get("trust", "untrusted"), "auth_method": auth,
         }),
         "[target.auth]\n",
     ]
@@ -1303,7 +1347,7 @@ def _gateway_pr(
         what = "targets"
         added = (
             f"Adds the `{target_name}` and `{mcp_write_target_name(row.id)}` targets: GitHub\'s hosted MCP server at "
-            f"{(row.spec or {}).get('address') or GITHUB_MCP_ADDRESS}. Each agent\'s calls carry its own installation "
+            f"{mcp_url(row.spec, GITHUB_MCP_ADDRESS)}. Each agent\'s calls carry its own installation "
             f"token leased from the permission service (`service-token`, `GITHUB_TOKEN`), narrowed to the agent\'s "
             f"repository set. `{target_name}` is read-only on every request (`github:read`); "
             f"`{mcp_write_target_name(row.id)}` wants `{GITHUB_MCP_WRITE_SCOPE}`, sends the branch-, commit-, pull-request- "
@@ -1508,7 +1552,7 @@ def _connect_github(
 
     ref = room_credentials.credential_ref(room, room_credentials.GITHUB_VENDOR)
     base_spec: dict[str, Any] = {
-        "address": _mcp_address(address, GITHUB_MCP_ADDRESS),
+        "url": mcp_address(address, GITHUB_MCP_ADDRESS),
         "trust": trust if trust in ("trusted", "untrusted") else "untrusted",
         "auth": GITHUB_AUTH,
         "secret_keys": [],
@@ -1665,7 +1709,7 @@ def _connect_datadog(
                 log.warning("datadog connect refused and %s was left behind: %s", DATADOG_SECRET, undo)
             raise ConnectRefused(f"{exc}; check the service account id and both keys and connect again") from exc
     spec: dict[str, Any] = {
-        "address": _mcp_address(address, datadog_mcp_address(identity["site"])),
+        "url": mcp_address(address, datadog_mcp_address(identity["site"])),
         "trust": trust if trust in ("trusted", "untrusted") else "untrusted",
         "auth": DATADOG_AUTH,
         "identity": {"service_account_id": sa, "site": identity["site"]},
@@ -2298,10 +2342,12 @@ def _connect_mcp_server(
         raise ConnectRefused("an MCP server needs the permission service, which keeps its token and decides what each "
                              "agent may use; turn Access on first")
     _service_knows(bab, MCP_VENDOR, "MCP servers", actor)
-    address = gateway_address(address)
-    if not address.startswith("https://") or len(address) <= len("https://"):
-        raise ConnectRefused("an MCP server is reached over HTTPS: give its address starting with https:// "
-                             "(the room and its gateway call it with /mcp on the end)")
+    if not address.strip().startswith("https://"):
+        raise ConnectRefused("an MCP server is reached over HTTPS: give its whole address starting with https://, "
+                             "such as https://tools.example.com/mcp (the room and its gateway call it exactly as given)")
+    # A listed vendor's address is the room's own and known whole, a bare host included
+    # (some answer at their root); a typed one has to name its path.
+    address = address if identity.get(mcp_vendors.IDENTITY_KEY) else mcp_address(address)
     integration_id = server_id(name)
     _check_server_id(session, bab, integration_id, name, actor)
     owner = identity["owner"].strip()
@@ -2320,7 +2366,7 @@ def _connect_mcp_server(
         raise ConnectRefused(f"{name} marks none of its {len(tools)} tools as read-only, so a read connection would open "
                              "nothing; connect it for reading and writing, or have the server mark its read tools (readOnlyHint)")
     spec: dict[str, Any] = {
-        "address": address,
+        "url": address,
         "trust": "untrusted",
         "auth": MCP_SERVER_AUTH,
         "identity": {"owner": owner},
@@ -2328,6 +2374,8 @@ def _connect_mcp_server(
         "tools": {"read": read, "write": write},
         "secret_keys": [SECRET_KEY],
         **({"groups": groups} if groups else {}),
+        # A vendor the page lists by name (`kobo_api.mcp_vendors`): its tile, its logo.
+        **({"catalog": identity[mcp_vendors.IDENTITY_KEY]} if identity.get(mcp_vendors.IDENTITY_KEY) else {}),
     }
     row = admin_store.put_integration(session, vendor=MCP_VENDOR, name=name, base_access=base_access, spec=spec,
                                       credential_ref=None, actor=actor, integration_id=integration_id)
@@ -2348,9 +2396,10 @@ def _connect_mcp_server(
 
 
 def mcp_resource(address: str) -> str:
-    """The server an app's token is for: the address the gateway calls, `/mcp` included.
-    The app's owner puts the same value in their rule for which tokens the server accepts."""
-    return f"{gateway_address(address)}{MCP_SUFFIX}"
+    """The server an app's token is for: the address the gateway calls, exactly as the
+    admin gave it. The app's owner puts the same value in their rule for which tokens
+    the server accepts, so it is never reshaped."""
+    return mcp_address(address)
 
 
 def _connect_mcp_app(
@@ -2379,7 +2428,7 @@ def _connect_mcp_app(
         said = str(exc).replace(client_secret, "***") if client_secret else str(exc)
         raise ConnectRefused(f"{said}; nothing was connected") from None
     spec: dict[str, Any] = {
-        "address": address,
+        "url": address,
         "trust": "untrusted",
         "auth": MCP_SERVER_AUTH,
         "sign_in": sign_in,
@@ -2487,7 +2536,7 @@ def _connect_amplitude(
         raise ConnectRefused(f"{exc}; check the service account's client id and secret, its data region, and that MCP "
                              "access is on for the organization; nothing was connected") from exc
     spec: dict[str, Any] = {
-        "address": AMPLITUDE_ADDRESSES[region],
+        "url": AMPLITUDE_ADDRESSES[region],
         "trust": "untrusted",
         "auth": AMPLITUDE_AUTH,
         "identity": {"client_id": client_id, "region": region},
@@ -2535,6 +2584,12 @@ def _connect(
     secrets = {k.upper(): v for k, v in (secrets or {}).items() if v and v.strip()}
     if credential.strip() and SECRET_KEY not in secrets:
         secrets[SECRET_KEY] = credential.strip()
+    if auth == MCP_SERVER_AUTH and identity.get(mcp_vendors.IDENTITY_KEY):
+        # A vendor the page lists by name: its name and address are the room's to say.
+        try:
+            name, address, identity = mcp_vendors.preset(identity, actor)
+        except mcp_vendors.UnknownVendor as exc:
+            raise ConnectRefused(str(exc)) from None
     check_auth(auth, identity, secrets)
     if groups and auth != MCP_SERVER_AUTH:
         raise ConnectRefused("only an MCP server can be offered to some groups and not to others")
@@ -2677,7 +2732,7 @@ def _connect_cloud_or_token(
         raise ConnectRefused("the Secrets add-on is off, so the room has nowhere to hold the credential; turn it on first")
     probe_note = ""
     if auth in TOKEN_AUTHS:
-        address = gateway_address(address)
+        address = mcp_address(address)
     if auth == BASIC_AUTH:
         # The pair is checked with the vendor's server first, then stored joined as the one value
         # the gateway's basic scheme sends; the email stays readable on the row.
@@ -2690,7 +2745,8 @@ def _connect_cloud_or_token(
         _bearer_probe(name, address, secrets[SECRET_KEY])
         probe_note = f"{name} accepted the service account API key; "
     spec: dict[str, Any] = {
-        "address": address,
+        # An MCP server's whole address is `url`; a kind with none keeps the empty `address` it always had.
+        **({"url": address} if address and auth in TOKEN_AUTHS else {"address": address}),
         "trust": trust if trust in ("trusted", "untrusted") else "untrusted",
         "auth": auth,
         "identity": {k: v for k, v in identity.items() if k != "external_id"},

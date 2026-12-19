@@ -53,6 +53,7 @@ from kobo_api import (
     gateway_prs,
     github_access,
     group_book,
+    mcp_vendors,
     model_providers,
     model_spend,
     room_credentials,
@@ -5693,6 +5694,16 @@ def create_app(
         if blocked is not None:
             return blocked
         return JSONResponse(admin_integrations_flow.mcp_setup(app.state.clients, actor=_bab_actor(request)))
+
+    @app.get("/api/admin/integrations/mcp/vendors")
+    def admin_mcp_vendors(request: Request) -> JSONResponse:
+        """The vendors the Add an integration list offers by name
+        (`kobo_api.mcp_vendors`): each is an MCP server whose address the
+        room already knows and whose key an admin pastes."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        return JSONResponse({"vendors": mcp_vendors.rows()})
 
     @app.get("/api/admin/integrations/{integration_id}/accounts")
     def admin_org_accounts(integration_id: str, request: Request) -> JSONResponse:

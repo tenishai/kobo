@@ -117,10 +117,12 @@ def mcp_connection(*, name: str, address: str, owner: str, sign_in: str = MCP_SI
     A fixed token goes as it always has (`credential: {"token"}`, no `sign_in`, so a
     service that predates the other two reads it the same). An app that issues its own
     tokens adds `sign_in`, `token_url` (where the service asks for a token) and
-    `resource` (the server a token is for: the address the gateway calls, `/mcp`
-    included); `identity` carries no credential at all, which the service requires,
+    `resource` (the server a token is for: the address the gateway calls, exactly
+    as the admin gave it); `identity` carries no credential at all, which the service requires,
     and `client_secret` carries `{"client_id", "client_secret"}`."""
-    spec = {"name": name, "address": address, "owner": owner}
+    # `url` is the address as it is called, whole. `address` stays for a service
+    # that predates it, which read it as the address without its last `/mcp`.
+    spec = {"name": name, "address": address, "owner": owner, "url": address}
     if sign_in not in MCP_APP_SIGN_INS:
         return spec, {"token": token}
     spec.update(sign_in=sign_in, token_url=token_url, resource=resource)
