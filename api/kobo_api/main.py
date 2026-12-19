@@ -232,12 +232,11 @@ from kobo_api.intake import (
     upload_intake_file,
 )
 from kobo_api.kinds import (
-    KIND_COMPOSED,
     KIND_CONNECTED,
-    KIND_DIRECTORY,
     RUN_MODE_HEADLESS,
     RUN_MODE_HTTP,
     is_connected,
+    kind_for_backend,
     owns_repo,
 )
 from kobo_api.knowledge import (
@@ -3177,6 +3176,11 @@ def _in_colleague_scope(row: dict, scope: set[str] | None) -> bool:
 # storage, not as a leaked implementation detail.
 
 
+OWN_SETTINGS_FILE = "the room's own settings file"
+"""What the organization-settings check says for a room with no GitHub
+organization (issue #655): wired, from its own file, nothing cloned."""
+
+
 def _org_config_check(org: OrgState) -> dict:
     """ok = org.wired; detail = org.error when set (every unwired reason,
     including the plain "no org configured" default), otherwise the repo
@@ -3188,7 +3192,7 @@ def _org_config_check(org: OrgState) -> dict:
         "id": "org-config",
         "label": "Organization settings",
         "ok": org.wired,
-        "detail": org.error or org.repo or "",
+        "detail": org.error or org.repo or OWN_SETTINGS_FILE,
     }
 
 
@@ -7702,7 +7706,7 @@ def create_app(
             ],
             status=AgentStatus.PENDING,
             created_by=created_by,
-            kind=KIND_DIRECTORY if cfg.delivery_backend == "directory" else KIND_COMPOSED,
+            kind=kind_for_backend(cfg.delivery_backend),
             group_name=payload.group_name,
             skip_baseline=payload.skip_baseline,
             # Born following its threads (2026-10-06); the Slack tab moves it.

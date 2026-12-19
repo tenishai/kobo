@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-platform-clients
 updated: 2026-12-19
-anchor: api/kobo_api/clients.py sha=e8f96d6985105ed232411345bd26aaa463b24246
-anchor: api/tests/fakes.py sha=f3520bfbd85d5ff94a19d4227d5789a143767ebc
+anchor: api/kobo_api/clients.py sha=083d94dff4f464d6097595feae2a198d2092d5e7
+anchor: api/tests/fakes.py sha=9c42a349e547e2d0796b500599290d58b759102d
 ---
 # platform-clients — one Protocol per outside system, one real impl, one fake
 
@@ -31,6 +31,7 @@ INVARIANTS:
 - A new external call gets a Protocol method + a fake method in tests/fakes.py in the same change; the fakes mirror P0-observed backend behavior (e.g. gojira's generated kustomization) so step tests mean something.
 - `GojiraConflict` (409 on create) is distinct from `ClientError` so onboard can decide whether the app is its own.
 - `GojiraClient.create_app(..., seed=None)` (2026-11-14): the caller's share of the platform's first setup PR, `{needs, base_files, note}`; sent only when given, so an older platform sees the body it always did. The platform refuses a seed together with `auto_merge_setup_pr`, a key outside the ones a pod reads, and a name its written contract would read back differently. A 422 to a call that carried a seed is asked again without it: the seed saves a pull request and is never a condition of connecting. `FakeGojira.create_app_calls` records it.
+- `GojiraClient.create_contract_app(name, contract, base_files, cluster, namespace)`, `find_contract_app(name)`, `set_contract(app_id, contract, base_files=None)` (2026-12-19, #655): the contract backend's three calls, on the platform's `POST /api/v1/apps` with a contract and no repository (gojira#198), its apps list filtered to the row with this name and no `repo_full_name`, and `PUT /api/v1/apps/{id}/contract`. A 409 on create is `GojiraConflict`, as for a repository. `FakeGojira.contract_calls` and `set_contract_calls` record them; the fake's `conflict_repos` holding an agent's NAME makes the contract create a 409, and `set_contract` walks the row back to pending like `reprovision`.
 - `GojiraClient.create_app(..., handed_over=False)` and `reprovision(app_id, *, handed_over=False)` (2026-11-16): the room's statement that a connected repository's deploy files were handed to the platform, which then merges its own setup pull request, seed included. Sent only when true (reprovision sends no body otherwise), so an older platform sees what it always did: it ignores the field on create, still answers 422 to a seed beside auto-merge (asked again without the seed), and its status carries no `handed_over` key. `FakeGojira.handed_over_calls` records the app ids; `FakeGitHub.merge_pr` closes the request it merged.
 CONSUMERS: api/kobo_api/steps.py, provisioner.py, health.py (ready agents probed once a minute; verdict kept in memory per replica), destroy.py, main.py (routes), directory.py, colleagues.py, pairs.py, learnings.py, knowledge.py, slack_setup.py, agent_env.py, mcp/tools/*.py; api/tests/* via tests/fakes.py.
 API: `Clients.real(config)`; `cabal_enabled(config)`; `installation_token_provider(config)`; `probe_slack_token_store(clients)` (boot write-probe of the Slack token Secret); `gsa_email(name, project)`; errors `ClientError`, `GojiraConflict`, `SlackApiError`, `StorageNotFound`, `CabalError`; value type `SlackAppCredentials`.

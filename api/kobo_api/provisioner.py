@@ -58,16 +58,19 @@ from sqlalchemy.orm import Session, sessionmaker
 from kobo_api.clients import Clients
 from kobo_api.config import Config
 from kobo_api.db import SQLITE_BUSY_TIMEOUT_S, unpooled
-from kobo_api.kinds import is_connected, is_directory
+from kobo_api.kinds import is_connected, is_contract, is_directory
 from kobo_api.models import Agent, AgentStatus, AgentStep, StepStatus
 from kobo_api.pairs import sync_dispatch_pairs_best_effort
 from kobo_api.steps import (
     AccessStep,
     AvatarStep,
     BuildStep,
+    ComposeBundleStep,
     ComposeDirectoryStep,
     ConnectedWireStep,
     ConnectStep,
+    ContractStep,
+    ContractWireStep,
     DeployStep,
     DirectoryStep,
     DirectoryWireStep,
@@ -1151,11 +1154,29 @@ DIRECTORY_PIPELINE: list[Step] = [
 ]
 
 
+# The contract backend (issue #655): compose and publish the bundle, picture,
+# send the deploy platform the contract and wait for the agent to run, wire
+# the Secrets it must have into its namespace and the contract, list it in
+# the switchboard directory, say hello. No repository is made and no build
+# is watched: the platform runs the room's runtime image on the published
+# bundle. Access is the platform's (the contract asks for the model role).
+CONTRACT_PIPELINE: list[Step] = [
+    ComposeBundleStep(),
+    AvatarStep(),
+    ContractStep(),
+    ContractWireStep(),
+    DirectoryStep(),
+    HelloStep(),
+]
+
+
 def pipeline_for(agent: Agent) -> list[Step]:
     """The step list this agent's kind runs. The single place the choice is
     made, so a caller never spells the comparison itself."""
     if is_directory(agent):
         return DIRECTORY_PIPELINE
+    if is_contract(agent):
+        return CONTRACT_PIPELINE
     return CONNECTED_PIPELINE if is_connected(agent) else PIPELINE
 
 
@@ -1166,5 +1187,5 @@ def pipeline_for(agent: Agent) -> list[Step]:
 # here degrades to a raw slug on the detail route, and the checklist would
 # render it.
 STEP_LABELS: dict[str, str] = {
-    step.name: step.label for step in (*PIPELINE, *CONNECTED_PIPELINE, *DIRECTORY_PIPELINE)
+    step.name: step.label for step in (*PIPELINE, *CONNECTED_PIPELINE, *DIRECTORY_PIPELINE, *CONTRACT_PIPELINE)
 }
