@@ -311,3 +311,35 @@ mcp:
   # sign-in redirect address is `<issuer_base_url>/oauth/callback`.
   oauth_issuer: ""
   jwt_key_env: KOBO_MCP_JWT_KEY
+
+# --- A room on one machine, or with no GitHub and no cloud ---------------------
+# Every key here is optional. Unset, the room behaves as it always has.
+
+# With no sign-in, the one person the room belongs to. Every request is theirs,
+# and they are the room's admin. Never read by a room that has sign-in.
+# home_person: someone@example.com
+
+# The secrets service, signed in to with a cluster token instead of a cloud
+# identity: a projected service-account token for the service's audience.
+# sero_token_file: /var/run/secrets/sero/token
+
+# agentgateway as the tool gateway. The room writes the gateway's file into
+# Secrets in this namespace and the gateway re-reads it.
+# agentgateway_url: http://agentgateway.agentgateway.svc.cluster.local:3000/mcp
+# agentgateway_namespace: agentgateway
+
+# agentgateway as the model gateway too: the address agents call for models,
+# and the gateway's admin address the room reads counts and its request log from.
+# models_gateway_url: http://agentgateway.agentgateway.svc.cluster.local:4000
+# agentgateway_admin_url: http://agentgateway.agentgateway.svc.cluster.local:15000
+
+# The name the room reaches the machine it runs on by. With it the first-run
+# form looks for Ollama and LM Studio there.
+# local_models_host: host.docker.internal
+
+# Where destroy tells the running set that a folder agent is gone.
+# directory_remove_url: http://deployer.internal/remove
+
+# Public repositories the admin Skills page reads community skills from.
+# `owner/repo` on GitHub or `gitlab.com/group/project`, optional `@ref`.
+# skill_sources: [anthropics/skills]

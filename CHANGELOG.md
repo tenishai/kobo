@@ -16,9 +16,58 @@ All notable changes to kobo are documented here. The format follows
   room keeps the lists itself and no longer reads those four keys from the settings file, so
   a reload leaves them alone. A save that would take the person saving out of the room's
   admins is refused. A room that never saves on the page behaves as before.
+- **A room with no GitHub keeps its agents' files itself.** Everything that reads or edits an
+  agent's files does it by cloning a repository, changing it and pushing, and that was the
+  room's one hard need for a GitHub organization. With `delivery_backend: directory` the room
+  is now its own host for those repositories: each lives in the room's database as one row
+  (`room/<agent>`), a push is held to the rule a git host holds it to, and after a push the room
+  puts the new files where the agent runs from and tells it to load them. Skills, guardrails,
+  memory files, the model and the picture are all edited on such an agent as on any other.
+- **Folder agents do what repository agents do.** An agent made with `delivery_backend:
+  directory` is born with memory, the tool that asks a person and a bounded long task, gets a
+  colleague pass and its own model key as Secrets in a namespace of its own, and is destroyed
+  cleanly (`directory_remove_url`).
+- **agentgateway can be the room's tool gateway.** `agentgateway_url` and
+  `agentgateway_namespace` point the room at an agentgateway it configures by writing the
+  gateway's file: one target for each connected MCP server and rules that let an agent call a
+  tool only when it holds the permission the tool sits behind. A connected server is reached
+  through the permission service, which adds the credential, so the gateway's file holds
+  none. Needs the runtime that carries `tools.gateway` and the permission service that carries
+  `/mcp/<integration>`.
+- **agentgateway can be the room's model gateway.** `agentgateway_admin_url` beside
+  `models_gateway_url` has the room write the gateway's models and one key for each agent,
+  with a monthly spend limit that follows the calendar month, and read the Usage page from
+  the gateway's own request log. An agent stopped by its limit says so in the room's chat.
+- **A new room asks for its model first.** A room with a model gateway and no model shows one
+  short form in place of the empty agent list: an API key from Anthropic or OpenAI, or a model
+  you run yourself (`local_models_host` lets the room find Ollama or LM Studio on the machine
+  it runs on; any OpenAI-shaped address works). It picks one model to start with, checks that
+  it answers, and offers it. `models` may now be empty in the settings.
+- **A room with no sign-in belongs to one person.** `home_person` names them. Every request is
+  theirs, so what needs a person on record has one, and they are the room's admin, so the
+  admin panel is theirs when it is on. A room with sign-in never reads the setting.
+- **Fifteen vendors have a tile of their own on the Integrations page**: Airtable, Apify,
+  CircleCI, Cloudflare, Honeycomb, Hugging Face, Linear, Monday, Neon, Notion, PostHog,
+  Postman, Stripe, Supabase and Zapier. Each is that company's own MCP server and takes a key
+  made there, so the form asks for the key and says where to make it. The list is the room's
+  (`GET /api/admin/integrations/mcp/vendors`), and Add an integration has a search box.
+- **Community skills.** A new Skills page in the admin panel lists the skills in public
+  repositories (GitHub or GitLab, read with no account; `skill_sources` is what a room starts
+  with and an admin changes the list on the page). Each shows what it is for, where it comes
+  from, its licence and whether it carries scripts, and can be previewed. Add copies it into
+  the room's own catalog at that exact commit, and an agent's owner attaches it from there. A
+  catalog published from a repository by its own pipeline is not written to.
+- **The room's secrets lane works with no cloud identity.** `sero_token_file` names a
+  service-account token the cluster keeps fresh, and the room signs in to the secrets service
+  with that.
 
 ### Upgrading
 
+- Every setting above is new and optional. A room that sets none of them behaves as before.
+- The admin panel has a twelfth page, Skills. It reads `skill_sources` over HTTPS from
+  github.com and gitlab.com; set `skill_sources: []` for a room that must not reach them.
+- A room that keeps its people lists in its settings file and has no sign-in: name
+  `home_person`, or agents made there have nobody on record as their maker.
 - **An MCP server whose address does not end in `/mcp` needs a tool gateway that takes a target's
   `url`** (tenishai/liminal#279). On an older gateway such a connect is refused with that reason
   and nothing is kept. Every other address works on any gateway.

@@ -301,3 +301,34 @@ workspace are not told apart here; an agent's Guardrails people list is where th
 `.ready` marker when that is unset; `storage_backend: directory` with `storage_root` keeps the
 persona and skill catalogs in folders. The defaults, `deployed` and `gcs`, are what every other
 section of this page describes.
+
+**A room on one machine, with no GitHub and no cloud**: the same `delivery_backend: directory`
+room, with the rest of what an agent needs supplied on the machine. All of it is optional and
+each key stands alone.
+
+- *Repositories.* With no GitHub the room keeps each agent's repository itself, one row per
+  agent in its database (`room/<agent>`), and every edit of an agent's files works as it does
+  on a git host. After a push the room puts the new files in the agent's folder and calls
+  `directory_reload_url`. `directory_remove_url` is called when an agent is destroyed.
+- *One person.* `home_person` names the person a room with no sign-in belongs to. Every
+  request is theirs and they are its admin. A room with sign-in never reads it. The People
+  page says the room has no sign-in and that its lists wait for one.
+- *Secrets.* `sero_token_file` is a projected service-account token for the secrets
+  service's audience; the room signs in with it where it would have used a cloud identity.
+  Keep the token's life under the service's limit on a token's age.
+- *Tool gateway.* `agentgateway_url` and `agentgateway_namespace` name an agentgateway the
+  room configures: it writes the gateway's file into a Secret there (`agentgateway-config`)
+  and what it was told into another (`agentgateway-room`), and stamps the gateway's pods so
+  they read the file at once. The room's service account needs to get, list and patch pods
+  in that namespace for the stamp; without it the file is still read, a little later. Each
+  connected MCP server is reached through the permission service, so set its
+  `BAB_PROXY_TOKEN_AUDIENCE` to the gateway's audience.
+- *Model gateway.* `agentgateway_admin_url` beside `models_gateway_url` makes the same
+  gateway the model gateway. Limits follow the calendar month. The Usage page reads the
+  gateway's request log, so keep that log for as long as the page should look back.
+- *The first model.* With a model gateway and `models: []`, the room asks for its model on
+  its first page. `local_models_host` is the name the room reaches its own machine by, so
+  the form can find a model server there.
+- *Skills.* `skill_sources` lists the public repositories the admin Skills page reads.
+  `skill_sources: []` keeps the room from calling github.com and gitlab.com.
+

@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-provisioning
-updated: 2026-12-16
-anchor: api/kobo_api/provisioner.py sha=a7178b41ccb5a594aa1e60133b7c5ee079b8b931
-anchor: api/kobo_api/steps.py sha=774209a4671649580c63d0b46bf64cdc411341fa
+updated: 2026-12-19
+anchor: api/kobo_api/provisioner.py sha=95a388642d17ae28405e121855177d19157c5223
+anchor: api/kobo_api/steps.py sha=aa543d99cccb3926b3ecaaa0fbac8a1d8e53315d
 ---
 # provisioning — the Create → running-agent step engine
 
@@ -38,3 +38,4 @@ API: `run_pipeline(session_factory, agent_id, *, config, clients, steps) -> Thre
 2026-12-01: `BuildStep` keeps polling a run GitHub reports queued or in_progress past `BUILD_POLL_TIMEOUT_S`, up to `BUILD_RUNNING_TIMEOUT_S` (3600s). `WireStep` and `deliver_connected_identity` collect what they issued (`{secret: {env: value}}`) and call `delivery.restart_onto`, which restarts a deployment that already exists once each Secret reads the new value; the key is minted for `key_models` (offered models plus the agent's own). The key is minted with the agent's monthly spend limit (`spend_limits.limit_for`: its own, else the room's). `HelloStep` treats a relay task in state failed/rejected as a failed attempt and never stores its text as `first_reply`.
 
 2026-12-02: after the capability line, `HelloStep` hands a room-built agent its two room notes (`room_notes.deliver`: `access.md` from the permission service's grants, `room.md` from the packaged text), over the same knowledge lane as the self.md redelivery and never into the repository; a miss is logged and the worker's `room_notes.keep_loop` sends them. `RepoStep` names the repository in self.md (`BundleSpec.repo`), and `_render_self_md` passes the row's repository and skills.
+- Folder agents at parity (2026-12-19): `DIRECTORY_PIPELINE` gains `DirectoryWireStep` after `LoadStep`. It hands the agent what its contract names, as Secrets in the agent's own namespace (which the running set made at load): the colleague pass, and the agent's key for the room's model gateway when there is one; a pod already started is restarted onto them. `_write_born_switches` is now the one place a just-composed bundle gets what an agent is born with (memory, the people it keeps things in mind for, `ask.person`, a bounded long task), shared by `RepoStep` and `ComposeDirectoryStep`, and `_Born.record_on` records it on the row. `place_agent_folder` swaps `<directory_root>/<name>/` in one rename, `load_agent_folder` tells the running set, and `folder_delivery(config)` is what a push to a room-kept repository (`kobo_api.room_repos`) does for a folder agent, so an edit made after create reaches it the same way as the first version.
