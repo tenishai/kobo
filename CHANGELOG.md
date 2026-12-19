@@ -6,6 +6,21 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A room with no GitHub organization makes agents** (#655). `delivery_backend: gojira`, with
+  `bundle_registry` set, composes a new agent's files and publishes them to the registry, then
+  sends the deploy platform the agent's settings as a contract: the room's runtime image, the
+  files, the memory volume, the model role, the Secrets the pod reads. The platform copies the
+  image, makes the agent's identity and runs it in its own namespace; the checklist shows the
+  same steps as for any agent, minus the repository and the build. The colleague pass and the
+  model gateway key are delivered into the agent's namespace and named in a second contract.
+  Destroy deletes the platform's app. Changing such an agent after birth is destroy and create
+  for now: the persona, skills and memory settings still write to a repository.
+- **A room on its own settings file is wired.** With no `github_org` and no `org_repo`, the
+  organization-settings check passes and says so, and the create form opens; before, the room
+  read as unwired and the form said the catalogs were not set up when they were.
+
 ## [0.3.108] - 2026-12-19
 
 ### Added

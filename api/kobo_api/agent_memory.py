@@ -45,7 +45,7 @@ from kobo_api import audit, delivery
 from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import runtime_version, update_agent_yaml_memory
-from kobo_api.kinds import is_connected
+from kobo_api.kinds import is_connected, writes_after_birth
 from kobo_api.models import GRANT_ROLE_MANAGE, Agent, AgentStatus, AgentUserGrant
 from kobo_api.repo_lock import repo_write_lock
 
@@ -246,7 +246,7 @@ def sync_people(session, github: GitHubClient) -> dict:
         .all()
     )
     for agent in rows:
-        if is_connected(agent):
+        if not writes_after_birth(agent):
             continue
         people = people_for(session, agent, agent.built_runtime_image)
         if people is None or people_record(people) == (agent.memory_people or people_record([])):

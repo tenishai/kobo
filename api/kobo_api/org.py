@@ -237,6 +237,12 @@ def load_org_config(local: Config, github: GitHubClient) -> tuple[Config, OrgSta
     function never raises.
     """
     if not local.org_repo:
+        if not local.github_org:
+            # A room with no GitHub organization (issue #655) runs on its own
+            # settings file, which is every setting there is: wired, with
+            # nothing to clone. Only a room that names an organization and
+            # no settings repository is half set up.
+            return local, OrgState(True, None)
         return local, OrgState(False, None, "no org configured")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
