@@ -56,6 +56,9 @@ SETTING_KEYS: dict[str, int] = {
     # Who runs the room and who may see it, once the People page has saved
     # them (`kobo_api.room_people`): four lists of names.
     "room.people": 1,
+    # Which agents the room has moved onto its tool gateway, and for which
+    # address (`kobo_api.gateway_block`): never edited by a person.
+    "gateway.adopted": 1,
 }
 
 

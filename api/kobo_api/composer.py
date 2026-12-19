@@ -1495,6 +1495,40 @@ def update_agent_yaml_allow(bundle_dir: Path, *, entries: list[str], remove: lis
     return True
 
 
+def update_agent_yaml_gateway(bundle_dir: Path, *, agentgateway_url: str, keep_liminal: bool) -> bool:
+    """Make an already-composed `bundle_dir/agent.yaml` reach tools through
+    the room's gateway: its `tools.gateway` block becomes the room's, and the
+    block of the gateway before it (`tools.liminal`) is taken out unless the
+    room still names that one too (`keep_liminal`). Returns whether the file
+    changed; nothing else in the tools block moves, the allow list included.
+    Raises `ClientError` when the file is missing, does not parse, or has no
+    tools section."""
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+    except OSError as exc:
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
+        raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    tools = data["tools"]
+    wanted = {"url": agentgateway_url, "token_file": AGENTGATEWAY_TOKEN_FILE}
+    changed = False
+    if tools.get("gateway") != wanted:
+        tools["gateway"] = wanted
+        changed = True
+    if not keep_liminal and "liminal" in tools:
+        del tools["liminal"]
+        changed = True
+    if not changed:
+        return False
+    _splice_tools_section(agent_yaml_path, text, tools)
+    return True
+
+
 # Reading Slack (2026-11-17): the runtime's `slack_read` block and its two
 # tools. `channels: []`, written out, is the block on with no list of its own:
 # the agent may read every channel its app has been invited to, so inviting
