@@ -16,7 +16,7 @@
   import { agentsQuery, whoamiQuery } from "../lib/queries";
 
   let { active, onnewagent, onprefetch }: {
-    active: "dashboard" | "agent" | "getting-started" | "admin";
+    active: "dashboard" | "agent" | "getting-started" | "admin" | "setup";
     onnewagent: () => void;
     onprefetch: () => void;
   } = $props();

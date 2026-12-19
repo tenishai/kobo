@@ -362,9 +362,10 @@ class Config(BaseModel):
     # avatar_location's own "may differ from vertex_location" reasoning.
     name_model: str = "gemini-2.5-flash"
     name_location: str = "us-central1"
+    # An install may write `models: []`: a room with a model gateway and no
+    # model yet, which asks for its first one itself (`kobo_api.room_setup`).
     models: list[ModelChoice] = Field(
         default=[ModelChoice(id="vertex_ai/claude-sonnet-4-5", label="Claude Sonnet 4.5")],
-        min_length=1,
     )
     # skills_repo is the bare repo name (e.g., "skills", not "owner/skills")
     # of the org's skills repo (its own publish pipeline, if any, is what
@@ -413,6 +414,10 @@ class Config(BaseModel):
     # the address agents call for models; the room then writes the models and
     # each agent's key into the gateway's file, and needs no master key.
     agentgateway_admin_url: str = ""
+    # The name the room reaches the machine it runs on by, when the install has
+    # one (a single-machine install does). With it, the setup form offers the
+    # model servers people run on their own machine (`kobo_api.room_setup`).
+    local_models_host: str = ""
     # Where destroy tells the running set an agent is gone: a POST with
     # `{"name"}`, answered once what ran it has been taken down (its memory
     # with it). Empty leaves the running set to notice the folder is gone on

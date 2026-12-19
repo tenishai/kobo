@@ -211,6 +211,7 @@ import {
   fetchGroups,
   fetchGuide,
   fetchModels,
+  fetchSetup,
   fetchNameSuggestions,
   fetchObservability,
   fetchOrgAccounts,
@@ -413,6 +414,16 @@ export function modelsQuery() {
   return queryOptions({
     queryKey: ["catalog", "models"] as const,
     queryFn: fetchModels,
+  });
+}
+
+/** Whether the room still needs its first model (`GET /api/setup`). Read by
+ * the Agents page, which shows the setup form in place of an empty list. */
+export function setupQuery() {
+  return queryOptions({
+    queryKey: ["setup"] as const,
+    queryFn: fetchSetup,
+    staleTime: 60_000,
   });
 }
 

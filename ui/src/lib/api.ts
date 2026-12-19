@@ -886,6 +886,39 @@ export async function fetchModels(): Promise<ModelsCatalog> {
   return parse<ModelsCatalog>(res);
 }
 
+/** The room's setup form (`GET /api/setup`): whether the room still has no
+ * model, whether this person may give it one, and the places the form
+ * offers. `key` says whether a place takes an API key. */
+export type SetupPlace = { id: string; label: string; address: string; key: "none" | "needed" | "optional" };
+export type SetupState = { needed: boolean; admin: boolean; places: SetupPlace[] };
+export type SetupFound = { address: string; host: string; models: string[] };
+export type SetupDone = { connection: string; offered: string[]; failed: { name: string; reason: string }[] };
+
+export async function fetchSetup(): Promise<SetupState> {
+  const res = await fetch("/api/setup");
+  return parse<SetupState>(res);
+}
+
+/** Ask an address what models it serves. Nothing is kept. */
+export async function findSetupModels(input: { address: string; key: string }): Promise<SetupFound> {
+  const res = await fetch("/api/setup/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return parse<SetupFound>(res);
+}
+
+/** Connect the address and offer the chosen models. */
+export async function finishSetup(input: { place: string; address: string; key: string; models: string[] }): Promise<SetupDone> {
+  const res = await fetch("/api/setup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return parse<SetupDone>(res);
+}
+
 /** `GET /api/guide`: the room's own user guide, every section with its
  * markdown body, in reading order. One packaged source serves this page and
  * the `kobo_guide` MCP tool, so the two never drift. */

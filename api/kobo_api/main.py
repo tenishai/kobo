@@ -60,6 +60,7 @@ from kobo_api import (
     room_notes,
     room_people,
     room_repos,
+    room_setup,
     slack_relay,
     spend_limits,
 )
@@ -1009,6 +1010,21 @@ class AdminGroupPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
     directory_group: str = Field(max_length=255)
     group: str | None = Field(default=None, max_length=120)
+
+
+class SetupFind(BaseModel):
+    """The setup form's "find models": an address and, when it takes one, a key."""
+
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(min_length=1, max_length=500)
+    key: str = Field(default="", max_length=2000)
+
+
+class SetupFinish(SetupFind):
+    """The setup form, finished: the place chosen and the models to offer."""
+
+    place: str = Field(default="other", max_length=40)
+    models: list[str] = Field(min_length=1, max_length=50)
 
 
 class AdminModelChanges(BaseModel):
@@ -4262,7 +4278,7 @@ def create_app(
                 {"id": m.id, "label": m.label, "family": m.family, "tier": m.tier}
                 for m in cfg.models
             ],
-            "default": cfg.models[0].id,
+            "default": cfg.models[0].id if cfg.models else None,
         }
 
     @app.get("/api/catalog/observability")
@@ -5816,6 +5832,49 @@ def create_app(
         view = room_models.build_view(
             app.state.config, rows, table, bab, _bab_actor(request), listing=listing, source=source)
         return JSONResponse(view)
+
+    # --- First run: the room's first model (`kobo_api.room_setup`) --------------
+
+    @app.get("/api/setup")
+    def setup_state(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Whether the room still needs its first model, whether this person
+        may give it one, and the places the form offers."""
+        owed = room_setup.needed(session, app.state.config)
+        session.commit()  # the first read seeds the model table
+        return JSONResponse({
+            "needed": owed, "admin": _is_admin(request), "places": room_setup.places(app.state.config),
+        })
+
+    @app.post("/api/setup/models")
+    def setup_find_models(payload: SetupFind, request: Request) -> JSONResponse:
+        """Ask an address what models it serves. Nothing is kept."""
+        if not _is_admin(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        try:
+            return JSONResponse(room_setup.find(payload.address, payload.key))
+        except room_setup.SetupRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.post("/api/setup")
+    def setup_finish(
+        payload: SetupFinish, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Connect the address and offer the chosen models: the same two
+        changes the Integrations and Models pages make, in one press."""
+        if not _is_admin(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            result = room_setup.finish(
+                session, app.state.clients, app.state.config, place=payload.place, address=payload.address,
+                key=payload.key, models=payload.models, actor=actor,
+                room_groups=[SHARED_GROUP, *(g.name for g in _room_groups(app))],
+            )
+        except (room_setup.SetupRefused, room_models.UnknownModel, room_models.ModelInUse) as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        return JSONResponse(result)
 
     @app.put("/api/admin/models")
     def admin_put_models(
@@ -7385,7 +7444,7 @@ def create_app(
                 )
             resolved_skills.append((pick, skill_entry))
 
-        model_id = payload.model if payload.model is not None else cfg.models[0].id
+        model_id = payload.model if payload.model is not None else (cfg.models[0].id if cfg.models else None)
         if model_providers.gateway_on(cfg):
             # The models an admin offers (kobo#405), from the connected clouds
             # (kobo#390): an id outside them is unknown; with no cloud
@@ -7398,12 +7457,17 @@ def create_app(
                 return JSONResponse({"error": f"unknown model: {payload.model!r}"}, status_code=422)
             if payload.model is None:
                 model_id = view["default"] or model_id
-            ok, refusal = model_providers.availability_in(view, model_id)
-            if not ok:
-                return JSONResponse({"error": refusal}, status_code=409)
+            if model_id is not None:
+                ok, refusal = model_providers.availability_in(view, model_id)
+                if not ok:
+                    return JSONResponse({"error": refusal}, status_code=409)
         elif payload.model is not None and payload.model not in {m.id for m in cfg.models}:
             return JSONResponse(
                 {"error": f"unknown model: {payload.model!r}"}, status_code=422
+            )
+        if model_id is None:
+            return JSONResponse(
+                {"error": "This room has no model yet. A room admin chooses one on the Agents page."}, status_code=409
             )
 
         # Checked last (a DB round-trip) rather than first: a malformed request
@@ -7787,10 +7851,10 @@ def create_app(
             persona=CONNECTED_PERSONA,
             team=CONNECTED_TEAM,
             # Model access by default, the same as a composed agent
-            # (operator ruling 2026-09-21). `Config.models` carries at
-            # least one entry by construction, so there is always a room
-            # default to record.
-            model_id=cfg.models[0].id,
+            # (operator ruling 2026-09-21): the room's first model, or the
+            # first one an admin offers in a room whose settings name none.
+            model_id=cfg.models[0].id if cfg.models else next(
+                (m.id for m in room_models.enabled_entries(session, cfg)), ""),
             skills=[],
             kind=KIND_CONNECTED,
             cloud_identity=cloud_identity.for_a_new_agent(cfg),

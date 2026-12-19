@@ -1445,3 +1445,59 @@ def test_an_approval_and_a_revoke_each_rewrite_the_agents_access_note(a2a_room):
     assert "- You hold nothing yet." in note
     assert ": datadog monitors read on Datadog was taken back." in note
 
+
+
+def test_a_room_with_no_model_asks_for_one_and_setup_connects_it(session_factory, tmp_path, monkeypatch):
+    """The setup form's contract (`kobo_api.room_setup`): a room with a model
+    gateway and no model in its settings says setup is needed; asking an
+    address lists what it serves; finishing connects the address, offers the
+    models that answered a short test, names the one that did not, and the
+    room no longer asks. A place on "this machine" is offered only when the
+    install says how the room reaches that machine."""
+    from kobo_api import room_models, room_setup
+
+    server = SelfHostedServer(alive={"qwen2.5:0.5b"}, listed=["qwen2.5:0.5b", "gone"])
+    monkeypatch.setattr(self_hosted, "http_client", server.client)
+    config, clients, _, _ = _self_hosted_room(tmp_path)
+    config = config.model_copy(update={"models": [], "local_models_host": "host.internal"})
+    session = session_factory()
+
+    assert room_setup.needed(session, config) is True
+    assert [p["id"] for p in room_setup.places(config)] == ["anthropic", "openai", "ollama", "lm-studio", "other"]
+    assert [p["id"] for p in room_setup.places(config.model_copy(update={"local_models_host": ""}))] == ["anthropic", "openai", "other"]
+    ollama = next(p for p in room_setup.places(config) if p["id"] == "ollama")
+    assert ollama == {"id": "ollama", "label": "Ollama on this machine", "address": "http://host.internal:11434", "key": "none"}
+
+    found = room_setup.find(ollama["address"], None)
+    assert found == {"address": "http://host.internal:11434/v1", "host": "host.internal:11434", "models": ["gone", "qwen2.5:0.5b"]}
+
+    done = room_setup.finish(session, clients, config, place="ollama", address=ollama["address"], key=None,
+                             models=["qwen2.5:0.5b", "gone"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert done["connection"] == "ollama" and done["offered"] == ["qwen2.5:0.5b"]
+    assert [f["name"] for f in done["failed"]] == ["gone"]
+    assert [m.id for m in room_models.enabled_entries(session, config)] == ["self-hosted/ollama/qwen2.5:0.5b"]
+    assert room_setup.needed(session, config) is False
+
+    with pytest.raises(room_setup.SetupRefused, match="Pick at least one model"):
+        room_setup.finish(session, clients, config, place="other", address="http://10.0.0.5", key=None, models=[" "],
+                          actor="ops@example.com", room_groups=["Shared"])
+
+
+def test_setup_lists_a_hosted_api_that_refuses_a_bearer_token_for_its_list():
+    """Anthropic answers its model list to its own key header, not to a
+    Bearer token: the setup form asks both ways, and says so when the key is
+    refused outright."""
+    from kobo_api import room_setup
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("x-api-key") == "good":
+            return httpx.Response(200, json={"data": [{"id": "claude-b"}, {"id": "claude-a"}]})
+        return httpx.Response(401 if request.headers.get("x-api-key") else 400, json={"error": "no"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert room_setup.find("https://api.anthropic.com", "good", client=client)["models"] == ["claude-a", "claude-b"]
+    with pytest.raises(room_setup.SetupRefused, match="refused the key"):
+        room_setup.find("https://api.anthropic.com", "bad", client=client)
+    with pytest.raises(room_setup.SetupRefused, match="must start with http"):
+        room_setup.find("ollama", None, client=client)
