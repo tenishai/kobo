@@ -103,6 +103,8 @@ RELAY_ID_BYTES = 16
 RELAY_SECRET_BYTES = 32
 # The install nonce lives this long; the person is on the page when it is minted.
 STATE_TTL = timedelta(minutes=15)
+# The longest address the install callback is sent back to (`started_from`).
+RETURN_TO_MAX = 200
 # Slack retries an event up to three times over a few minutes; keeping this
 # many ids per process covers a busy workspace's retries many times over.
 DEDUPE_MAX = 5000
@@ -140,6 +142,27 @@ def public_base_url(request: Request, cfg: Config) -> str:
     if cfg.mcp.issuer_base_url:
         return cfg.mcp.issuer_base_url.rstrip("/")
     return str(request.base_url).rstrip("/")
+
+
+def started_from(request: Request, cfg: Config) -> str | None:
+    """Where the person pressing Install has the room open, when that is not
+    the room's public address: a room on one machine, opened at a local
+    address while Slack reaches it through a tunnel that carries only
+    Slack's paths. The install callback sends them back there
+    (`SlackRelayApp.oauth_return_to`). A room with its own sign-in names its
+    address in its settings (`sign_in.room_url`), and that is the one used.
+    A room with no sign-in at all is open at whatever address the request
+    came to. None behind an identity proxy alone, whose pages are on the
+    public address, and None when the two are the same address."""
+    if cfg.sign_in_enabled:
+        here = cfg.sign_in.room_url.rstrip("/")
+    elif cfg.perimeter:
+        return None
+    else:
+        here = str(request.base_url).rstrip("/")
+    if not here or here == public_base_url(request, cfg) or len(here) > RETURN_TO_MAX:
+        return None
+    return here
 
 
 def relay_url(base: str, relay_id: str) -> str:
@@ -205,11 +228,14 @@ def home_workspace(session: Session, row: SlackRelayApp) -> str | None:
     return latest.workspace_id
 
 
-def mint_state(row: SlackRelayApp, *, now: datetime | None = None) -> str:
+def mint_state(row: SlackRelayApp, *, now: datetime | None = None, return_to: str | None = None) -> str:
     """A fresh single-use install nonce on `row` (the caller commits); the
-    state the install link carries names the row and the nonce."""
+    state the install link carries names the row and the nonce. `return_to`
+    is where the callback sends the person afterwards (`started_from`); it
+    is kept on the row beside the nonce, never in the link."""
     nonce = secrets.token_urlsafe(24)
     row.oauth_state = nonce
+    row.oauth_return_to = return_to
     row.oauth_state_expires_at = (now or datetime.now(UTC).replace(tzinfo=None)) + STATE_TTL
     return f"{row.relay_id}.{nonce}"
 
@@ -721,8 +747,8 @@ def _agent_page(name: str | None, *, failed: bool) -> str:
     return f"/#/agents?{FAILED_QUERY}" if failed else "/#/agents"
 
 
-def _failed(name: str | None) -> RedirectResponse:
-    return RedirectResponse(_agent_page(name, failed=True), status_code=302)
+def _failed(name: str | None, back: str = "") -> RedirectResponse:
+    return RedirectResponse(back + _agent_page(name, failed=True), status_code=302)
 
 
 @router.get("/slack/oauth/callback")
@@ -743,22 +769,26 @@ def oauth_callback(
         log.info("slack install: callback with no usable state")
         return _failed(None)
     name = row.agent_name
+    # Where the person had the room open when it is not the public address
+    # this callback answers on; empty keeps the redirect on this address.
+    back = row.oauth_return_to or ""
+    row.oauth_return_to = None
     # The nonce is spent whatever happens next: a second visit with the same
     # link must not finish an install the first one did not.
     session.commit()
 
     if error or not code or not row.client_id or not row.client_secret:
         log.info("slack install: declined or incomplete for agent %s", name)
-        return _failed(name)
+        return _failed(name, back)
 
     clients = request.app.state.clients
     slack = slack_client(clients)
     if slack is None:
         log.warning("slack install: the room has no Slack integration (agent %s)", name)
-        return _failed(name)
+        return _failed(name, back)
     agent = session.query(Agent).filter_by(name=name).first()
     if agent is None:
-        return _failed(None)
+        return _failed(None, back)
 
     try:
         answer = slack.oauth_access(
@@ -769,19 +799,19 @@ def oauth_callback(
         )
     except ClientError as exc:
         log.warning("slack install: exchange failed for agent %s (%s)", name, type(exc).__name__)
-        return _failed(name)
+        return _failed(name, back)
 
     bot_token = str(answer.get("access_token") or "")
     if not bot_token:
         log.warning("slack install: no bot token in Slack's answer for agent %s", name)
-        return _failed(name)
+        return _failed(name, back)
 
     acting_email = (row.created_by or agent.created_by or "").strip() or None
     try:
         store_bot_token(clients, agent_name=name, bot_token=bot_token, acting_email=acting_email)
     except ClientError as exc:
         log.warning("slack install: could not store the bot token for agent %s (%s)", name, type(exc).__name__)
-        return _failed(name)
+        return _failed(name, back)
 
     team = answer.get("team") if isinstance(answer.get("team"), dict) else {}
     row.workspace_name = str(team.get("name") or "")[:200] or None
@@ -827,7 +857,7 @@ def oauth_callback(
         before=_allow_tools if repo and github is not None else None,
     )
     log.info("slack install: agent %s installed to a workspace", name)
-    return RedirectResponse(_agent_page(name, failed=False), status_code=302)
+    return RedirectResponse(back + _agent_page(name, failed=False), status_code=302)
 
 
 def store_bot_token(clients, *, agent_name: str, bot_token: str, acting_email: str | None) -> None:

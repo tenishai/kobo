@@ -1511,6 +1511,39 @@ def test_the_agents_face_is_served_to_slack_under_the_relay_prefix_without_a_sig
     assert "max-age" in r.headers.get("cache-control", "")
 
 
+def test_a_folder_agents_slack_app_is_made_without_asking_the_deploy_platform(
+    session_factory__api_slack, config__api_slack
+):
+    """An agent kept as a folder has no app on the deploy platform: Create app wires it
+    by the push alone and answers with the install link, asking the platform nothing, and
+    its row never reads as rebuilding."""
+    private_key, jwk = _generate_jwk()
+    relay_config = config__api_slack.model_copy(
+        update={"iap_audience": IAP_AUDIENCE, "slack_relay": True, "operators": [OPERATOR_EMAIL]}
+    )
+    gojira = FakeGojira()
+    client = _make_client(
+        session_factory__api_slack, relay_config, github=_CapturingGitHub__api_slack(), kubectl=FakeKubectl(),
+        gojira=gojira, sero=FakeSero(), slack=FakeSlack(app_id="A0MADE"), iap_jwks_fetcher=_fetcher(jwk),
+    )
+    from kobo_api.health import UP, AgentHealth
+    from kobo_api.kinds import KIND_DIRECTORY
+    from kobo_api.models import Agent
+
+    _seed_agent(session_factory__api_slack, relay_config, gojira_app_id=None, created_by=OPERATOR_EMAIL)
+    with session_factory__api_slack() as s:
+        s.query(Agent).filter_by(name=AGENT_NAME).one().kind = KIND_DIRECTORY
+        s.commit()
+    client.app.state.health[AGENT_NAME] = AgentHealth(UP, None, "2026-12-19T20:00:00Z", image="runtime:same")
+    r = client.post(f"/api/agents/{AGENT_NAME}/slack/app", json={"wake": "thread"},
+                    headers={ASSERTION_HEADER: _sign(private_key, email=OPERATOR_EMAIL)})
+    assert r.status_code == 200 and r.json()["install_url"]
+    assert not [call for call in gojira.calls if call.startswith(("reprovision", "app_status"))]
+    # Its image never changes, so there is no build for the row to wait on.
+    with session_factory__api_slack() as s:
+        assert s.query(Agent).filter_by(name=AGENT_NAME).one().slack_rebuild_image is None
+
+
 def test_the_slack_row_reads_rebuilding_until_the_deployment_moves_off_the_image_it_ran_at_wiring(
     session_factory__api_slack, config__api_slack
 ):
@@ -1714,6 +1747,63 @@ def test_install_callback_stores_the_bot_token_through_the_lane_and_redirects(
     again = client.get(f"/slack/oauth/callback?code=fake-code&state={state}", follow_redirects=False)
     assert again.headers["location"] == "/#/agents?slack=failed"
     assert len(sero.puts) == 1
+
+
+def test_an_install_sends_the_person_back_to_the_address_they_pressed_it_from(
+    session_factory__api_slack, config__api_slack, monkeypatch
+):
+    """A room with no sign-in, open at a local address while Slack reaches it at a public
+    one: the install link names the public callback, and the callback sends the person
+    back to the address the room was open at, not to a page the public address may not
+    serve. The address is kept beside the nonce and spent with it."""
+    from urllib.parse import parse_qs, urlparse
+
+    from kobo_api.models import SlackRelayApp
+
+    public = "https://public.example"
+    relay_config = config__api_slack.model_copy(
+        update={"slack_relay": True, "mcp": config__api_slack.mcp.model_copy(update={"issuer_base_url": public})}
+    )
+    monkeypatch.setattr(delivery, "SECRET_POLL", 0.01)
+    client = _make_client(session_factory__api_slack, relay_config, kubectl=FakeKubectl(), sero=FakeSero(), slack=FakeSlack())
+    _seed_agent(session_factory__api_slack, relay_config, slack_app_id="A0FAKE", created_by=OPERATOR_EMAIL)
+    with session_factory__api_slack() as s:
+        s.add(SlackRelayApp(relay_id="relay-id-for-clio-0000", agent_name=AGENT_NAME, app_id="A0FAKE",
+                            client_id="fake-client-id", client_secret="fake-client-secret",
+                            signing_secret="fake-signing-secret", relay_secret="fake-relay-secret",
+                            created_by=OPERATOR_EMAIL, created_at=datetime(2026, 11, 1)))
+        s.commit()
+
+    link = parse_qs(urlparse(client.get(f"/api/agents/{AGENT_NAME}/slack").json()["install_url"]).query)
+    assert link["redirect_uri"] == [f"{public}/slack/oauth/callback"]
+    response = client.get(f"/slack/oauth/callback?code=fake-code&state={link['state'][0]}", follow_redirects=False)
+
+    assert response.headers["location"] == f"http://testserver/#/agents/{AGENT_NAME}/access?vendor=slack"
+    with session_factory__api_slack() as s:
+        assert s.query(SlackRelayApp).filter_by(agent_name=AGENT_NAME).one().oauth_return_to is None
+    delivery.join_restarts()
+
+
+def test_where_an_install_returns_to_follows_the_kind_of_room(config__api_slack):
+    """The address an install returns to: the request's own in a room with no sign-in, the
+    room's configured address in a room with its own sign-in, and none behind an identity
+    proxy alone or when it is the public address anyway."""
+    from types import SimpleNamespace
+
+    from kobo_api import slack_relay
+
+    public = "https://public.example"
+    request = SimpleNamespace(base_url="http://127.0.0.1:8080/")
+    with_public = config__api_slack.mcp.model_copy(update={"issuer_base_url": public})
+    home = config__api_slack.model_copy(update={"mcp": with_public})
+    signs_in = home.model_copy(update={"sign_in": home.sign_in.model_copy(
+        update={"issuer": "https://room.lan/dex", "room_url": "https://room.lan/"})})
+    proxied = home.model_copy(update={"iap_audience": IAP_AUDIENCE})
+
+    assert slack_relay.started_from(request, home) == "http://127.0.0.1:8080"
+    assert slack_relay.started_from(request, signs_in) == "https://room.lan"
+    assert slack_relay.started_from(request, proxied) is None
+    assert slack_relay.started_from(SimpleNamespace(base_url=public + "/"), home) is None
 
 
 @pytest.mark.parametrize(

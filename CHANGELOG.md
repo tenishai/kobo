@@ -6,6 +6,20 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Create app works for an agent kept as a folder.** The Slack app was made and its values
+  delivered, and the room then asked the deploy platform to redeploy an app a folder agent does not
+  have, so the press answered "couldn't set up Slack" every time. The room now asks the platform
+  only for an agent that has an app there; a folder agent's push is its whole delivery.
+  Its Slack row no longer reads as rebuilding for fifteen minutes after: nothing is built.
+- **Install to Slack brings the person back to the room they pressed it from.** A room with no
+  sign-in can be open at a local address while Slack reaches it at a public one that carries only
+  Slack's paths; the install then ended on a page the public address does not serve. The room
+  keeps the address the person pressed Install from beside the install's one-time value and sends
+  them back to it. A room with its own sign-in is sent to the address in its settings
+  (`sign_in.room_url`). A room behind an identity proxy alone is unchanged.
+
 ## [0.3.109] - 2026-12-19
 
 ### Added
