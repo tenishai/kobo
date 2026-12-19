@@ -15716,7 +15716,8 @@ def build_default_app() -> FastAPI:
         if config.agentgateway_admin_url:
             from kobo_api.agentgateway_models import AgentGatewayModels
 
-            clients.models_gateway = AgentGatewayModels(gateway_file, config.agentgateway_admin_url)
+            clients.models_gateway = AgentGatewayModels(
+                gateway_file, config.agentgateway_admin_url, llm_url=config.models_gateway_url)
     clients.bab = build_bab(config)
     # Boot-time write probe for the Slack token Secret: rotation is the one
     # write whose failure is unrecoverable, and it happens ~12h after boot

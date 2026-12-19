@@ -2845,6 +2845,15 @@ class KubectlCLI:
                 returncode=exc.returncode, stdout=exc.stdout, stderr=exc.stderr,
             ) from None
 
+    def annotate_pods(self, namespace: str, selector: str, annotations: dict[str, str]) -> None:
+        """Stamp the pods `selector` matches. A changed annotation makes the
+        kubelet refresh a pod's mounted Secrets and ConfigMaps at once, where
+        it otherwise gets to them within a minute or so."""
+        self._runner.run([
+            self._kubectl, "-n", namespace, "annotate", "pods", "-l", selector, "--overwrite",
+            *[f"{key}={value}" for key, value in annotations.items()],
+        ])
+
     def delete_secret(self, namespace: str, name: str) -> None:
         try:
             self._runner.run(

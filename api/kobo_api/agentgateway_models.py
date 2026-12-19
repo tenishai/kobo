@@ -36,6 +36,7 @@ import asyncio
 import hashlib
 import logging
 import secrets
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
@@ -56,6 +57,8 @@ NO_LIMIT = 1_000_000_000.0
 # The smallest limit the gateway takes: a key already over its month's limit is written this.
 SPENT_OUT = 0.000001
 MONTH_LOOP_INTERVAL_S = 120.0
+# How long a new key is waited for: the gateway honours it once it has re-read its file.
+KEY_WAIT_S = 45.0
 # Hosted APIs that also answer in the OpenAI shape, by host, and the gateway's own name for each.
 NATIVE_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openAI"}
 # LiteLLM's marker for "this endpoint takes no key" (`kobo_api.self_hosted.NO_AUTH_KEY`).
@@ -177,11 +180,18 @@ def activity_rows(buckets: list[dict[str, Any]]) -> list[dict]:
         if not alias:
             continue
         got = _metrics(bucket)
+        model = group.get("requestModel")
+        if not model:
+            # A request that named no model is not a model call (the room's own check of a
+            # new key is one). It counts only when it was refused: a call stopped at the
+            # key's limit never reaches a model either, and that one a person must see.
+            got = {**got, "api_requests": got["failed_requests"]}
+            if not got["failed_requests"]:
+                continue
         row = days.setdefault(_day(bucket.get("start") or ""), {"metrics": {}, "breakdown": {"api_keys": {}, "models": {}}})
         row["metrics"] = _plus(row["metrics"], got) if row["metrics"] else dict(got)
         mine = row["breakdown"]["api_keys"].setdefault(alias, {"metadata": {"key_alias": alias}, "metrics": {}})
         mine["metrics"] = _plus(mine["metrics"], got) if mine["metrics"] else dict(got)
-        model = group.get("requestModel")
         if model:
             by_key = row["breakdown"]["models"].setdefault(model, {"api_key_breakdown": {}})["api_key_breakdown"]
             there = by_key.setdefault(alias, {"metadata": {"key_alias": alias}, "metrics": {}})
@@ -192,9 +202,13 @@ def activity_rows(buckets: list[dict[str, Any]]) -> list[dict]:
 class AgentGatewayModels:
     """`ModelsGatewayClient`, answered for agentgateway standalone."""
 
-    def __init__(self, file, admin_url: str, *, client: httpx.Client | None = None):
+    def __init__(self, file, admin_url: str, *, llm_url: str = "", client: httpx.Client | None = None,
+                 key_wait_s: float = KEY_WAIT_S):
         self._file = file
         self._admin = admin_url.rstrip("/")
+        # Where agents call their models: a new key is tried here until the gateway honours it.
+        self._llm = llm_url.rstrip("/")
+        self._key_wait_s = key_wait_s
         self._client = client or httpx.Client(timeout=15.0)
 
     # ---- the gateway's own answers -------------------------------------------
@@ -258,7 +272,30 @@ class AgentGatewayModels:
             state["keys"][alias] = {"agent": agent, "models": sorted(models), "hash": key_hash(key), "max_budget": max_budget,
                                     "base": before.get("base", 0.0), "month": before.get("month")}
             self._file.write(state)
+        self._wait_for_key(alias, key)
         return key
+
+    def _wait_for_key(self, alias: str, key: str) -> None:
+        """Wait until the gateway honours `key`. It learns a key by re-reading
+        its file, which takes a moment, and an agent handed its key before
+        then has its first model calls refused. Asking for the model list is
+        the test: it costs nothing and is not a model call. A gateway that
+        never answers is logged and not waited on forever; the key is good
+        once the file is read."""
+        if not self._llm:
+            return
+        ends = time.monotonic() + self._key_wait_s
+        while True:
+            try:
+                status = self._client.get(f"{self._llm}/v1/models", headers={"Authorization": f"Bearer {key}"}).status_code
+            except httpx.HTTPError:
+                status = None
+            if status is not None and status not in (401, 403):
+                return
+            if time.monotonic() >= ends:
+                log.warning("the model gateway did not honour the new key for %s within %.0f s", alias, self._key_wait_s)
+                return
+            time.sleep(1.0)
 
     def revoke_key(self, alias: str) -> bool:
         with self._file.lock:

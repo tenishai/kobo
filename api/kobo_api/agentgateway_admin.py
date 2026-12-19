@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from typing import Any
 
 import yaml
@@ -52,6 +53,9 @@ from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
 log = logging.getLogger(__name__)
 
 STATE_SECRET = "agentgateway-room"
+# The gateway's pods, and the annotation the room stamps on them after it writes their file.
+GATEWAY_PODS = "app=agentgateway"
+WRITTEN_ANNOTATION = "kobo.dev/config-written"
 CONFIG_SECRET = "agentgateway-config"
 STATE_KEY = "state.json"
 CONFIG_KEY = "config.yaml"
@@ -182,6 +186,20 @@ class GatewayFile:
         self._kubectl.apply_secret(
             self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state, carrier=self._carrier, models=self.models)}
         )
+        self._nudge()
+
+    def _nudge(self) -> None:
+        """Have the gateway's pods see the new file now. The file reaches a pod
+        when the cluster next refreshes what it mounts, up to a minute or so
+        later; a changed annotation makes that happen at once. Best effort: a
+        room that may not touch the gateway's pods simply waits the minute."""
+        stamp = getattr(self._kubectl, "annotate_pods", None)
+        if stamp is None:
+            return
+        try:
+            stamp(self._namespace, GATEWAY_PODS, {WRITTEN_ANNOTATION: str(int(time.time() * 1000))})
+        except ClientError as exc:
+            log.info("could not nudge the gateway's pods to re-read their file: %s", exc)
 
 
 class AgentGatewayAdmin:
