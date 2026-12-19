@@ -890,7 +890,7 @@ export async function fetchModels(): Promise<ModelsCatalog> {
  * model, whether this person may give it one, and the places the form
  * offers. `key` says whether a place takes an API key. */
 export type SetupPlace = { id: string; label: string; address: string; key: "none" | "needed" | "optional" };
-export type SetupState = { needed: boolean; admin: boolean; places: SetupPlace[] };
+export type SetupState = { needed: boolean; admin: boolean; admin_panel: boolean; places: SetupPlace[] };
 export type SetupFound = { address: string; host: string; models: string[] };
 export type SetupDone = { connection: string; offered: string[]; failed: { name: string; reason: string }[] };
 

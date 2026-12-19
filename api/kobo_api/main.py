@@ -216,7 +216,12 @@ from kobo_api.guide import (
     with_room_values,
 )
 from kobo_api.health import AgentHealth, health_sweep_loop, keep_newer, probe_health
-from kobo_api.iap import HttpsOnlyMiddleware, IapMiddleware, IapVerifier
+from kobo_api.iap import (
+    HomePersonMiddleware,
+    HttpsOnlyMiddleware,
+    IapMiddleware,
+    IapVerifier,
+)
 from kobo_api.intake import (
     INTAKE_MAX_BYTES,
     IntakeError,
@@ -4128,6 +4133,11 @@ def create_app(
             verifier=IapVerifier(config.iap_audience, jwks_fetcher=iap_jwks_fetcher),
         )
 
+    # A room with no perimeter that belongs to one person: every request is
+    # theirs (kobo_api.iap.HomePersonMiddleware). Never beside a perimeter.
+    if not config.perimeter and config.home_person.strip():
+        app.add_middleware(HomePersonMiddleware, email=config.home_person.strip())
+
     # https-only OAuth/MCP surface (CYBER-1132 ride-along). Registered LAST
     # on purpose: Starlette runs the last-added middleware FIRST, so this
     # sits OUTSIDE IapMiddleware above. That ordering is load-bearing twice
@@ -5835,6 +5845,13 @@ def create_app(
 
     # --- First run: the room's first model (`kobo_api.room_setup`) --------------
 
+    def _may_set_up(request: Request) -> bool:
+        """Who may give the room its first model: a room admin, or anyone on a
+        room with no sign-in, which trusts whoever can reach it (every gate's
+        "trusts its perimeter only when it has one" arm). A single-machine
+        install starts that way, and the person at the machine is the admin."""
+        return not app.state.config.perimeter or _is_admin(request)
+
     @app.get("/api/setup")
     def setup_state(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
         """Whether the room still needs its first model, whether this person
@@ -5842,13 +5859,15 @@ def create_app(
         owed = room_setup.needed(session, app.state.config)
         session.commit()  # the first read seeds the model table
         return JSONResponse({
-            "needed": owed, "admin": _is_admin(request), "places": room_setup.places(app.state.config),
+            "needed": owed, "admin": _may_set_up(request), "places": room_setup.places(app.state.config),
+            # Whether the admin panel's pages exist to manage the models afterwards.
+            "admin_panel": bool(app.state.config.admin_panel),
         })
 
     @app.post("/api/setup/models")
     def setup_find_models(payload: SetupFind, request: Request) -> JSONResponse:
         """Ask an address what models it serves. Nothing is kept."""
-        if not _is_admin(request):
+        if not _may_set_up(request):
             return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
         try:
             return JSONResponse(room_setup.find(payload.address, payload.key))
@@ -5861,7 +5880,7 @@ def create_app(
     ) -> JSONResponse:
         """Connect the address and offer the chosen models: the same two
         changes the Integrations and Models pages make, in one press."""
-        if not _is_admin(request):
+        if not _may_set_up(request):
             return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
         actor = getattr(request.state, "iap_email", None) or "operator"
         try:

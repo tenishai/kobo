@@ -113,8 +113,8 @@
       {#if setup.data.needed}
         Agents need a model to think with. Tell the room where yours is and you can make your first agent.
       {:else}
-        Your room already has a model. Add another place here, or manage them all under
-        <a href={formatHash({ page: "admin", pane: "models" })}>Admin, Models</a>.
+        Your room already has a model. Add another place here{#if setup.data.admin_panel}, or manage them all under
+          <a href={formatHash({ page: "admin", pane: "models" })}>Admin, Models</a>{/if}.
       {/if}
     </p>
 

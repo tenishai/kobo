@@ -633,6 +633,11 @@ class Config(BaseModel):
     # is on purpose. A room that would boot open WITHOUT it does not boot
     # (`open_room_problem` below).
     allow_unauthenticated: bool = False
+    # The one person a room with no sign-in belongs to (an email-shaped name;
+    # nothing is sent to it). Their name goes on what the room must put under
+    # a person's name: an agent's secrets, who made an agent. Read only when
+    # the room has no perimeter (`kobo_api.iap.HomePersonMiddleware`).
+    home_person: str = ""
     # GitHub App identity kobo authenticates as when deployed (Task 3),
     # instead of borrowing the operator's ambient `gh auth` session
     # (dev's only mode today) — Clients.real() (kobo_api.clients) wires an

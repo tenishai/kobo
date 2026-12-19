@@ -2304,3 +2304,19 @@ def test_set_model_refuses_a_model_no_connected_cloud_serves(tmp_path, fake_stor
 
     assert response.status_code == 409
     assert response.json()["error"].endswith("The model gateway is not reachable")
+
+
+def test_a_room_with_no_sign_in_belongs_to_its_home_person(session_factory, tmp_path):
+    """A single-machine install starts with no sign-in. Its settings name the
+    one person it belongs to: every request is theirs (so what the room must
+    put under a person's name has one), and they may give the room its first
+    model. A room with a perimeter never reads the setting."""
+    home = Config(workdir=tmp_path / "work", allow_unauthenticated=True, home_person="me@home.lan",
+                  models=[], models_gateway_url="http://models.local")
+    client = TestClient(create_app(session_factory, config=home))
+    assert client.get("/api/whoami").json()["email"] == "me@home.lan"
+    state = client.get("/api/setup").json()
+    assert state["needed"] is True and state["admin"] is True
+
+    guarded = home.model_copy(update={"iap_audience": "test-audience"})
+    assert TestClient(create_app(session_factory, config=guarded)).get("/api/whoami").status_code == 401
