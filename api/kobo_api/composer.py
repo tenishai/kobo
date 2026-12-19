@@ -136,6 +136,11 @@ class BundleSpec:
     # targets with a token the permission service leases it, narrowed to its
     # own repository set.)
     liminal_url: str = ""
+    # A tool gateway that speaks plain MCP (agentgateway): its address, as
+    # deployed agents reach it. The agent signs in with its own identity
+    # token; like the block above this is a birthright and opens nothing by
+    # itself, since an agent with no grant is offered no tools.
+    agentgateway_url: str = ""
     # One runtime, bundles as artifacts (tenishai/kobo#434): the pointer the pod pulls at
     # start. Set, the Dockerfile is the FROM line alone, replication rides the runtime
     # (`memory_replica_bucket` goes to the pod's env instead of files here), and a dormant
@@ -354,6 +359,12 @@ def colleague_tools_allow(mode: str) -> list[str]:
     return list(_COLLEAGUES_TOOLS_ALLOW)
 
 
+# Where the deploy side mounts the agent's own identity token for the tool
+# gateway: a service-account token for the gateway's audience, kept fresh by
+# the platform.
+AGENTGATEWAY_TOKEN_FILE = "/var/run/secrets/tool-gateway/token"
+
+
 def _tools_block(spec: BundleSpec) -> _FlowDict:
     """The bundle's `tools` block — byte-identical to the pre-existing
     `{provider: none, allow: []}` shape when the switchboard isn't
@@ -416,6 +427,11 @@ def _tools_block(spec: BundleSpec) -> _FlowDict:
             url=_DoubleQuoted(spec.liminal_url),
             token_env=CABAL_COLLEAGUE_TOKEN_ENV,
             exchange_url=_DoubleQuoted(spec.cabal_url),
+        )
+    if spec.agentgateway_url:
+        block["gateway"] = _FlowDict(
+            url=_DoubleQuoted(spec.agentgateway_url),
+            token_file=AGENTGATEWAY_TOKEN_FILE,
         )
     block["allow"] = _FlowList(allow + slack_allow)
     return block

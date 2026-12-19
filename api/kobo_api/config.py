@@ -398,6 +398,15 @@ class Config(BaseModel):
     delivery_backend: str = "deployed"
     directory_root: str = ""
     directory_reload_url: str = ""
+    # agentgateway as the room's tool gateway (the plan in agora discussion
+    # 76). `agentgateway_url` is the MCP address agents call, written into
+    # each new agent's bundle; an agent signs in with its own service-account
+    # token, read from `AGENTGATEWAY_TOKEN_FILE`. `agentgateway_namespace` is
+    # where a standalone gateway's config lives, as Secrets the room writes
+    # (`kobo_api.agentgateway_admin`); set, the room drives that gateway and
+    # no other. Both empty: the room runs as it does today.
+    agentgateway_url: str = ""
+    agentgateway_namespace: str = ""
     # Where destroy tells the running set an agent is gone: a POST with
     # `{"name"}`, answered once what ran it has been taken down (its memory
     # with it). Empty leaves the running set to notice the folder is gone on
@@ -510,6 +519,11 @@ class Config(BaseModel):
     sero_url: str = ""
     sero_audience: str = ""
     sero_namespace: str = ""
+    # Where the room reads its own identity token for the lane, when it is
+    # not on a cloud whose metadata server mints one: a service-account token
+    # for `sero_audience`, mounted into the room's pod. Empty: the metadata
+    # server, as before.
+    sero_token_file: str = ""
     # The deploy platform's workload class for a connected agent that has
     # no HTTP port (connected-agents design 2026-09-21): a single-replica
     # workload with no network probes. Empty (the default) means this

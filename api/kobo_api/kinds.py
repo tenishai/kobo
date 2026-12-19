@@ -50,11 +50,12 @@ def is_directory(agent: Agent) -> bool:
 
 
 def owns_repo(agent: Agent) -> bool:
-    """Whether the room wrote and keeps a repository for this agent: true only
-    for a composed agent. A connected agent's repository is the team's, and a
-    directory agent has none, so writes that assume a room-owned repo (the
-    avatar commit, knowledge saves) ask this, not `is_connected`."""
-    return agent.kind == KIND_COMPOSED
+    """Whether the room wrote and keeps a repository for this agent: a
+    composed agent's on the git host, and a folder agent's in the room itself
+    (`kobo_api.room_repos`). A connected agent's repository is the team's, so
+    writes that assume a room-owned repo (the avatar commit, knowledge saves,
+    the allow list, the room's notes) ask this, not `is_connected`."""
+    return agent.kind in (KIND_COMPOSED, KIND_DIRECTORY)
 
 
 def is_connected(agent: Agent) -> bool:

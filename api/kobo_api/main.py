@@ -140,6 +140,7 @@ from kobo_api.bab import child_repositories as github_access_child_repositories
 from kobo_api.bab import ensure_agent_integrations as bab_ensure_agent_integrations
 from kobo_api.bab import last_failures as bab_last_failures
 from kobo_api.bab import picker as bab_picker
+from kobo_api.bab import push_reviewers as bab_push_reviewers
 from kobo_api.bab import push_topology as bab_push_topology
 from kobo_api.bab import since_days as bab_since_days
 from kobo_api.bundle_publish import RegistryPublisher
@@ -228,6 +229,7 @@ from kobo_api.kinds import (
     RUN_MODE_HEADLESS,
     RUN_MODE_HTTP,
     is_connected,
+    owns_repo,
 )
 from kobo_api.knowledge import (
     KnowledgeError,
@@ -3897,6 +3899,7 @@ def _bab_boot_push(app: FastAPI) -> None:
     bab = getattr(clients, "bab", None) if clients is not None else None
     if bab is None:
         return
+    bab_push_reviewers(bab, app.state.config, BAB_ROOM_ACTOR)
     with app.state.session_factory() as session:
         bab_push_topology(bab, session.query(Agent).all(), BAB_ROOM_ACTOR)
         try:
@@ -5035,6 +5038,10 @@ def create_app(
         room_people.save(session, lists, actor=actor, request=request, before=room_people.current(app.state.config))
         session.commit()
         room_people.apply_quietly(app)
+        # The permission service decides by its own list of who runs the room.
+        bab = getattr(app.state.clients, "bab", None) if app.state.clients is not None else None
+        if bab is not None:
+            bab_push_reviewers(bab, app.state.config, actor)
         return JSONResponse({**lists, "kept": True})
 
     # ---- Access through bab (design 2026-10-27; kobo_api.bab) ----------------
@@ -11074,7 +11081,7 @@ def create_app(
                 # A moved agent's saved channels stay and still narrow it.
                 every_channel=True,
                 remove_keys=remove_keys,
-                allow_tools=agent.kind == KIND_COMPOSED and agent.archetype != ARCHETYPE_TEAM_GUIDE,
+                allow_tools=owns_repo(agent) and agent.archetype != ARCHETYPE_TEAM_GUIDE,
             )
         except ClientError as exc:
             log.warning("slack app wiring failed for agent %s: %s", agent.name, type(exc).__name__)
@@ -11336,7 +11343,7 @@ def create_app(
                 # instead of a direct Secret write (kobo_api.sero).
                 sero=clients.sero,
                 acting_email=acting_email,
-                allow_tools=agent.kind == KIND_COMPOSED and agent.archetype != ARCHETYPE_TEAM_GUIDE,
+                allow_tools=owns_repo(agent) and agent.archetype != ARCHETYPE_TEAM_GUIDE,
             )
         except ClientError as exc:
             log.warning("slack connect failed: %s", exc)
@@ -15578,6 +15585,13 @@ def build_default_app() -> FastAPI:
     # the switchboard (kobo_api.liminal_admin); None keeps grants as pull
     # requests only, and the Connections pane says so.
     clients.liminal_admin = build_liminal_admin(config, clients.cabal)
+    # A standalone agentgateway is driven by writing its config, not by
+    # calling it (`kobo_api.agentgateway_admin`); the room then drives that
+    # gateway through the same interface, and no other.
+    if config.agentgateway_namespace and clients.kubectl is not None:
+        from kobo_api.agentgateway_admin import AgentGatewayAdmin
+
+        clients.liminal_admin = AgentGatewayAdmin(clients.kubectl, config.agentgateway_namespace)
     clients.bab = build_bab(config)
     # Boot-time write probe for the Slack token Secret: rotation is the one
     # write whose failure is unrecoverable, and it happens ~12h after boot

@@ -1,0 +1,236 @@
+"""agentgateway (standalone) as the room's tool gateway.
+
+The room drives a tool gateway through one small interface
+(`kobo_api.liminal_admin.LiminalAdminClient`): put a target for each connected
+server, set each agent's grant, list what is there. This module answers that
+interface for agentgateway running standalone, which has no admin calls of
+its own: it is configured by one file, and it re-reads the file when it
+changes. So the room keeps what it has been told (targets, grants, each
+server's token) and writes the whole file again from that on every change.
+
+Where things live, all in the gateway's namespace, all written by the room:
+
+- Secret `agentgateway-room`, key `state.json`: the targets and grants as the
+  room was given them. The gateway never reads it; it is what the file is
+  written from, and it survives a restart of the room.
+- Secret `agentgateway-config`, key `config.yaml`: the file the gateway runs.
+- Secret `agentgateway-tokens`: one key per target, the token the gateway
+  sends that server. The gateway watches these files, so a new token is in
+  use without a restart.
+
+How the room's words map onto the gateway's:
+
+- **A target** is one MCP server: its address, and which of its tools sit
+  behind which scope (`required_scope` for all of them, `tool_scopes` for the
+  ones behind a lesser scope). It becomes one `mcp.targets[]` entry carrying
+  its own token.
+- **A grant** names an agent, the scopes it holds and the targets it may
+  reach. It becomes authorization rules: the agent, known by its own
+  service-account token, may call a tool of a target when it holds the scope
+  that tool sits behind. An agent with no rule is offered no tools.
+- **Who the agent is**: the `sub` of its cluster token,
+  `system:serviceaccount:<agent>:agent-<agent>`. Nothing is exchanged at a
+  switchboard.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any
+
+import yaml
+
+from kobo_api.clients import ClientError, KubectlClient
+from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
+
+log = logging.getLogger(__name__)
+
+STATE_SECRET = "agentgateway-room"
+CONFIG_SECRET = "agentgateway-config"
+TOKENS_SECRET = "agentgateway-tokens"
+STATE_KEY = "state.json"
+CONFIG_KEY = "config.yaml"
+# Where the gateway's Deployment mounts the three things it reads.
+TOKENS_DIR = "/tokens"
+JWKS_FILE = "/jwks/jwks.json"
+PORT = 3000
+AUDIENCE = "agentgateway"
+ISSUER = "https://kubernetes.default.svc.cluster.local"
+# A target with no token yet still needs a file to name; the gateway sends this and the server refuses it.
+NO_TOKEN = "not-set"
+MCP_SUFFIX = "/mcp"
+
+
+def subject(agent: str) -> str:
+    """The `sub` of an agent's cluster token."""
+    return f"system:serviceaccount:{agent}:agent-{agent}"
+
+
+def _quoted(value: str) -> str:
+    return json.dumps(value)
+
+
+def rules_for(grant: dict[str, Any], targets: dict[str, dict[str, Any]]) -> list[str]:
+    """The authorization rules one agent's grant earns: one per target it may
+    reach and holds a scope of. Every tool when it holds the target's own
+    scope; only the tools behind a lesser scope it holds otherwise."""
+    scopes = set(grant.get("scopes") or [])
+    allowed = grant.get("allowed_handlers")
+    rules: list[str] = []
+    for name in sorted(targets):
+        if allowed is not None and name not in allowed:
+            continue
+        spec = targets[name]
+        who = f"jwt.sub == {_quoted(subject(grant['persona']))} && mcp.tool.target == {_quoted(name)}"
+        if spec.get("required_scope") in scopes:
+            rules.append(who)
+            continue
+        tools = sorted(tool for tool, scope in (spec.get("tool_scopes") or {}).items() if scope in scopes)
+        if tools:
+            rules.append(f"{who} && mcp.tool.name in [{', '.join(_quoted(t) for t in tools)}]")
+    return rules
+
+
+def render(state: dict[str, Any], *, issuer: str = ISSUER, audience: str = AUDIENCE) -> str:
+    """The gateway's whole config file for `state`."""
+    targets: dict[str, dict[str, Any]] = state.get("targets") or {}
+    rules = [rule for grant in sorted(state.get("grants") or [], key=lambda g: g["persona"])
+             for rule in rules_for(grant, targets)]
+    doc = {
+        "mcp": {
+            "port": PORT,
+            # A tool is named `<target>_<tool>`, always: the agent's allow list is written per target.
+            "prefixMode": "always",
+            # One server that is down takes only its own tools away.
+            "failureMode": "failOpen",
+            "policies": {
+                "jwtAuth": {"mode": "strict", "issuer": issuer, "audiences": [audience], "jwks": {"file": JWKS_FILE}},
+                # No rule at all would allow everything, so a room with no grants says "nobody".
+                "mcpAuthorization": {"rules": rules or ["false"]},
+            },
+            "targets": [
+                {
+                    "name": name,
+                    "mcp": {"host": _mcp_address(targets[name].get("address") or "")},
+                    "policies": {"backendAuth": {"key": {"file": f"{TOKENS_DIR}/{name}"}}},
+                }
+                for name in sorted(targets)
+            ],
+        }
+    }
+    return "# Written by the room (kobo_api.agentgateway_admin). Changes made here are overwritten.\n" + yaml.safe_dump(
+        doc, sort_keys=False, default_flow_style=False, width=4096
+    )
+
+
+def _mcp_address(address: str) -> str:
+    address = address.rstrip("/")
+    return address if address.endswith(MCP_SUFFIX) else f"{address}{MCP_SUFFIX}"
+
+
+class AgentGatewayAdmin:
+    """`LiminalAdminClient`, answered for agentgateway standalone."""
+
+    def __init__(self, kubectl: KubectlClient, namespace: str):
+        self._kubectl = kubectl
+        self._namespace = namespace
+        self._lock = threading.Lock()
+
+    # ---- state ------------------------------------------------------------
+
+    def _state(self) -> dict[str, Any]:
+        raw = self._kubectl.secret_literals(self._namespace, STATE_SECRET, missing_ok=True).get(STATE_KEY)
+        if not raw:
+            return {"targets": {}, "grants": []}
+        try:
+            state = json.loads(raw)
+        except ValueError as exc:
+            raise ClientError("the gateway's kept state is not readable; nothing was changed") from exc
+        state.setdefault("targets", {})
+        state.setdefault("grants", [])
+        return state
+
+    def _write(self, state: dict[str, Any]) -> None:
+        """Keep `state` and write the gateway's file from it. The state goes
+        first: a room that stops between the two writes the file again on its
+        next change, and nothing it was told is lost."""
+        self._kubectl.apply_secret(self._namespace, STATE_SECRET, {STATE_KEY: json.dumps(state, sort_keys=True)})
+        tokens = self._kubectl.secret_literals(self._namespace, TOKENS_SECRET, missing_ok=True)
+        wanted = {name: tokens.get(name) or NO_TOKEN for name in state["targets"]}
+        if wanted != tokens:
+            self._kubectl.apply_secret(self._namespace, TOKENS_SECRET, wanted or {"none": NO_TOKEN})
+        self._kubectl.apply_secret(self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state)})
+
+    # ---- what the room asks ------------------------------------------------
+
+    def list_grants(self) -> list[GatewayGrant]:
+        return [
+            GatewayGrant(
+                issuer=g.get("issuer") or "", persona=g["persona"], scopes=tuple(g.get("scopes") or ()),
+                allowed_handlers=None if g.get("allowed_handlers") is None else tuple(g["allowed_handlers"]),
+            )
+            for g in self._state()["grants"]
+        ]
+
+    def grant(self, grant: GatewayGrant) -> None:
+        with self._lock:
+            state = self._state()
+            state["grants"] = [g for g in state["grants"] if g["persona"] != grant.persona] + [{
+                "issuer": grant.issuer, "persona": grant.persona, "scopes": sorted(grant.scopes),
+                "allowed_handlers": None if grant.allowed_handlers is None else sorted(grant.allowed_handlers),
+            }]
+            self._write(state)
+
+    def revoke(self, issuer: str, persona: str) -> None:
+        with self._lock:
+            state = self._state()
+            state["grants"] = [g for g in state["grants"] if g["persona"] != persona]
+            self._write(state)
+
+    def list_targets(self) -> list[dict]:
+        return [{"name": name, "status": "live", "spec": spec} for name, spec in sorted(self._state()["targets"].items())]
+
+    def put_target(self, name: str, spec: dict) -> dict:
+        if "_" in name:
+            raise ClientError(f"the gateway names a tool <target>_<tool>, so a target's name cannot hold an underscore: {name}")
+        if not str(spec.get("address") or "").startswith(("https://", "http://")):
+            raise ClientError(f"the {name} target has no address the gateway can call")
+        with self._lock:
+            state = self._state()
+            state["targets"][name] = {key: spec[key] for key in ("address", "required_scope", "tool_scopes") if key in spec}
+            self._write(state)
+        return {"name": name, "status": "ready"}
+
+    def delete_target(self, name: str) -> dict:
+        with self._lock:
+            state = self._state()
+            if name not in state["targets"]:
+                raise TargetNotFound(f"the gateway serves no {name} target")
+            del state["targets"][name]
+            self._write(state)
+        return {"removed": name}
+
+    def put_token(self, name: str, token: str) -> None:
+        """The token the gateway sends target `name`. Kept only in the
+        gateway's namespace, as a file the gateway watches."""
+        with self._lock:
+            tokens = self._kubectl.secret_literals(self._namespace, TOKENS_SECRET, missing_ok=True)
+            tokens.pop("none", None)
+            tokens[name] = token
+            self._kubectl.apply_secret(self._namespace, TOKENS_SECRET, tokens)
+
+    def cards(self) -> list[dict]:
+        """agentgateway has no handlers of its own: every tool comes from a
+        target the room put there."""
+        return []
+
+    def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
+        return []
+
+    def aws_identity(self, audience: str) -> dict[str, str]:
+        raise ClientError("this gateway does not sign in to AWS; that lane is the permission service's")
+
+    def aws_probe(self, role_arn: str, audience: str) -> dict[str, str]:
+        raise ClientError("this gateway does not sign in to AWS; that lane is the permission service's")

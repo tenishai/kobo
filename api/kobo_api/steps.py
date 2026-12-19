@@ -1024,6 +1024,7 @@ class RepoStep:
             # field docstring).
             memory_replica_bucket=config.memory_replica_bucket,
             liminal_url=config.liminal_url,
+            agentgateway_url=config.agentgateway_url,
             # The repository this step is about to create, named in self.md.
             repo=repo,
             # Archetype marker (team-guide spec 2026-09-14, Task 2b): the
@@ -1251,6 +1252,7 @@ class ComposeDirectoryStep:
             colleagues=_colleague_roster(ctx.session, agent),
             memory_replica_bucket=config.memory_replica_bucket,
             liminal_url=config.liminal_url,
+            agentgateway_url=config.agentgateway_url,
             archetype=agent.archetype,
             colleague_mode=effective_colleague_mode(agent.colleague_mode),
             # The room's model gateway (kobo#390): on, the model block points

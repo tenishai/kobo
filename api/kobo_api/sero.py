@@ -351,6 +351,27 @@ class MetadataIdentityTokenProvider:
         return token
 
 
+class FileIdentityTokenProvider:
+    """This workload's own identity token, read from a file the platform
+    keeps fresh: a Kubernetes service-account token for the secrets
+    platform's audience, mounted into the room's pod. For a room that is not
+    on a cloud whose metadata server hands out identity tokens. Read on every
+    call, since the kubelet replaces the file before the token runs out."""
+
+    def __init__(self, path: str):
+        self._path = path
+
+    def __call__(self) -> str:
+        try:
+            with open(self._path) as fh:
+                token = fh.read().strip()
+        except OSError as exc:
+            raise ClientError(f"the room's identity token for the secrets platform cannot be read ({exc})") from exc
+        if not token:
+            raise ClientError("the room's identity token for the secrets platform is empty")
+        return token
+
+
 class HttpxSeroClient:
     """`SeroClient` over httpx, authenticated as this workload's own
     identity (see `MetadataIdentityTokenProvider`, its default credential).

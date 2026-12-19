@@ -71,7 +71,7 @@ from sqlalchemy.orm import Session
 from . import delivery
 from .clients import ClientError
 from .composer import update_agent_yaml_allow
-from .kinds import KIND_COMPOSED, KIND_CONNECTED
+from .kinds import KIND_CONNECTED, owns_repo
 from .liminal_admin import ISSUER, GatewayGrant
 from .models import Agent, AgentStatus, GatewayCards, GatewayManaged
 from .repo_lock import repo_write_lock
@@ -600,7 +600,7 @@ def sync_allow(session: Session, clients, *, agent_name: str, patterns: set[str]
     pushed or why it could not be."""
     agent = session.query(Agent).filter_by(name=agent_name).one_or_none()
     github = getattr(clients, "github", None) if clients is not None else None
-    if agent is None or agent.kind != KIND_COMPOSED or not agent.repo_full_name or github is None:
+    if agent is None or not owns_repo(agent) or not agent.repo_full_name or github is None:
         return ""
     if agent.status != AgentStatus.READY:
         return ""

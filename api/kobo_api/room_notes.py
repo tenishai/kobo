@@ -39,6 +39,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from . import admin_store
 from .audit_agents import place_words
 from .bab import (
     AGENTS_VENDOR,
@@ -50,8 +51,7 @@ from .bab import (
     several_connections,
 )
 from .clients import ClientError, cabal_enabled
-from .kinds import KIND_COMPOSED
-from . import admin_store
+from .kinds import KIND_COMPOSED, KIND_DIRECTORY, owns_repo
 from .models import AdminSetting, Agent, AgentStatus, AuditLog
 
 log = logging.getLogger(__name__)
@@ -288,7 +288,7 @@ def deliver(clients: Any, config: Any, agent: Agent, revoked: list[dict[str, Any
     # steps imports the composer and the whole build; keep this module light to import
     from .steps import _deliver_knowledge_refresh
 
-    if agent.kind != KIND_COMPOSED or not (cabal_enabled(config) and clients.cabal is not None):
+    if not owns_repo(agent) or not (cabal_enabled(config) and clients.cabal is not None):
         return []
     landed: list[str] = []
     for filename, text in render(agent, getattr(clients, "bab", None), revoked, book).items():
@@ -308,7 +308,7 @@ def _ready(app: Any, names: list[str] | None = None) -> list[tuple[Agent, list[d
     """The ready agents the room built (those in `names`, or all of them),
     each with what was taken back from it, read in one short session."""
     with app.state.session_factory() as session:
-        query = session.query(Agent).filter(Agent.status == AgentStatus.READY, Agent.kind == KIND_COMPOSED)
+        query = session.query(Agent).filter(Agent.status == AgentStatus.READY, Agent.kind.in_((KIND_COMPOSED, KIND_DIRECTORY)))
         if names is not None:
             query = query.filter(Agent.name.in_(names))
         rows = [(agent, revokes(session, agent.name)) for agent in query.order_by(Agent.name).all()]

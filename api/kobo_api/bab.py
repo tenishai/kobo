@@ -183,6 +183,10 @@ class HttpxBabClient:
     def put_topology(self, agents: list[dict], actor: str) -> dict:
         return self._call("PUT", "/topology", actor, json={"agents": agents}, what="the topology")
 
+    def put_reviewers(self, admins: list[str], security: list[str], actor: str) -> dict:
+        return self._call("PUT", "/reviewers", actor, json={"admins": admins, "security": security},
+                          what="who decides in this room")
+
     def request(self, agent: str, integration: str, permissions: list[str], note: str | None, actor: str) -> dict:
         body = {"agent": agent, "integration": integration, "permissions": permissions, "note": note}
         return self._call("POST", "/requests", actor, json=body, what=f"a request for {agent}")
@@ -407,6 +411,25 @@ def topology_agent(agent) -> dict:
         "name": agent.name, "team": agent.group_name or "shared",
         "namespace": agent.name, "service_account": f"agent-{agent.name}",
     }
+
+
+def push_reviewers(bab: BabClient, config, actor: str) -> dict | None:
+    """Tell the permission service who runs this room: its operators, as the
+    people who may connect a vendor and decide a request. For a room with no
+    directory, where nothing else could tell it. Never raises: a service that
+    reads those teams from a directory refuses this, and that is its answer,
+    not a failure; one that does not know the call yet is an older one."""
+    put = getattr(bab, "put_reviewers", None)
+    if put is None:
+        return None
+    people = sorted({o.strip().lower() for o in config.operators if o.strip()})
+    try:
+        out = put(people, people, actor)
+    except ClientError as exc:
+        log.info("the permission service keeps its own admin list: %s", exc)
+        return None
+    log.info("bab reviewers pushed: %s", out)
+    return out
 
 
 def push_topology(bab: BabClient, agents, actor: str) -> dict | None:
@@ -903,17 +926,18 @@ def agent_connections(bab: BabClient, agents: list[dict], actor: str, *, now: da
 __all__ = [
     "A2A_ASK",
     "AGENTS_VENDOR",
-    "agent_access_summary",
-    "agent_connections",
     "ROOM_ACTOR",
     "TOKEN_ENV",
     "BabClient",
     "HttpxBabClient",
     "actor_for",
+    "agent_access_summary",
+    "agent_connections",
     "all_permissions",
     "build_bab",
+    "child_every",
     "child_id",
-    "child_every", "child_repositories",
+    "child_repositories",
     "ensure_agent_integrations",
     "last_failures",
     "picker",
