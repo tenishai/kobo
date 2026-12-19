@@ -236,6 +236,7 @@ from kobo_api.kinds import (
     RUN_MODE_HEADLESS,
     RUN_MODE_HTTP,
     is_connected,
+    is_contract,
     is_directory,
     kind_for_backend,
     owns_repo,
@@ -1707,6 +1708,8 @@ def _room_edits_this_agent_or_409(agent: Agent) -> JSONResponse | None:
             },
             status_code=409,
         )
+    if is_contract(agent):
+        return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
     return None
 
 
@@ -1923,6 +1926,14 @@ class EditAgentPersonaBody(BaseModel):
 PERSONA_FILE = "bundle/persona.md"
 PERSONA_NOT_READY_TO_READ = "this agent is not ready yet, so its persona can't be read here"
 AGENT_FILES_UNREADABLE = "couldn't reach your agent's files. Try again."
+# An agent the room composed and handed to the deploy platform (delivery_backend:
+# gojira) has no repository: its files went to the registry as a bundle, and the
+# room keeps no copy of them yet. The routes that read or edit an agent's files say
+# so, instead of asking GitHub about a repository named None (kobo#685).
+FILES_OF_A_CONTRACT_AGENT = (
+    "this agent's files were composed by the room and sent to the deploy platform; "
+    "the room keeps no copy to show or change here yet"
+)
 PERSONA_IN_PARTS = "this persona is edited in its parts: who they are and what they do"
 PERSONA_AS_ONE_TEXT = (
     "this persona was not written with the persona form, so it is edited as one text"
@@ -9124,6 +9135,8 @@ def create_app(
         agent = _ready_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
+        if is_contract(agent):
+            return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
         try:
             text = read_guardrails(app.state.clients.github, agent.repo_full_name)
         except ClientError as exc:
@@ -9895,6 +9908,8 @@ def create_app(
         agent = _ready_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
+        if is_contract(agent):
+            return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
 
         # Same namespace/deploy convention as knowledge_delivery above:
         # both are just the agent's own name.
@@ -13097,6 +13112,8 @@ def create_app(
             return agent
         if is_connected(agent):
             return JSONResponse({"error": PERSONA_OF_A_CONNECTED_AGENT}, status_code=409)
+        if is_contract(agent):
+            return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
         try:
             text = app.state.clients.github.read_file(agent.repo_full_name, PERSONA_FILE) or ""
         except ClientError as exc:
