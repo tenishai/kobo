@@ -52,6 +52,7 @@ from kobo_api import (
     gateway_lane,
     github_access,
     room_notes,
+    room_repos,
     spend_limits,
 )
 from kobo_api.agent_ask import may_ask
@@ -1134,6 +1135,63 @@ def agent_directory(config: Config, name: str) -> Path:
 READY_MARKER = ".ready"
 
 
+def place_agent_folder(config: Config, name: str, tree: Path) -> Path:
+    """Put `tree` at `<directory_root>/<name>/` in one rename: copy beside the
+    target, swap, drop the old folder. A watcher sees either the previous
+    complete folder or the new complete one, never a partial write."""
+    target = agent_directory(config, name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    incoming = target.parent / f".{name}.incoming"
+    shutil.rmtree(incoming, ignore_errors=True)
+    shutil.copytree(tree, incoming, ignore=shutil.ignore_patterns(".git"))
+    previous = target.parent / f".{name}.previous"
+    shutil.rmtree(previous, ignore_errors=True)
+    if target.exists():
+        os.replace(target, previous)
+    os.replace(incoming, target)
+    shutil.rmtree(previous, ignore_errors=True)
+    return target
+
+
+def load_agent_folder(config: Config, name: str) -> str:
+    """Tell the running set there is a new or changed folder for `name`: one
+    POST to `directory_reload_url`, or the `.ready` marker without one."""
+    target = agent_directory(config, name)
+    if not target.is_dir():
+        raise RuntimeError(f"nothing to load: {target} is not a folder")
+    if config.directory_reload_url:
+        try:
+            resp = httpx.post(
+                config.directory_reload_url,
+                json={"name": name, "path": str(target)},
+                timeout=httpx.Timeout(30.0, connect=5.0),
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"the running set did not answer the reload: {exc}") from exc
+        if resp.status_code >= 300:
+            raise RuntimeError(
+                f"the running set refused the reload ({resp.status_code}): {resp.text[:200]}"
+            )
+        return f"running set told to load {name}"
+    (target / READY_MARKER).write_text(datetime.now(UTC).isoformat())
+    return f"no reload URL configured; wrote {READY_MARKER} in {target} for a watcher"
+
+
+def folder_delivery(config: Config):
+    """What a push to a room-kept repository does for a folder agent: the
+    new tree goes into its folder and the running set is told to load it."""
+
+    def deliver(repo: str, tree: Path) -> None:
+        name = room_repos.agent_of(repo)
+        place_agent_folder(config, name, tree)
+        try:
+            load_agent_folder(config, name)
+        except RuntimeError as exc:
+            raise ClientError(str(exc)) from exc
+
+    return deliver
+
+
 class ComposeDirectoryStep:
     """RepoStep's counterpart for the directory backend (issue #207): compose
     the same bundle RepoStep would push, validate it, and place it at
@@ -1194,16 +1252,16 @@ class ComposeDirectoryStep:
         # Into place in one rename: copy beside the target, swap, drop the old
         # folder. A watcher sees either the previous complete folder or the
         # new complete one, never a partial write.
-        target.parent.mkdir(parents=True, exist_ok=True)
-        incoming = target.parent / f".{agent.name}.incoming"
-        shutil.rmtree(incoming, ignore_errors=True)
-        shutil.copytree(compose_dir, incoming)
-        previous = target.parent / f".{agent.name}.previous"
-        shutil.rmtree(previous, ignore_errors=True)
-        if target.exists():
-            os.replace(target, previous)
-        os.replace(incoming, target)
-        shutil.rmtree(previous, ignore_errors=True)
+        place_agent_folder(config, agent.name, compose_dir)
+        # The agent's files, kept by the room as a repository of its own
+        # (`kobo_api.room_repos`): what every later read and edit clones. A
+        # retry starts it again from this compose, as it does the folder.
+        repos = getattr(ctx.clients.github, "room_repos", None)
+        if repos is not None:
+            repo = room_repos.repo_name(agent.name)
+            repos.delete(repo)
+            repos.create_from_dir(repo, compose_dir, delivered=True)
+            agent.repo_full_name = repo
         # Same fact RepoStep records: what the composed Dockerfile builds on.
         agent.built_runtime_image = spec.runtime_image
         return f"composed into {target}"
@@ -1221,26 +1279,7 @@ class LoadStep:
     label = "Load into the running set"
 
     def run(self, ctx: Ctx) -> str:
-        config = ctx.config
-        target = agent_directory(config, ctx.agent.name)
-        if not target.is_dir():
-            raise RuntimeError(f"nothing to load: {target} is not a folder")
-        if config.directory_reload_url:
-            try:
-                resp = httpx.post(
-                    config.directory_reload_url,
-                    json={"name": ctx.agent.name, "path": str(target)},
-                    timeout=httpx.Timeout(30.0, connect=5.0),
-                )
-            except httpx.HTTPError as exc:
-                raise RuntimeError(f"the running set did not answer the reload: {exc}") from exc
-            if resp.status_code >= 300:
-                raise RuntimeError(
-                    f"the running set refused the reload ({resp.status_code}): {resp.text[:200]}"
-                )
-            return f"running set told to load {ctx.agent.name}"
-        (target / READY_MARKER).write_text(datetime.now(UTC).isoformat())
-        return f"no reload URL configured; wrote {READY_MARKER} in {target} for a watcher"
+        return load_agent_folder(ctx.config, ctx.agent.name)
 
 
 class ConnectStep:

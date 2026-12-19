@@ -58,6 +58,7 @@ from kobo_api import (
     room_models,
     room_notes,
     room_people,
+    room_repos,
     slack_relay,
     spend_limits,
 )
@@ -15549,6 +15550,20 @@ def build_default_app() -> FastAPI:
     # Built from the MERGED config, same as the engine above — everything
     # downstream of boot sees org values as if they'd always been local.
     clients = Clients.real(config)
+    # A room that delivers agents as folders has no git host. It keeps each
+    # agent's files as a repository of its own (`kobo_api.room_repos`), and the
+    # client answers for those, so every read and edit works as it does on a
+    # host. Folder agents from before this get theirs here.
+    if config.delivery_backend == "directory":
+        from kobo_api.steps import folder_delivery
+
+        kept = room_repos.RoomRepoStore(
+            session_factory, config.workdir / "room-repos", on_push=folder_delivery(config)
+        )
+        clients.github = room_repos.RoomAwareGitHub(clients.github, kept)
+        adopted = room_repos.adopt_folders(session_factory, kept, config.directory_root)
+        if adopted:
+            log.info("kept a repository for %d folder agent(s) that had none", adopted)
     # Who this room lets in, said once at boot (issue #198): the line always,
     # and an ERROR for each way the configuration leaves the room open by
     # accident rather than by choice.

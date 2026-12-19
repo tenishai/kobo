@@ -11,6 +11,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -1138,6 +1139,22 @@ class MCPRevocation(Base):
     revoked_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_by: Mapped[str] = mapped_column(String(320), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RoomRepo(Base):
+    """A repository the room keeps itself (`kobo_api.room_repos`): an agent's
+    files, for a room with no git host. `name` is `room/<agent>`. `bundle` is
+    the whole repository as a git bundle and `head` its head commit; a push
+    replaces both only while `head` is still what the pusher cloned from.
+    `delivered_head` is the last head handed to whatever runs the agent."""
+
+    __tablename__ = "room_repos"
+
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    head: Mapped[str] = mapped_column(String(64), nullable=False)
+    bundle: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    delivered_head: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
 class GatewayCards(Base):

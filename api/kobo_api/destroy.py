@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, sessionmaker
 
+from kobo_api import room_repos
 from kobo_api.clients import ClientError, cabal_enabled
 from kobo_api.cloud_identity import runs_direct
 from kobo_api.config import Config
@@ -876,6 +877,10 @@ def _destroy_files(ctx: DestroyCtx) -> str:
     target = (root / ctx.agent.name).resolve()
     if target.parent != root:
         raise RuntimeError(f"agent folder {target} is not directly under {root}; refusing")
+    # Its files as the room kept them (`kobo_api.room_repos`) go with the folder.
+    repos = getattr(ctx.clients.github, "room_repos", None)
+    if repos is not None:
+        repos.delete(room_repos.repo_name(ctx.agent.name))
     if not target.exists():
         return "already gone"
     shutil.rmtree(target)
