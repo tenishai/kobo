@@ -383,6 +383,12 @@ def live_commit(github: GitHubClient, kubectl: KubectlClient, workdir: Path, *, 
     one the room last restarted it with (`named_commit`), whichever is later.
     None when neither resolves (a tagless image and no restart named yet). One
     read of the Deployment answers both where it carries its image."""
+    # A repository the room keeps records what it last handed to the running
+    # set (`kobo_api.room_repos`); there is no image tag to read it from.
+    repos = getattr(github, "room_repos", None)
+    kept = repos.origin_repo(workdir) if repos is not None else None
+    if kept is not None:
+        return repos.delivered_head(kept)
     try:
         dep = kubectl.deployment_status_json(namespace, deploy)
     except Exception:  # noqa: BLE001 -- no claim about what was not seen

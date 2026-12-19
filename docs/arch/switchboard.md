@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-switchboard
-updated: 2026-12-09
+updated: 2026-12-19
 anchor: api/kobo_api/pairs.py sha=eb157b8c569a630f78696023dd53dc00c532e634
-anchor: api/kobo_api/clients.py sha=20cbcfe0f8f6c20c177e4a114c447045fb481840
+anchor: api/kobo_api/clients.py sha=e8f96d6985105ed232411345bd26aaa463b24246
 ---
 # switchboard — kobo ↔ cabal: directory, relay, colleague passes, dispatch policy
 
@@ -32,3 +32,4 @@ API: see endpoints above; kobo-side `allowed_pairs(session, config) -> set[tuple
 - `CabalClient.mint_service` (2026-10-24): the generic switchboard mint behind the room's own gateway admin token (`kobo_api.liminal_admin.RoomAdminToken`: sub and persona `kobo-room`, aud `liminal`, `admin:*`). `Clients.liminal_admin` is that admin-plane client, typed loosely to keep `liminal_admin` importing this module and not the reverse.
 2026-12-01: main.py `_conversation_activity` reads `conversations` for an agent's Activity rows (handler `messages`); Slack turns do not pass through `relay`, so they are not there.
 2026-12-02: every envelope `_build_task_envelope` makes carries a `contextId`: the caller's (a shared thread's id) or the task's own id. A task with none is counted by the switchboard against its caller, and the room is one caller for every chat and every note, so three room starts in an hour had chat refused for everyone.
+- 2026-12-19: clients.py changed without touching this seam (a kubectl pod annotation and the sero token provider; see platform-clients).

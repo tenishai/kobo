@@ -43,6 +43,9 @@ SETTING_KEYS: dict[str, int] = {
     # The panel's own switches, as a person left them (the org key turns the
     # panel on; this is what is inside it).
     "panel.preferences": 1,
+    # The public repositories the room reads community skills from, once an
+    # admin has changed the list (`kobo_api.community_skills`).
+    "skills.sources": 1,
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
@@ -53,6 +56,12 @@ SETTING_KEYS: dict[str, int] = {
     # The room's group list once it reads its groups from the directory
     # (`kobo_api.group_book`, which owns the shape and every write).
     "room.groups": 1,
+    # Who runs the room and who may see it, once the People page has saved
+    # them (`kobo_api.room_people`): four lists of names.
+    "room.people": 1,
+    # Which agents the room has moved onto its tool gateway, and for which
+    # address (`kobo_api.gateway_block`): never edited by a person.
+    "gateway.adopted": 1,
 }
 
 
@@ -164,6 +173,10 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
             return f"Set {label} in room services"
         if action == "room_service.remove":
             return f"Removed {label} from room services"
+    if object_type == "people":
+        changed = [key.replace("_", " ") for key in ("admin_groups", "operators", "reader_groups", "slack_operators")
+                   if (before or {}).get(key) != (after or {}).get(key)]
+        return "Changed " + (" and ".join(changed) if changed else "nothing") + " on the People page"
     if object_type == "role":
         verb = {"role.create": "Created", "role.update": "Updated", "role.delete": "Deleted"}.get(action)
         if verb:
@@ -314,10 +327,17 @@ def _slug(text: str) -> str:
 
 
 def integration_dict(row: AdminIntegration) -> dict[str, Any]:
+    """A connection as the API and the audit log show it. An MCP server's
+    address is always shown whole, as `url`: a row written before the room
+    kept it whole holds `address`, the same address without its `/mcp`
+    (tenishai/kobo#672), and reads here as the address that is called."""
+    spec = dict(row.spec or {})
+    if not spec.get("url") and spec.get("address"):
+        spec["url"] = f"{str(spec['address']).rstrip('/')}/mcp"
     return {
         "id": row.id, "vendor": row.vendor, "name": row.name, "base_access": row.base_access,
         "state": row.state, "state_detail": row.state_detail, "credential_ref": row.credential_ref,
-        "spec": dict(row.spec or {}), "created_by": row.created_by,
+        "spec": spec, "created_by": row.created_by,
         "created_at": rfc3339(row.created_at), "updated_at": rfc3339(row.updated_at),
     }
 

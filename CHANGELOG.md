@@ -6,6 +6,106 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Who runs the room is edited on the People page.** Admin groups, operators, reader groups
+  and Slack operators were read only from the room's settings file, so changing an admin meant
+  changing a file somewhere else and reloading. The People page now has Edit and Save for all
+  four lists (`PUT /api/admin/people`). A save is in use at once where it was made and within
+  a few seconds on every other replica, and it is in the audit log. From the first save the
+  room keeps the lists itself and no longer reads those four keys from the settings file, so
+  a reload leaves them alone. A save that would take the person saving out of the room's
+  admins is refused. A room that never saves on the page behaves as before.
+- **A room with no GitHub keeps its agents' files itself.** Everything that reads or edits an
+  agent's files does it by cloning a repository, changing it and pushing, and that was the
+  room's one hard need for a GitHub organization. With `delivery_backend: directory` the room
+  is now its own host for those repositories: each lives in the room's database as one row
+  (`room/<agent>`), a push is held to the rule a git host holds it to, and after a push the room
+  puts the new files where the agent runs from and tells it to load them. Skills, guardrails,
+  memory files, the model and the picture are all edited on such an agent as on any other.
+- **Folder agents do what repository agents do.** An agent made with `delivery_backend:
+  directory` is born with memory, the tool that asks a person and a bounded long task, gets a
+  colleague pass and its own model key as Secrets in a namespace of its own, and is destroyed
+  cleanly (`directory_remove_url`).
+- **agentgateway can be the room's tool gateway.** `agentgateway_url` and
+  `agentgateway_namespace` point the room at an agentgateway it configures by writing the
+  gateway's file: one target for each connected MCP server and rules that let an agent call a
+  tool only when it holds the permission the tool sits behind. A connected server is reached
+  through the permission service, which adds the credential, so the gateway's file holds
+  none. Needs the runtime that carries `tools.gateway` and the permission service that carries
+  `/mcp/<integration>`.
+- **agentgateway can be the room's model gateway.** `agentgateway_admin_url` beside
+  `models_gateway_url` has the room write the gateway's models and one key for each agent,
+  with a monthly spend limit that follows the calendar month, and read the Usage page from
+  the gateway's own request log. An agent stopped by its limit says so in the room's chat.
+- **A new room asks for its model first.** A room with a model gateway and no model shows one
+  short form in place of the empty agent list: an API key from Anthropic or OpenAI, or a model
+  you run yourself (`local_models_host` lets the room find Ollama or LM Studio on the machine
+  it runs on; any OpenAI-shaped address works). It picks one model to start with, checks that
+  it answers, and offers it. `models` may now be empty in the settings.
+- **A room with no sign-in belongs to one person.** `home_person` names them. Every request is
+  theirs, so what needs a person on record has one, and they are the room's admin, so the
+  admin panel is theirs when it is on. A room with sign-in never reads the setting.
+- **Fifteen vendors have a tile of their own on the Integrations page**: Airtable, Apify,
+  CircleCI, Cloudflare, Honeycomb, Hugging Face, Linear, Monday, Neon, Notion, PostHog,
+  Postman, Stripe, Supabase and Zapier. Each is that company's own MCP server and takes a key
+  made there, so the form asks for the key and says where to make it. The list is the room's
+  (`GET /api/admin/integrations/mcp/vendors`), and Add an integration has a search box.
+- **Community skills.** A new Skills page in the admin panel lists the skills in public
+  repositories (GitHub or GitLab, read with no account; `skill_sources` is what a room starts
+  with and an admin changes the list on the page). Each shows what it is for, where it comes
+  from, its licence and whether it carries scripts, and can be previewed. Add copies it into
+  the room's own catalog at that exact commit, and an agent's owner attaches it from there. A
+  catalog published from a repository by its own pipeline is not written to.
+- **An agent's listing follows it when the room's address template changes.** An agent's
+  address is `agent_endpoint_template` with its name in it, so a room whose template changes
+  left the switchboard holding addresses nothing answers at, and chat to those agents failed.
+  Name the old template in `agent_endpoint_templates_before` and the worker lists each agent
+  the room made at its new address once the agent answers there, half a minute after it
+  starts and every five minutes after. Only a listing at exactly the old template's address
+  is moved; one registered by hand is never touched. With the setting empty, as it is by
+  default, nothing is moved.
+- **The room's secrets lane works with no cloud identity.** `sero_token_file` names a
+  service-account token the cluster keeps fresh, and the room signs in to the secrets service
+  with that.
+
+### Upgrading
+
+- Every setting above is new and optional. A room that sets none of them behaves as before.
+- The admin panel has a twelfth page, Skills. It reads `skill_sources` over HTTPS from
+  github.com and gitlab.com; set `skill_sources: []` for a room that must not reach them.
+- A room that keeps its people lists in its settings file and has no sign-in: name
+  `home_person`, or agents made there have nobody on record as their maker.
+- **An MCP server whose address does not end in `/mcp` needs a tool gateway that takes a target's
+  `url`** (tenishai/liminal#279). On an older gateway such a connect is refused with that reason
+  and nothing is kept. Every other address works on any gateway.
+- **Give an MCP server's whole address.** Through the API, `address` on
+  `POST /api/admin/integrations` used to be taken with or without a trailing `/mcp`. It is now
+  used exactly as sent, so a script that sends `https://tools.example.com` has to send
+  `https://tools.example.com/mcp`. A host with no path is refused with an example.
+- Nothing is rewritten at the upgrade. Connections made before it are read as they always were
+  and call the same address; nobody connects anything again. A connection made or replaced
+  after it keeps its address as `spec.url`, which a room rolled back to an older version does
+  not read: such a connection has to be connected again there.
+
+### Changed
+
+- **An MCP server is called at exactly the address an admin gives** (tenishai/kobo#672). The room
+  stripped a trailing `/mcp` from every MCP address and the room and its gateway added it back on
+  each call, so only a server whose address ended in `/mcp` could be reached. An app that serves
+  several servers on one host, one path each (`https://tools.example.com/mcp/reports`), was called
+  at `/mcp/reports/mcp`, and for an app that issues its own tokens the `resource` in the token
+  request was that wrong address too. The address is now kept, checked, handed to the gateway and
+  named as `resource` exactly as given, with only the whitespace around it trimmed. A host with
+  no path is refused, since nobody can say which path its server answers at, and an address
+  nothing answers at (HTTP 404) is refused at connect where the room checks the server itself.
+  The vendors the room knows (GitHub, Datadog, Amplitude, Atlassian) keep their usual address
+  whole and are called where they were. `GET /api/admin/integrations` shows every server's whole
+  address as `spec.url`; a connection made before this keeps `spec.address` as well. The form's
+  **Server address** says so, Replace opens on the whole address, and the guide's **Custom app
+  MCP access** page says the address is used as given, that the room only ever asks for `read`
+  or `read write`, and that an app with several environments is one connection for each.
+
 ## [0.3.107] - 2026-12-16
 
 ### Added

@@ -45,7 +45,7 @@ from kobo_api import audit, delivery
 from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import runtime_version, update_agent_yaml_memory
-from kobo_api.kinds import KIND_DIRECTORY, is_connected
+from kobo_api.kinds import is_connected
 from kobo_api.models import GRANT_ROLE_MANAGE, Agent, AgentStatus, AgentUserGrant
 from kobo_api.repo_lock import repo_write_lock
 
@@ -92,13 +92,11 @@ def runtime_known_to_carry_memory(runtime_image: str | None) -> bool:
 
 def takes_memory_by_default(agent, runtime_image: str | None) -> bool:
     """Whether the room turns memory on for `agent` by itself once it runs on
-    `runtime_image`. Never for an agent that runs its team's own code or lives
-    in a folder (the room writes neither bundle after birth), never for a team
-    guide (it answers from what its owner taught it), and never for one whose
-    owner turned it off."""
+    `runtime_image`. Never for an agent that runs its team's own code (the room
+    does not write its bundle), never for a team guide (it answers from what
+    its owner taught it), and never for one whose owner turned it off."""
     return (
         not is_connected(agent)
-        and getattr(agent, "kind", None) != KIND_DIRECTORY
         and getattr(agent, "archetype", None) != ARCHETYPE_TEAM_GUIDE
         and not getattr(agent, "memory_declined", False)
         and runtime_known_to_carry_memory(runtime_image)
@@ -248,7 +246,7 @@ def sync_people(session, github: GitHubClient) -> dict:
         .all()
     )
     for agent in rows:
-        if is_connected(agent) or agent.kind == KIND_DIRECTORY:
+        if is_connected(agent):
             continue
         people = people_for(session, agent, agent.built_runtime_image)
         if people is None or people_record(people) == (agent.memory_people or people_record([])):

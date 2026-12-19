@@ -2189,6 +2189,80 @@ def test_the_worker_lists_a_connected_agent_once_its_code_answers(session_factor
     }]
 
 
+def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_there(
+        session_factory__api_slack, config__api_slack, monkeypatch):
+    """Gate: an agent's address is the room's template with its name in it, so
+    a room whose template changes leaves the switchboard holding addresses
+    nothing answers at. The worker moves the listing of each ready agent the
+    room made, only when the listing's address is what an earlier template of
+    the room's gives for that name (so it is one this room filed), and only
+    once the agent answers at the new address, with the card it serves there.
+    Left alone: a listing at any other address, which somebody registered by
+    hand, even for a name the room also has and even when something answers
+    at the room's address for it; an agent that is silent at the new address;
+    one already listed there; an agent that runs its team's own code; a name
+    that is not the room's. A room that names no earlier template moves
+    nothing at all."""
+    from types import SimpleNamespace
+
+    from kobo_api import directory
+    from kobo_api.kinds import KIND_COMPOSED, KIND_CONNECTED, KIND_DIRECTORY
+
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    cfg = config__api_slack.model_copy(update={
+        "cabal_url": "http://switchboard.internal",
+        "agent_endpoint_template": "http://{name}.{name}.svc",
+        "agent_endpoint_templates_before": ["http://agent-{name}.room.svc"],
+    })
+
+    def agent(name: str, kind: str = KIND_DIRECTORY, status=AgentStatus.READY) -> Agent:
+        return Agent(name=name, persona="helper", model_id=cfg.models[0].id, repo_full_name=f"room/{name}", kind=kind, status=status)
+
+    with session_factory__api_slack() as s:
+        s.add_all([agent("moved"), agent("composed-moved", KIND_COMPOSED), agent("not-up"), agent("in-place"),
+                   agent("by-hand"), agent("team-code", KIND_CONNECTED), agent("building", status=AgentStatus.WAITING)])
+        s.commit()
+    asked = []
+
+    def answer(url: str) -> httpx.Response:
+        asked.append(url.removeprefix("http://").split(".")[0])
+        return httpx.Response(404 if "not-up" in url else 200, json={"name": "served", "description": "as the agent serves it"})
+
+    monkeypatch.setattr(directory, "_get", answer)
+    old = "http://agent-{}.room.svc"
+    cabal = FakeCabal(agents_result=[
+        {"name": "moved", "status": "active", "kind": "federated", "endpoint": old.format("moved")},
+        {"name": "composed-moved", "status": "active", "kind": "federated", "endpoint": old.format("composed-moved")},
+        {"name": "not-up", "status": "active", "kind": "federated", "endpoint": old.format("not-up")},
+        {"name": "in-place", "status": "active", "kind": "federated", "endpoint": "http://in-place.in-place.svc"},
+        {"name": "by-hand", "status": "active", "kind": "federated", "endpoint": "http://elsewhere.internal/by-hand"},
+        {"name": "team-code", "status": "active", "kind": "federated", "endpoint": old.format("team-code")},
+        {"name": "building", "status": "active", "kind": "federated", "endpoint": old.format("building")},
+        {"name": "stranger", "status": "active", "kind": "federated", "endpoint": old.format("stranger")},
+    ])
+    app = SimpleNamespace(state=SimpleNamespace(
+        clients=SimpleNamespace(cabal=cabal), config=cfg, session_factory=session_factory__api_slack,
+    ))
+
+    # With no earlier template named, the room cannot tell which listings are its own: it moves none.
+    silent = SimpleNamespace(state=SimpleNamespace(
+        clients=SimpleNamespace(cabal=cabal), session_factory=session_factory__api_slack,
+        config=cfg.model_copy(update={"agent_endpoint_templates_before": []}),
+    ))
+    directory.keep_reachable(silent)
+    assert asked == [] and cabal.graduate_calls == []
+
+    directory.keep_reachable(app)
+
+    # `by-hand` answers at the room's address and is the room's name, and is still not asked or moved.
+    assert sorted(asked) == ["composed-moved", "moved", "not-up"]
+    card = {"name": "served", "description": "as the agent serves it"}
+    assert cabal.graduate_calls == [
+        {"name": "moved", "endpoint": "http://moved.moved.svc", "audience": "moved", "card": card},
+        {"name": "composed-moved", "endpoint": "http://composed-moved.composed-moved.svc", "audience": "composed-moved", "card": card},
+    ]
+
+
 def test_every_line_a_connected_agents_page_can_say_follows_the_house_rules():
     """House rule: the sentences are the room's own copy, so no em dashes and
     none of the words its pages avoid. Each state gets a sentence of its own, a
@@ -3130,7 +3204,7 @@ def _client__api_admin_connections(tmp_path, fake_storage, *, github: FakeGitHub
 
 def _connect_datadog(client, headers, base_access="read"):
     r = client.post("/api/admin/integrations", json={"vendor": "datadog", "name": "Datadog", "base_access": base_access,
-                    "credential": "dd-token", "address": "https://mcp.datadoghq.com", "trust": "untrusted"}, headers=headers)
+                    "credential": "dd-token", "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}, headers=headers)
     assert r.status_code == 201, r.text
 
 
@@ -3274,7 +3348,7 @@ def _config(tmp_path, **overrides) -> Config:
 
 
 BODY = {"vendor": "datadog", "name": "Datadog", "base_access": "read", "credential": "dd-secret-token",
-        "address": "https://mcp.datadoghq.com", "trust": "untrusted"}
+        "address": "https://mcp.datadoghq.com/mcp", "trust": "untrusted"}
 
 
 class FakeAwsAdmin:

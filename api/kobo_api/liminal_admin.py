@@ -60,6 +60,30 @@ def targets_unsupported(exc: BaseException) -> bool:
     return "does not take targets yet" in str(exc)
 
 
+# How a gateway that predates `url` on a target (tenishai/liminal#279) names an MCP server: a base
+# address its client adds this ending to. Only an address that ends in it can be said that way.
+OLDER_ADDRESS_ENDING = "/mcp"
+
+
+def older_target_spec(spec: dict) -> dict | None:
+    """`spec` as a gateway that predates `url` reads it: `address`, the same
+    server without its `/mcp`, in the place `url` held. None when the spec
+    names no `url`, or one that does not end in `/mcp`, which such a gateway
+    has no way to call."""
+    url = spec.get("url")
+    if not isinstance(url, str) or not url.endswith(OLDER_ADDRESS_ENDING):
+        return None
+    return {("address" if key == "url" else key): (url[: -len(OLDER_ADDRESS_ENDING)] if key == "url" else value)
+            for key, value in spec.items()}
+
+
+def _url_unknown(detail: str) -> bool:
+    """Is this the gateway's refusal of a target because it does not know the
+    `url` key? Its sentence lists the unknown keys, then the ones it knows."""
+    unknown, _, _known = detail.partition("Known keys")
+    return "unknown key" in unknown and "'url'" in unknown
+
+
 @dataclass(frozen=True)
 class GatewayGrant:
     issuer: str
@@ -200,9 +224,22 @@ class HttpxLiminalAdminClient:
     def put_target(self, name: str, spec: dict) -> dict:
         """Add or replace a live target; `{"name", "status"}` back. The
         gateway's refusal (409 file-owned, 422 invalid) is the sentence
-        raised. A plain 404 is an admin plane without target routes."""
+        raised. A plain 404 is an admin plane without target routes.
+
+        A gateway that predates `url` refuses the key (422). The target is
+        then sent the older way when its address ends in `/mcp`, which is the
+        only kind such a gateway can call; any other address is refused here
+        with what the gateway needs, since a pull request would carry the
+        same target."""
         try:
             resp = self._client.put(f"{self._base_url}/admin/targets/{name}", json=spec, headers=self._headers())
+            if resp.status_code == 422 and "url" in spec and _url_unknown(_detail(resp, "")):
+                older = older_target_spec(spec)
+                if older is None:
+                    raise ClientError(
+                        f"this room's gateway is too old to call an MCP server whose address does not end in /mcp "
+                        f"({spec['url']}); the gateway needs a newer version first")
+                resp = self._client.put(f"{self._base_url}/admin/targets/{name}", json=older, headers=self._headers())
         except httpx.HTTPError as exc:
             raise ClientError(f"gateway admin plane unreachable: {exc.__class__.__name__}") from exc
         if resp.status_code == 404 and not _about_target(_detail(resp, ""), name):

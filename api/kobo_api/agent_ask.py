@@ -29,7 +29,7 @@ from kobo_api import audit, delivery
 from kobo_api.agent_memory import known_at_least
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_ask
-from kobo_api.kinds import KIND_DIRECTORY, is_connected
+from kobo_api.kinds import is_connected
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
 
@@ -41,8 +41,9 @@ ASK_MIN_RUNTIME = (0, 15, 0)
 
 def writes_bundle(agent) -> bool:
     """Whether the room writes `agent`'s bundle after birth: not for an agent
-    that runs its team's own code, and not for one that lives in a folder."""
-    return not is_connected(agent) and getattr(agent, "kind", None) != KIND_DIRECTORY
+    that runs its team's own code. A folder agent's files are a repository the
+    room keeps (`kobo_api.room_repos`), so the room writes those like any other."""
+    return not is_connected(agent)
 
 
 def may_ask(agent, runtime_image: str | None) -> bool:

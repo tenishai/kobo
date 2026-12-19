@@ -888,6 +888,41 @@ def test_render_manifest_thread_and_channel_modes_subscribe_channel_messages():
     )
 
 
+def test_a_gateway_that_predates_url_is_sent_the_older_form_or_told_it_is_too_old():
+    """Wire shape (gateway admin plane, tenishai/liminal#279): a target names its server by `url`,
+    called as written. A gateway that predates the key refuses it (422, the unknown keys listed).
+    The same server is then sent as `address` without its `/mcp`, which such a gateway adds itself;
+    a server whose address does not end in `/mcp` cannot be said that way and is refused with what
+    the gateway needs. Any other 422 is the gateway's own sentence."""
+    sent = []
+    unknown_url = httpx.Response(422, json={"detail": "[[target]] #0 ('acme-mcp') has unknown key(s): ['url']. "
+                                                      "Known keys: ['address', 'name', 'transport', 'trust']"})
+
+    def older_gateway(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return unknown_url if "url" in body else httpx.Response(200, json={"name": "acme-mcp", "status": "ready"})
+
+    client = HttpxLiminalAdminClient("http://liminal-admin.local", lambda: "room-token",
+                                     client=httpx.Client(transport=httpx.MockTransport(older_gateway)))
+    spec = {"transport": "http", "url": "https://tools.example.com/v1/mcp", "trust": "untrusted"}
+    assert client.put_target("acme-mcp", spec) == {"name": "acme-mcp", "status": "ready"}
+    assert sent == [spec, {"transport": "http", "address": "https://tools.example.com/v1", "trust": "untrusted"}]
+
+    sent.clear()
+    with pytest.raises(ClientError, match="too old to call an MCP server whose address does not end in /mcp"):
+        client.put_target("acme-mcp", {**spec, "url": "https://tools.example.com/mcp/reports"})
+    assert len(sent) == 1, "nothing else is tried"
+
+    def other_refusal(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": "target 'acme-mcp': url 'x' must be the upstream's full MCP endpoint"})
+
+    client = HttpxLiminalAdminClient("http://liminal-admin.local", lambda: "room-token",
+                                     client=httpx.Client(transport=httpx.MockTransport(other_refusal)))
+    with pytest.raises(ClientError, match="must be the upstream's full MCP endpoint"):
+        client.put_target("acme-mcp", spec)
+
+
 def test_gateway_targets_go_out_as_the_stanza_and_a_plain_404_is_an_older_admin_plane():
     """Wire shape (gateway admin plane, liminal#222): a target is PUT as the stanza's keys with the
     room's bearer token; the gateway's 409/422 sentence is the error raised; FastAPI's plain
@@ -1445,3 +1480,116 @@ def test_an_approval_and_a_revoke_each_rewrite_the_agents_access_note(a2a_room):
     assert "- You hold nothing yet." in note
     assert ": datadog monitors read on Datadog was taken back." in note
 
+
+
+def test_a_room_with_no_model_asks_for_one_and_setup_connects_it(session_factory, tmp_path, monkeypatch):
+    """The setup form's contract (`kobo_api.room_setup`): a room with a model
+    gateway and no model in its settings says setup is needed. The form has
+    two ways: a company's key, told apart by how the key begins, or a model
+    the person runs. The room looks for a model server on its own machine
+    (offered only when the install says how the room reaches that machine)
+    and answers the ones that answer, each with a model to start on.
+    Finishing connects the place and offers the model that answered a short
+    test, and the room no longer asks."""
+    from kobo_api import room_models, room_setup
+
+    server = SelfHostedServer(alive={"qwen2.5:0.5b"}, listed=["qwen2.5:0.5b", "gone", "nomic-embed-text"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Only Ollama's port answers on this machine; LM Studio is not running.
+        if request.url.port == 1234:
+            raise httpx.ConnectError("refused", request=request)
+        return server.handler(request)
+
+    monkeypatch.setattr(self_hosted, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+    config, clients, _, _ = _self_hosted_room(tmp_path)
+    config = config.model_copy(update={"models": [], "local_models_host": "host.internal"})
+    session = session_factory()
+
+    assert room_setup.needed(session, config) is True
+    assert [(p["id"], p["kind"]) for p in room_setup.places(config)] == [
+        ("anthropic", "key"), ("openai", "key"), ("ollama", "local"), ("lm-studio", "local"), ("other", "address")]
+    assert [p["id"] for p in room_setup.places(config.model_copy(update={"local_models_host": ""}))] == ["anthropic", "openai", "other"]
+    by_id = {p["id"]: p for p in room_setup.places(config)}
+    assert (by_id["anthropic"]["key_prefix"], by_id["openai"]["key_prefix"]) == ("sk-ant-", "sk-")
+    assert by_id["ollama"]["address"] == "http://host.internal:11434" and by_id["ollama"]["key"] == "none"
+
+    (ollama,) = room_setup.look(config)
+    assert ollama == {"id": "ollama", "label": "Ollama", "address": "http://host.internal:11434/v1", "host": "host.internal:11434",
+                      "models": ["gone", "qwen2.5:0.5b"], "suggested": "qwen2.5:0.5b"}
+    assert room_setup.look(config.model_copy(update={"local_models_host": ""})) == []
+
+    with pytest.raises(room_setup.SetupRefused, match="None of the models answered at host.internal:11434.*`gone` failed"):
+        room_setup.finish(session, clients, config, place="ollama", address=ollama["address"], key=None,
+                          models=["gone"], actor="ops@example.com", room_groups=["Shared"])
+    session.rollback()
+    done = room_setup.finish(session, clients, config, place="ollama", address=ollama["address"], key=None,
+                             models=["qwen2.5:0.5b"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert done == {"connection": "ollama", "offered": ["qwen2.5:0.5b"], "failed": []}
+    assert [m.id for m in room_models.enabled_entries(session, config)] == ["self-hosted/ollama/qwen2.5:0.5b"]
+    assert room_setup.needed(session, config) is False
+
+    with pytest.raises(room_setup.SetupRefused, match="Pick a model"):
+        room_setup.finish(session, clients, config, place="other", address="http://10.0.0.5", key=None, models=[" "],
+                          actor="ops@example.com", room_groups=["Shared"])
+
+
+def test_setup_opened_again_adds_a_model_and_keeps_what_the_place_had(session_factory, tmp_path, monkeypatch):
+    """The form opened again on a place it connected before adds to it: the
+    earlier model stays offered, and no key typed means the key the room
+    keeps, both to list the models and to connect. An address the person
+    typed is its own connection, named by its host."""
+    from kobo_api import room_models, room_setup
+
+    server = SelfHostedServer(alive={"claude-sonnet-9", "claude-haiku-9", "big"})
+    monkeypatch.setattr(self_hosted, "http_client", server.client)
+    config, clients, _, kubectl = _self_hosted_room(tmp_path)
+    config = config.model_copy(update={"models": []})
+    session = session_factory()
+    address = "https://api.anthropic.com"
+
+    assert room_setup.held(session, config) == []
+    room_setup.finish(session, clients, config, place="anthropic", address=address, key="sk-ant-one",
+                      models=["claude-sonnet-9"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert room_setup.held(session, config) == ["anthropic"]
+    assert room_setup.kept_key(session, clients, "anthropic", address) == "sk-ant-one"
+    assert room_setup.kept_key(session, clients, "anthropic", "https://elsewhere.example") is None
+
+    done = room_setup.finish(session, clients, config, place="anthropic", address=address, key="",
+                             models=["claude-haiku-9"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert done == {"connection": "anthropic", "offered": ["claude-haiku-9"], "failed": []}
+    assert sorted(m.id for m in room_models.enabled_entries(session, config)) == [
+        "self-hosted/anthropic/claude-haiku-9", "self-hosted/anthropic/claude-sonnet-9"]
+    assert server.requests[-1].headers["authorization"] == "Bearer sk-ant-one"
+    assert kubectl.secret_literals("kobo", "self-hosted-anthropic") == {"API_KEY": "sk-ant-one"}
+
+    other = room_setup.finish(session, clients, config, place="other", address="http://10.0.0.5:8000", key=None,
+                              models=["big"], actor="ops@example.com", room_groups=["Shared"])
+    assert other["connection"] == "10-0-0-5-8000"
+
+
+def test_setup_lists_a_hosted_api_that_refuses_a_bearer_token_for_its_list():
+    """Anthropic answers its model list to its own key header, not to a
+    Bearer token: the setup form asks both ways, and says so when the key is
+    refused outright."""
+    from kobo_api import room_setup
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("x-api-key") == "good":
+            return httpx.Response(200, json={"data": [{"id": "claude-b"}, {"id": "claude-a"}]})
+        return httpx.Response(401 if request.headers.get("x-api-key") else 400, json={"error": "no"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    assert room_setup.find("https://api.anthropic.com", "good", client=client)["models"] == ["claude-a", "claude-b"]
+    # The model the form starts on: the middle of Anthropic's range, which
+    # lists the newest first; OpenAI's newest plain GPT, never an embedding.
+    assert room_setup.suggest("anthropic", ["claude-opus-9", "claude-sonnet-9", "claude-sonnet-8", "claude-haiku-9"]) == "claude-sonnet-9"
+    assert room_setup.suggest("openai", ["gpt-4o", "gpt-5", "gpt-5.2", "gpt-5.2-mini", "o9"]) == "gpt-5.2"
+    assert room_setup.suggest("other", []) is None
+    with pytest.raises(room_setup.SetupRefused, match="refused the key"):
+        room_setup.find("https://api.anthropic.com", "bad", client=client)
+    with pytest.raises(room_setup.SetupRefused, match="must start with http"):
+        room_setup.find("ollama", None, client=client)

@@ -647,8 +647,9 @@
         </div>
 
         <div class="agent-detail__actions">
-          {#if data.repo_full_name}
-            <!-- A connected agent's page names the repository rather than
+          {#if data.repo_full_name && !data.repo_full_name.startsWith("room/")}
+            <!-- A repository the room keeps itself has no page to link to.
+                 A connected agent's page names the repository rather than
                  saying "Repository": it is somebody else's repository, and
                  which one it is is the main fact about this agent. -->
             <a

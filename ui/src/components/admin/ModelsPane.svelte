@@ -140,7 +140,8 @@
     <h2 id="models-heading" class="page__title">Models</h2>
     <p class="page__lead">
       Which models New agent offers, and which cloud each one comes from: tick a model under a cloud to offer it from
-      there, untick it to hide it.
+      there, untick it to hide it. To bring in a model from a hosted service by key, or one you run yourself,
+      <a href="#/setup">add a model</a>.
     </p>
   </div>
 
