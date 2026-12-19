@@ -820,6 +820,31 @@ describe("AdminPanel", () => {
     expect(screen.getByRole("button", { name: "Added" })).toBeTruthy();
   });
 
+  it("People edits the lists, saves all four together, and shows the room's refusal", async () => {
+    navigate({ page: "admin", pane: "people" });
+    renderWithClient(AdminPanel);
+    await screen.findByText("platform-admins");
+    expect(screen.getByText(/come from the room's settings file/)).toBeTruthy();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = document.getElementById("people-operators") as HTMLInputElement;
+    await fireEvent.input(box, { target: { value: "Dee@Example.com" } });
+    await fireEvent.keyDown(box, { key: "Enter" });
+
+    const refused = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ error: "that would take you out of the room's admins" }), { status: 409 }));
+    const real = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === "PUT" && String(input) === "/api/admin/people" ? refused(input, init) : real(input, init)) as typeof fetch;
+    try {
+      await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("take you out of the room's admins");
+      const sent = JSON.parse(String((refused.mock.calls[0] as unknown as [unknown, RequestInit])[1].body));
+      expect(sent).toEqual({ ...PEOPLE, operators: ["kyle@example.com", "dee@example.com"] });
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
   it("Audit reads the log as sentences with the action and the landed state", async () => {
     navigate({ page: "admin", pane: "audit" });
     renderWithClient(AdminPanel);

@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Who runs the room is edited on the People page.** Admin groups, operators, reader groups
+  and Slack operators were read only from the room's settings file, so changing an admin meant
+  changing a file somewhere else and reloading. The People page now has Edit and Save for all
+  four lists (`PUT /api/admin/people`). A save is in use at once where it was made and within
+  a few seconds on every other replica, and it is in the audit log. From the first save the
+  room keeps the lists itself and no longer reads those four keys from the settings file, so
+  a reload leaves them alone. A save that would take the person saving out of the room's
+  admins is refused. A room that never saves on the page behaves as before.
+
 ## [0.3.107] - 2026-12-16
 
 ### Added

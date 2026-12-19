@@ -197,6 +197,8 @@ import {
   fetchAdminGroups,
   type AdminGroups,
   fetchAdminPeople,
+  saveAdminPeople,
+  type AdminPeopleLists,
   fetchAdminRoles,
   fetchAdminRoom,
   fetchAdminRuntime,
@@ -2345,6 +2347,19 @@ export function groupRequestsQuery(enabled: boolean) {
  * invalidation like this one, so an admin who just acted on a request sees
  * the count move without a page reload.
  */
+/** The People page's save. Who is an admin changes what whoami and the
+ * Roles page say, so both are read again. */
+export function saveAdminPeopleMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (lists: AdminPeopleLists) => saveAdminPeople(lists),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "people"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "roles"] });
+      queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    },
+  };
+}
+
 export function decideGroupRequestMutation(queryClient: QueryClient) {
   return {
     mutationFn: ({ id, action }: { id: number; action: "done" | "declined" }) =>

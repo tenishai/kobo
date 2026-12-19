@@ -2185,6 +2185,7 @@ ADMIN_ROUTES = [
     ("GET", "/api/admin/room", {}),
     ("GET", "/api/admin/addons", {}),
     ("GET", "/api/admin/people", {}),
+    ("PUT", "/api/admin/people", {"json": {"operators": ["someone@example.com"]}}),
     ("GET", "/api/admin/audit", {}),
     ("GET", "/api/admin/audit/export", {}),
     ("GET", "/api/admin/audit/agents", {}),

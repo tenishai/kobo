@@ -57,6 +57,7 @@ from kobo_api import (
     room_credentials,
     room_models,
     room_notes,
+    room_people,
     slack_relay,
     spend_limits,
 )
@@ -886,6 +887,16 @@ class ConnectProjectsBody(BaseModel):
 
 class AdminLaneBody(BaseModel):
     access: str = Field(pattern="^(read|write)$")
+
+
+class AdminPeopleBody(BaseModel):
+    """The People page's four lists, saved together (`kobo_api.room_people`,
+    which checks what is in them)."""
+
+    admin_groups: list[str] = Field(default_factory=list, max_length=500)
+    operators: list[str] = Field(default_factory=list, max_length=500)
+    reader_groups: list[str] = Field(default_factory=list, max_length=500)
+    slack_operators: list[str] = Field(default_factory=list, max_length=500)
 
 
 class AdminRoleConnector(BaseModel):
@@ -2677,7 +2688,13 @@ def _is_admin(request: Request) -> bool:
     folds into that same "grant nothing" answer via the `or []` below,
     exactly `_visible_agents`'s own None-vs-`[]` discipline.
     """
-    cfg: Config = request.app.state.config
+    return _is_admin_under(request, request.app.state.config)
+
+
+def _is_admin_under(request: Request, cfg: Config) -> bool:
+    """`_is_admin`'s answer with `cfg` as the room's settings. The People
+    page asks it of the lists it is about to save, so nobody saves
+    themselves out of the room."""
     email = (getattr(request.state, "iap_email", None) or "").lower()
     if _is_operator(email, cfg):
         return True
@@ -3353,6 +3370,9 @@ async def _room_lifespan(app: FastAPI):
     async with mcp_lifespan(app):
         role = getattr(app.state, "role", ROLE_ALL)
         tasks: list[asyncio.Task] = []
+        # Who runs the room, as the People page last saved it: every process
+        # follows a save made on another within a few seconds.
+        tasks.append(asyncio.create_task(room_people.follow_loop(app)))
         if runs_pipelines(role):
             tasks.append(asyncio.create_task(learnings_nightly_loop(app)))
             tasks.append(asyncio.create_task(interrupted_sweep_loop(app)))
@@ -3963,6 +3983,9 @@ def create_app(
     install_metrics(app)
     install_tracing(app)
     app.state.config = config
+    # What the room started from. The lists the People page keeps are laid
+    # over this (`kobo_api.room_people`), here and every few seconds after.
+    app.state.file_config = config
     app.state.local_config = None
     app.state.clients = clients
     # One runtime, bundles as artifacts (tenishai/kobo#434): with a registry set, every
@@ -3975,6 +3998,8 @@ def create_app(
         ) if config.bundle_registry else None
     )
     app.state.session_factory = session_factory
+    if session_factory is not None:
+        room_people.apply_quietly(app)
     # The room's groups once it reads them from the directory: every reader of
     # the list goes through this, and the resolver answers from it, so an edit
     # on the Groups page is the next answer on every replica.
@@ -4964,22 +4989,52 @@ def create_app(
 
     @app.get("/api/admin/people")
     def admin_people(request: Request) -> JSONResponse:
-        """The People pane: who runs the room and who may see it, read from
-        the org keys that say so. Read-only here; the keys are edited in the
-        org config (the pane says so), and the group-request queue has its
-        own routes below."""
+        """The People pane: who runs the room and who may see it. `kept`
+        says whether the room keeps these lists itself (the page has saved
+        them) or still reads them from its settings file. The group-request
+        queue has its own routes below."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
-        cfg = app.state.config
-        return JSONResponse(
-            {
-                "admin_groups": list(cfg.admin_groups),
-                "operators": list(cfg.operators),
-                "reader_groups": list(cfg.reader_groups),
-                "slack_operators": list(cfg.slack_operators),
-            }
-        )
+        with app.state.session_factory() as session:
+            kept = room_people.kept(session) is not None
+        return JSONResponse({**room_people.current(app.state.config), "kept": kept})
+
+    @app.put("/api/admin/people")
+    def admin_put_people(
+        payload: AdminPeopleBody, request: Request, session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Save the four lists. From the first save the room keeps them and
+        its settings file's four keys are not read again. A save that would
+        leave the person saving outside the room's admins is refused, so
+        the last admin cannot lock the room."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        try:
+            lists = room_people.checked(payload.model_dump())
+        except room_people.BadPeopleEdit as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        # An admin group the directory could never answer for would open
+        # nothing, the rule the settings file is held to as well.
+        known = {g.name for g in _room_groups(app)}
+        unknown = [name for name in lists["admin_groups"] if name not in known]
+        if unknown:
+            return JSONResponse(
+                {"error": f"{unknown[0]} is not one of the room's groups; add it on the Groups page first"},
+                status_code=400,
+            )
+        if not _is_admin_under(request, room_people.over(app.state.config, lists)):
+            return JSONResponse(
+                {"error": "that would take you out of the room's admins; keep yourself as an operator "
+                          "or keep an admin group you are in"},
+                status_code=409,
+            )
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        room_people.save(session, lists, actor=actor, request=request, before=room_people.current(app.state.config))
+        session.commit()
+        room_people.apply_quietly(app)
+        return JSONResponse({**lists, "kept": True})
 
     # ---- Access through bab (design 2026-10-27; kobo_api.bab) ----------------
 
@@ -5856,7 +5911,11 @@ def create_app(
                 status_code=409,
             )
         merged, org = load_org_config(local, clients.github)
+        app.state.file_config = merged
         app.state.config = merged
+        # The lists the People page keeps stay the room's lists across a reload.
+        room_people.apply_quietly(app)
+        merged = app.state.config
         app.state.org = org
         app.state.group_book.forget()
         # The model gateway client is built at boot from the org's URL; a reload that brings
@@ -15493,7 +15552,10 @@ def build_default_app() -> FastAPI:
     # Who this room lets in, said once at boot (issue #198): the line always,
     # and an ERROR for each way the configuration leaves the room open by
     # accident rather than by choice.
-    regime, problems = config.auth_regime(resolver_configured=clients.groups is not None)
+    # Counted over the lists the People page keeps, when it keeps them.
+    regime, problems = room_people.with_kept(session_factory, config).auth_regime(
+        resolver_configured=clients.groups is not None
+    )
     log.info(regime)
     for problem in problems:
         log.error("auth: %s", problem)

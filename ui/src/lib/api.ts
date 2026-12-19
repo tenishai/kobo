@@ -1782,15 +1782,30 @@ export async function revokeAdminLane(agent: string, integration: string): Promi
   return parse<AdminLane & { outcome: Record<string, string> }>(res);
 }
 
-export type AdminPeople = {
+export type AdminPeopleLists = {
   admin_groups: string[];
   operators: string[];
   reader_groups: string[];
   slack_operators: string[];
 };
 
+/** `kept` is true once the People page has saved the lists: the room keeps
+ * them from then on and no longer reads them from its settings file. */
+export type AdminPeople = AdminPeopleLists & { kept?: boolean };
+
 export async function fetchAdminPeople(): Promise<AdminPeople> {
   const res = await fetch("/api/admin/people");
+  return parse<AdminPeople>(res);
+}
+
+/** `PUT /api/admin/people`: the four lists, saved together. A 400 names a
+ * bad entry; a 409 is a save that would take the saver out of the admins. */
+export async function saveAdminPeople(lists: AdminPeopleLists): Promise<AdminPeople> {
+  const res = await fetch("/api/admin/people", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(lists),
+  });
   return parse<AdminPeople>(res);
 }
 

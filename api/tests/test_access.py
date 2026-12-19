@@ -8311,6 +8311,55 @@ def test_the_rooms_groups_follow_the_directory_groups_assigned_to_its_app(tmp_pa
     assert mine("ola@example.com") == ["analytics"] and "support" not in [g["name"] for g in page()["groups"]]
 
 
+def test_the_people_page_saves_who_runs_the_room_and_every_replica_follows(tmp_path, fake_storage):
+    """Gate (who runs the room): the four lists are saved from the People
+    page and kept by the room. A save is in use at once where it was made,
+    and wherever else it is read from the store: at the next start, and by
+    a replica that follows. A bad entry saves nothing, nobody who is not an
+    admin saves, and nobody saves themselves out of the room's admins."""
+    from kobo_api import room_people
+
+    c, as_, session_factory = _groups_room(tmp_path, fake_storage, assigned=[None])
+    ops, pat, dee = as_("ops@example.com"), as_("pat@example.com"), as_("dee@example.com")
+    page = lambda who=ops: c.get("/api/admin/people", headers=who)
+    save = lambda who, **lists: c.put("/api/admin/people", headers=who, json=lists)
+    assert page().json() == {"admin_groups": ["platform"], "operators": ["ops@example.com"], "reader_groups": [],
+                             "slack_operators": [], "kept": False}
+    assert page(dee).status_code == 403 and save(dee, operators=["dee@example.com"]).status_code == 403
+
+    # A bad entry saves nothing, and neither does a save that takes the saver out:
+    # pat is an admin through the group, ops only by name.
+    assert save(ops, operators=["ops@example.com", "not an email"], admin_groups=["platform"]).status_code == 400
+    assert save(ops, operators=["ops@example.com"], admin_groups=["platform", "nobody"]).status_code == 400
+    assert save(pat, operators=["ops@example.com"], admin_groups=[]).status_code == 409
+    assert save(ops, operators=[], admin_groups=["platform"]).status_code == 409
+    assert page().json()["kept"] is False
+
+    # Dee becomes an operator: trimmed, lowercased, said once, and in use on the next request.
+    saved = save(ops, operators=["ops@example.com", " Dee@Example.com ", "dee@example.com"], admin_groups=["platform"],
+                 reader_groups=["data"])
+    assert saved.status_code == 200 and saved.json() == {
+        "admin_groups": ["platform"], "operators": ["ops@example.com", "dee@example.com"], "reader_groups": ["data"],
+        "slack_operators": [], "kept": True}
+    assert page(dee).status_code == 200 and page(dee).json()["kept"] is True
+    events = c.get("/api/admin/audit", headers=ops).json()["rows"]
+    assert events[0]["summary"] == "Changed operators and reader groups on the People page"
+
+    # A room started from the same settings file reads the kept lists, not the file's.
+    started = create_app(session_factory, config=c.app.state.file_config, clients=c.app.state.clients)
+    assert c.app.state.file_config.operators == ["ops@example.com"]
+    assert started.state.config.operators == ["ops@example.com", "dee@example.com"]
+
+    # A save made on another replica reaches this one when it next follows the store.
+    with session_factory() as s:
+        room_people.save(s, room_people.checked({"operators": ["ops@example.com"], "admin_groups": ["platform"]}),
+                         actor="ops@example.com", before=room_people.current(c.app.state.config))
+        s.commit()
+    assert page(dee).status_code == 200
+    room_people.apply(c.app)
+    assert page(dee).status_code == 403 and page().json()["reader_groups"] == []
+
+
 def test_a_listing_of_the_apps_groups_that_stops_part_way_is_no_answer():
     """Gate (visibility): the groups assigned to the room's app are read to
     the last page or not at all. A page that fails, or a row with no name,

@@ -53,6 +53,9 @@ SETTING_KEYS: dict[str, int] = {
     # The room's group list once it reads its groups from the directory
     # (`kobo_api.group_book`, which owns the shape and every write).
     "room.groups": 1,
+    # Who runs the room and who may see it, once the People page has saved
+    # them (`kobo_api.room_people`): four lists of names.
+    "room.people": 1,
 }
 
 
@@ -164,6 +167,10 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
             return f"Set {label} in room services"
         if action == "room_service.remove":
             return f"Removed {label} from room services"
+    if object_type == "people":
+        changed = [key.replace("_", " ") for key in ("admin_groups", "operators", "reader_groups", "slack_operators")
+                   if (before or {}).get(key) != (after or {}).get(key)]
+        return "Changed " + (" and ".join(changed) if changed else "nothing") + " on the People page"
     if object_type == "role":
         verb = {"role.create": "Created", "role.update": "Updated", "role.delete": "Deleted"}.get(action)
         if verb:
