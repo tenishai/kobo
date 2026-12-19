@@ -114,9 +114,11 @@ def _tool_gateway(config: Config) -> AddonCard:
         "id": "tool-gateway",
         "name": "Tool gateway",
         "summary": "Gives agents their tools behind one door, scoped per agent by grants.",
-        "keys": ["liminal_url"],
+        "keys": ["liminal_url", "agentgateway_url"],
         "owner": "gateway team",
     }
+    if config.agentgateway_url:
+        return AddonCard(state="on", detail=f"agentgateway at {config.agentgateway_url}.", **base)
     if not config.liminal_url:
         return AddonCard(state="off", detail="Not configured; agents are composed with no gateway block.", **base)
     return AddonCard(state="on", detail=f"Gateway at {config.liminal_url}.", **base)

@@ -23,9 +23,13 @@
   import { errorMessage } from "../lib/api";
   import { CONTROLS_OVER, STATUS_FILTERS, agentGroups, filterAgents } from "../lib/agents";
   import type { StatusFilter } from "../lib/agents";
-  import { agentsQuery } from "../lib/queries";
+  import { agentsQuery, setupQuery } from "../lib/queries";
+  import Setup from "./Setup.svelte";
 
   const agents = createQuery(() => (agentsQuery()));
+  // A room with no model yet shows its setup form here, in place of a list
+  // nobody could add to.
+  const setup = createQuery(() => setupQuery());
 
   // Card wave 2026-09-23: what a person typed and what they picked. Local
   // state and nothing else -- no URL, no storage. A dashboard that
@@ -51,7 +55,9 @@
      groups_unavailable banner below already follows. -->
 <GroupRequestsCard />
 
-{#if agents.isPending}
+{#if setup.data?.needed}
+  <Setup />
+{:else if agents.isPending}
   <div class="dashboard-grid">
     {#each { length: 3 } as _, i (i)}
       <!-- Only the first carries the accessible "Loading…" announcement;

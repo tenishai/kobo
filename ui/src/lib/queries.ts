@@ -188,6 +188,8 @@ import {
   fetchAdminAwsSetup,
   fetchAdminGcpSetup,
   fetchAdminMcpSetup,
+  fetchAdminMcpVendors,
+  fetchCommunitySkills,
   fetchAdminConnections,
   fetchAdminIntegrations,
   fetchAdminModels,
@@ -197,6 +199,8 @@ import {
   fetchAdminGroups,
   type AdminGroups,
   fetchAdminPeople,
+  saveAdminPeople,
+  type AdminPeopleLists,
   fetchAdminRoles,
   fetchAdminRoom,
   fetchAdminRuntime,
@@ -209,6 +213,7 @@ import {
   fetchGroups,
   fetchGuide,
   fetchModels,
+  fetchSetup,
   fetchNameSuggestions,
   fetchObservability,
   fetchOrgAccounts,
@@ -411,6 +416,16 @@ export function modelsQuery() {
   return queryOptions({
     queryKey: ["catalog", "models"] as const,
     queryFn: fetchModels,
+  });
+}
+
+/** Whether the room still needs its first model (`GET /api/setup`). Read by
+ * the Agents page, which shows the setup form in place of an empty list. */
+export function setupQuery() {
+  return queryOptions({
+    queryKey: ["setup"] as const,
+    queryFn: fetchSetup,
+    staleTime: 60_000,
   });
 }
 
@@ -675,6 +690,28 @@ export function adminAwsSetupQuery(input: AwsSetupRequest) {
     queryKey: ["admin", "integrations", "aws-setup", input.mode ?? "role", input.integration ?? "", input.parent ?? "", input.account_id ?? "", [...input.packs].sort().join(",")] as const,
     queryFn: () => fetchAdminAwsSetup(input),
     staleTime: 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** The vendors the Add an integration list offers by name. The list changes only with the room's version. */
+export function adminMcpVendorsQuery(enabled: boolean) {
+  return queryOptions({
+    queryKey: ["admin", "integrations", "mcp-vendors"] as const,
+    queryFn: fetchAdminMcpVendors,
+    enabled,
+    staleTime: 10 * 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** The Skills page. Reading a source downloads it, so the answer is kept for a while. */
+export function communitySkillsQuery(enabled = true) {
+  return queryOptions({
+    queryKey: ["admin", "skills", "community"] as const,
+    queryFn: () => fetchCommunitySkills(false),
+    enabled,
+    staleTime: 5 * 60_000,
     retry: shouldRetry,
   });
 }
@@ -2345,6 +2382,19 @@ export function groupRequestsQuery(enabled: boolean) {
  * invalidation like this one, so an admin who just acted on a request sees
  * the count move without a page reload.
  */
+/** The People page's save. Who is an admin changes what whoami and the
+ * Roles page say, so both are read again. */
+export function saveAdminPeopleMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (lists: AdminPeopleLists) => saveAdminPeople(lists),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "people"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "roles"] });
+      queryClient.invalidateQueries({ queryKey: ["whoami"] });
+    },
+  };
+}
+
 export function decideGroupRequestMutation(queryClient: QueryClient) {
   return {
     mutationFn: ({ id, action }: { id: number; action: "done" | "declined" }) =>

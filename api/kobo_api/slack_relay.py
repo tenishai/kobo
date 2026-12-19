@@ -74,7 +74,7 @@ from kobo_api import audit, delivery
 from kobo_api.archetypes import ARCHETYPE_TEAM_GUIDE
 from kobo_api.clients import ClientError
 from kobo_api.config import Config
-from kobo_api.kinds import KIND_COMPOSED
+from kobo_api.kinds import owns_repo
 from kobo_api.models import AdminIntegration, Agent, SlackRelayApp
 from kobo_api.room_credentials import SLACK_VENDOR, slack_client
 from kobo_api.sero import deliver_secret
@@ -817,7 +817,7 @@ def oauth_callback(
     # its app can use them. Only the room's own agents; a team's repository is its
     # own, and a team guide never acts.
     github = getattr(clients, "github", None)
-    repo = agent.repo_full_name if agent.kind == KIND_COMPOSED and agent.archetype != ARCHETYPE_TEAM_GUIDE else None
+    repo = agent.repo_full_name if owns_repo(agent) and agent.archetype != ARCHETYPE_TEAM_GUIDE else None
 
     def _allow_tools() -> str | None:
         return allow_slack_tools(github, repo=repo)

@@ -41,9 +41,11 @@ from kobo_api import admin_integrations as admin_integrations_flow
 from kobo_api import admin_roles as admin_roles_catalogue
 from kobo_api import (
     admin_store,
+    agentgateway_models,
     audit,
     audit_agents,
     cloud_identity,
+    community_skills,
     connected_checks,
     connected_wiring,
     context_use,
@@ -52,11 +54,15 @@ from kobo_api import (
     gateway_prs,
     github_access,
     group_book,
+    mcp_vendors,
     model_providers,
     model_spend,
     room_credentials,
     room_models,
     room_notes,
+    room_people,
+    room_repos,
+    room_setup,
     slack_relay,
     spend_limits,
 )
@@ -138,6 +144,7 @@ from kobo_api.bab import child_repositories as github_access_child_repositories
 from kobo_api.bab import ensure_agent_integrations as bab_ensure_agent_integrations
 from kobo_api.bab import last_failures as bab_last_failures
 from kobo_api.bab import picker as bab_picker
+from kobo_api.bab import push_reviewers as bab_push_reviewers
 from kobo_api.bab import push_topology as bab_push_topology
 from kobo_api.bab import since_days as bab_since_days
 from kobo_api.bundle_publish import RegistryPublisher
@@ -211,7 +218,12 @@ from kobo_api.guide import (
     with_room_values,
 )
 from kobo_api.health import AgentHealth, health_sweep_loop, keep_newer, probe_health
-from kobo_api.iap import HttpsOnlyMiddleware, IapMiddleware, IapVerifier
+from kobo_api.iap import (
+    HomePersonMiddleware,
+    HttpsOnlyMiddleware,
+    IapMiddleware,
+    IapVerifier,
+)
 from kobo_api.intake import (
     INTAKE_MAX_BYTES,
     IntakeError,
@@ -220,12 +232,12 @@ from kobo_api.intake import (
     upload_intake_file,
 )
 from kobo_api.kinds import (
-    KIND_COMPOSED,
     KIND_CONNECTED,
     RUN_MODE_HEADLESS,
     RUN_MODE_HTTP,
     is_connected,
     kind_for_backend,
+    owns_repo,
 )
 from kobo_api.knowledge import (
     KnowledgeError,
@@ -888,6 +900,16 @@ class AdminLaneBody(BaseModel):
     access: str = Field(pattern="^(read|write)$")
 
 
+class AdminPeopleBody(BaseModel):
+    """The People page's four lists, saved together (`kobo_api.room_people`,
+    which checks what is in them)."""
+
+    admin_groups: list[str] = Field(default_factory=list, max_length=500)
+    operators: list[str] = Field(default_factory=list, max_length=500)
+    reader_groups: list[str] = Field(default_factory=list, max_length=500)
+    slack_operators: list[str] = Field(default_factory=list, max_length=500)
+
+
 class AdminRoleConnector(BaseModel):
     plugin: str = Field(min_length=1, max_length=64)
     ceiling: str = Field(pattern="^(none|read|write|approve)$")
@@ -994,6 +1016,36 @@ class AdminGroupPlacement(BaseModel):
     model_config = ConfigDict(extra="forbid")
     directory_group: str = Field(max_length=255)
     group: str | None = Field(default=None, max_length=120)
+
+
+class SetupFind(BaseModel):
+    """The setup form's "find models": an address and, when it takes one, a key."""
+
+    model_config = ConfigDict(extra="forbid")
+    address: str = Field(min_length=1, max_length=500)
+    key: str = Field(default="", max_length=2000)
+    place: str = Field(default="other", max_length=40)
+
+
+class SetupFinish(SetupFind):
+    """The setup form, finished: the place chosen and the models to offer."""
+
+    models: list[str] = Field(min_length=1, max_length=50)
+
+
+class SkillSources(BaseModel):
+    """The public repositories the room reads community skills from."""
+
+    model_config = ConfigDict(extra="forbid")
+    sources: list[str] = Field(default_factory=list, max_length=30)
+
+
+class CommunitySkillPick(BaseModel):
+    """One skill in one of the room's sources: the source's id and the skill's folder there."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=1, max_length=200)
+    path: str = Field(min_length=1, max_length=400)
 
 
 class AdminModelChanges(BaseModel):
@@ -2677,9 +2729,19 @@ def _is_admin(request: Request) -> bool:
     folds into that same "grant nothing" answer via the `or []` below,
     exactly `_visible_agents`'s own None-vs-`[]` discipline.
     """
-    cfg: Config = request.app.state.config
+    return _is_admin_under(request, request.app.state.config)
+
+
+def _is_admin_under(request: Request, cfg: Config) -> bool:
+    """`_is_admin`'s answer with `cfg` as the room's settings. The People
+    page asks it of the lists it is about to save, so nobody saves
+    themselves out of the room."""
     email = (getattr(request.state, "iap_email", None) or "").lower()
     if _is_operator(email, cfg):
+        return True
+    # A room with no sign-in belongs to its home person, who runs it: there
+    # is nobody else to be its admin (`kobo_api.iap.HomePersonMiddleware`).
+    if email and not cfg.perimeter and email == cfg.home_person.strip().lower():
         return True
     if not email or not cfg.admin_groups:
         return False
@@ -3358,6 +3420,9 @@ async def _room_lifespan(app: FastAPI):
     async with mcp_lifespan(app):
         role = getattr(app.state, "role", ROLE_ALL)
         tasks: list[asyncio.Task] = []
+        # Who runs the room, as the People page last saved it: every process
+        # follows a save made on another within a few seconds.
+        tasks.append(asyncio.create_task(room_people.follow_loop(app)))
         if runs_pipelines(role):
             tasks.append(asyncio.create_task(learnings_nightly_loop(app)))
             tasks.append(asyncio.create_task(interrupted_sweep_loop(app)))
@@ -3373,6 +3438,9 @@ async def _room_lifespan(app: FastAPI):
             # What each agent the room built is told about its own access and
             # the room, kept in step every five minutes (`kobo_api.room_notes`).
             tasks.append(asyncio.create_task(room_notes.keep_loop(app)))
+            # Monthly spend limits on agentgateway: the limit is moved onto the new
+            # month within minutes of its start (`agentgateway_models.month_loop`).
+            tasks.append(asyncio.create_task(agentgateway_models.month_loop(app)))
         # Parked connected agents: asks the platform once a minute whether
         # their setup pull request has been merged, and resumes them.
             tasks.append(asyncio.create_task(waiting_sweep_loop(app)))
@@ -3881,6 +3949,7 @@ def _bab_boot_push(app: FastAPI) -> None:
     bab = getattr(clients, "bab", None) if clients is not None else None
     if bab is None:
         return
+    bab_push_reviewers(bab, app.state.config, BAB_ROOM_ACTOR)
     with app.state.session_factory() as session:
         bab_push_topology(bab, session.query(Agent).all(), BAB_ROOM_ACTOR)
         try:
@@ -3968,6 +4037,9 @@ def create_app(
     install_metrics(app)
     install_tracing(app)
     app.state.config = config
+    # What the room started from. The lists the People page keeps are laid
+    # over this (`kobo_api.room_people`), here and every few seconds after.
+    app.state.file_config = config
     app.state.local_config = None
     app.state.clients = clients
     # One runtime, bundles as artifacts (tenishai/kobo#434): with a registry set, every
@@ -3980,6 +4052,8 @@ def create_app(
         ) if config.bundle_registry else None
     )
     app.state.session_factory = session_factory
+    if session_factory is not None:
+        room_people.apply_quietly(app)
     # The room's groups once it reads them from the directory: every reader of
     # the list goes through this, and the resolver answers from it, so an edit
     # on the Groups page is the next answer on every replica.
@@ -4083,6 +4157,11 @@ def create_app(
             IapMiddleware,
             verifier=IapVerifier(config.iap_audience, jwks_fetcher=iap_jwks_fetcher),
         )
+
+    # A room with no perimeter that belongs to one person: every request is
+    # theirs (kobo_api.iap.HomePersonMiddleware). Never beside a perimeter.
+    if not config.perimeter and config.home_person.strip():
+        app.add_middleware(HomePersonMiddleware, email=config.home_person.strip())
 
     # https-only OAuth/MCP surface (CYBER-1132 ride-along). Registered LAST
     # on purpose: Starlette runs the last-added middleware FIRST, so this
@@ -4234,7 +4313,7 @@ def create_app(
                 {"id": m.id, "label": m.label, "family": m.family, "tier": m.tier}
                 for m in cfg.models
             ],
-            "default": cfg.models[0].id,
+            "default": cfg.models[0].id if cfg.models else None,
         }
 
     @app.get("/api/catalog/observability")
@@ -4681,6 +4760,23 @@ def create_app(
         uncounted = sorted(names - keyed - seen) if keyed is not None else []
         return JSONResponse({"measured": True, "days": days, **spend, "uncounted": uncounted})
 
+    def _spend_limit_reached(session: Session, agent: Agent) -> bool:
+        """Whether `agent` has spent its month's limit, asked only after a
+        turn failed: the model gateway refuses its calls then, and the person
+        is told that and not that the switchboard is down. False whenever it
+        cannot be said for sure."""
+        gateway = _spend_gateway()
+        if gateway is None:
+            return False
+        limit = spend_limits.limit_for(agent, spend_limits.room_limit(session))
+        if limit is None:
+            return False
+        try:
+            key = gateway.key_budgets().get(f"agent:{agent.name}")
+        except ClientError:
+            return False
+        return key is not None and float(key.get("spend") or 0.0) >= limit
+
     def _spend_gateway():
         """The model gateway for the spend limit routes, or None when the
         room has none: nothing counts an agent's spend, so nothing can
@@ -4969,22 +5065,61 @@ def create_app(
 
     @app.get("/api/admin/people")
     def admin_people(request: Request) -> JSONResponse:
-        """The People pane: who runs the room and who may see it, read from
-        the org keys that say so. Read-only here; the keys are edited in the
-        org config (the pane says so), and the group-request queue has its
-        own routes below."""
+        """The People pane: who runs the room and who may see it. `kept`
+        says whether the room keeps these lists itself (the page has saved
+        them) or still reads them from its settings file. The group-request
+        queue has its own routes below."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
+        with app.state.session_factory() as session:
+            kept = room_people.kept(session) is not None
         cfg = app.state.config
-        return JSONResponse(
-            {
-                "admin_groups": list(cfg.admin_groups),
-                "operators": list(cfg.operators),
-                "reader_groups": list(cfg.reader_groups),
-                "slack_operators": list(cfg.slack_operators),
-            }
-        )
+        return JSONResponse({
+            **room_people.current(cfg), "kept": kept,
+            # A room with no sign-in has one person, and the lists wait for sign-in.
+            "sign_in": bool(cfg.perimeter), "home_person": "" if cfg.perimeter else cfg.home_person.strip(),
+        })
+
+    @app.put("/api/admin/people")
+    def admin_put_people(
+        payload: AdminPeopleBody, request: Request, session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Save the four lists. From the first save the room keeps them and
+        its settings file's four keys are not read again. A save that would
+        leave the person saving outside the room's admins is refused, so
+        the last admin cannot lock the room."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        try:
+            lists = room_people.checked(payload.model_dump())
+        except room_people.BadPeopleEdit as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        # An admin group the directory could never answer for would open
+        # nothing, the rule the settings file is held to as well.
+        known = {g.name for g in _room_groups(app)}
+        unknown = [name for name in lists["admin_groups"] if name not in known]
+        if unknown:
+            return JSONResponse(
+                {"error": f"{unknown[0]} is not one of the room's groups; add it on the Groups page first"},
+                status_code=400,
+            )
+        if not _is_admin_under(request, room_people.over(app.state.config, lists)):
+            return JSONResponse(
+                {"error": "that would take you out of the room's admins; keep yourself as an operator "
+                          "or keep an admin group you are in"},
+                status_code=409,
+            )
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        room_people.save(session, lists, actor=actor, request=request, before=room_people.current(app.state.config))
+        session.commit()
+        room_people.apply_quietly(app)
+        # The permission service decides by its own list of who runs the room.
+        bab = getattr(app.state.clients, "bab", None) if app.state.clients is not None else None
+        if bab is not None:
+            bab_push_reviewers(bab, app.state.config, actor)
+        return JSONResponse({**lists, "kept": True})
 
     # ---- Access through bab (design 2026-10-27; kobo_api.bab) ----------------
 
@@ -5580,6 +5715,123 @@ def create_app(
             return blocked
         return JSONResponse(admin_integrations_flow.mcp_setup(app.state.clients, actor=_bab_actor(request)))
 
+    # --- Community skills (`kobo_api.community_skills`) ---------------------------
+
+    def _catalog_reread(session: Session) -> None:
+        """Make what was just written to the catalog searchable now."""
+        clients = app.state.clients
+        if clients is None or clients.storage is None:
+            return
+        try:
+            with app.state.catalog_ingest_lock:
+                ingest_indexes(session.get_bind(), clients.storage, configured_catalogs(app.state.config))
+            with app.state.catalog_lock:
+                app.state.catalog_loaded_at = time.monotonic()
+        except ClientError as exc:
+            log.warning("the catalog could not be read again after a change: %s", exc)
+
+    def _community_storage():
+        clients = app.state.clients
+        return clients.storage if clients is not None else None
+
+    @app.get("/api/admin/skills/community")
+    def admin_community_skills(
+        request: Request, fresh: bool = False, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """The Skills page: each public source the room reads, the skills it
+        holds and which of them the room's catalog already has. `fresh`
+        reads every source again now."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        storage = _community_storage()
+        if storage is None:
+            return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
+        return JSONResponse(community_skills.view(session, storage, app.state.config, fresh=fresh))
+
+    @app.put("/api/admin/skills/community/sources")
+    def admin_put_skill_sources(
+        payload: SkillSources, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Save the list of public repositories the room reads skills from."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            kept = community_skills.save_sources(session, app.state.config, payload.sources, actor=actor)
+        except community_skills.CommunityRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        session.commit()
+        return JSONResponse({"sources": [s.spec for s in kept]})
+
+    @app.get("/api/admin/skills/community/preview")
+    def admin_community_skill_preview(
+        source: str, path: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """One skill's instructions and file names, read before it is added."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        try:
+            return JSONResponse(community_skills.preview(session, app.state.config, source, path))
+        except community_skills.CommunityRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+
+    @app.post("/api/admin/skills/community", status_code=201)
+    def admin_add_community_skill(
+        payload: CommunitySkillPick, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Copy one community skill into the room's catalog, where an agent's
+        owner can attach it."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        storage = _community_storage()
+        if storage is None:
+            return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            entry = community_skills.add(session, storage, app.state.config, source_id=payload.source, path=payload.path,
+                                         actor=actor, now=rfc3339(datetime.now(UTC)))
+        except community_skills.CommunityRefused as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        _catalog_reread(session)
+        return JSONResponse(entry, status_code=201)
+
+    @app.delete("/api/admin/skills/community/{skill_id}")
+    def admin_remove_community_skill(
+        skill_id: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Take a community skill off the room's catalog."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        storage = _community_storage()
+        if storage is None:
+            return JSONResponse({"error": "this room has no skills catalog"}, status_code=409)
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            out = community_skills.remove(session, storage, app.state.config, skill_id=skill_id, actor=actor)
+        except community_skills.CommunityRefused as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        _catalog_reread(session)
+        return JSONResponse(out)
+
+    @app.get("/api/admin/integrations/mcp/vendors")
+    def admin_mcp_vendors(request: Request) -> JSONResponse:
+        """The vendors the Add an integration list offers by name
+        (`kobo_api.mcp_vendors`): each is an MCP server whose address the
+        room already knows and whose key an admin pastes."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        return JSONResponse({"vendors": mcp_vendors.rows()})
+
     @app.get("/api/admin/integrations/{integration_id}/accounts")
     def admin_org_accounts(integration_id: str, request: Request) -> JSONResponse:
         """An AWS organization's accounts as its hub sees them, or a Google Cloud folder's
@@ -5738,6 +5990,73 @@ def create_app(
             app.state.config, rows, table, bab, _bab_actor(request), listing=listing, source=source)
         return JSONResponse(view)
 
+    # --- First run: the room's first model (`kobo_api.room_setup`) --------------
+
+    def _may_set_up(request: Request) -> bool:
+        """Who may give the room its first model: a room admin, or anyone on a
+        room with no sign-in, which trusts whoever can reach it (every gate's
+        "trusts its perimeter only when it has one" arm). A single-machine
+        install starts that way, and the person at the machine is the admin."""
+        return not app.state.config.perimeter or _is_admin(request)
+
+    @app.get("/api/setup")
+    def setup_state(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Whether the room still needs its first model, whether this person
+        may give it one, and the places the form offers."""
+        owed = room_setup.needed(session, app.state.config)
+        may = _may_set_up(request)
+        held = room_setup.held(session, app.state.config) if may else []
+        session.commit()  # the first read seeds the model table
+        return JSONResponse({
+            "needed": owed, "admin": may, "places": room_setup.places(app.state.config),
+            # The key places the room already holds a key for.
+            "held": held,
+            # Whether the admin panel's pages exist to manage the models afterwards.
+            "admin_panel": bool(app.state.config.admin_panel),
+        })
+
+    @app.get("/api/setup/local")
+    def setup_look(request: Request) -> JSONResponse:
+        """Look for a model server on the machine the room runs on. Nothing is kept."""
+        if not _may_set_up(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        return JSONResponse({"found": room_setup.look(app.state.config)})
+
+    @app.post("/api/setup/models")
+    def setup_find_models(
+        payload: SetupFind, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Ask an address what models it serves. Nothing is kept. No key
+        given asks with the one the room keeps for that place, if any."""
+        if not _may_set_up(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        key = payload.key.strip() or room_setup.kept_key(session, app.state.clients, payload.place, payload.address)
+        try:
+            return JSONResponse(room_setup.find(payload.address, key, place=payload.place))
+        except room_setup.SetupRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+
+    @app.post("/api/setup")
+    def setup_finish(
+        payload: SetupFinish, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Connect the address and offer the chosen models: the same two
+        changes the Integrations and Models pages make, in one press."""
+        if not _may_set_up(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            result = room_setup.finish(
+                session, app.state.clients, app.state.config, place=payload.place, address=payload.address,
+                key=payload.key, models=payload.models, actor=actor,
+                room_groups=[SHARED_GROUP, *(g.name for g in _room_groups(app))],
+            )
+        except (room_setup.SetupRefused, room_models.UnknownModel, room_models.ModelInUse) as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        return JSONResponse(result)
+
     @app.put("/api/admin/models")
     def admin_put_models(
         payload: AdminModelChanges, request: Request, session: Session = Depends(get_session)  # noqa: B008
@@ -5861,7 +6180,11 @@ def create_app(
                 status_code=409,
             )
         merged, org = load_org_config(local, clients.github)
+        app.state.file_config = merged
         app.state.config = merged
+        # The lists the People page keeps stay the room's lists across a reload.
+        room_people.apply_quietly(app)
+        merged = app.state.config
         app.state.org = org
         app.state.group_book.forget()
         # The model gateway client is built at boot from the org's URL; a reload that brings
@@ -7302,7 +7625,7 @@ def create_app(
                 )
             resolved_skills.append((pick, skill_entry))
 
-        model_id = payload.model if payload.model is not None else cfg.models[0].id
+        model_id = payload.model if payload.model is not None else (cfg.models[0].id if cfg.models else None)
         if model_providers.gateway_on(cfg):
             # The models an admin offers (kobo#405), from the connected clouds
             # (kobo#390): an id outside them is unknown; with no cloud
@@ -7315,12 +7638,17 @@ def create_app(
                 return JSONResponse({"error": f"unknown model: {payload.model!r}"}, status_code=422)
             if payload.model is None:
                 model_id = view["default"] or model_id
-            ok, refusal = model_providers.availability_in(view, model_id)
-            if not ok:
-                return JSONResponse({"error": refusal}, status_code=409)
+            if model_id is not None:
+                ok, refusal = model_providers.availability_in(view, model_id)
+                if not ok:
+                    return JSONResponse({"error": refusal}, status_code=409)
         elif payload.model is not None and payload.model not in {m.id for m in cfg.models}:
             return JSONResponse(
                 {"error": f"unknown model: {payload.model!r}"}, status_code=422
+            )
+        if model_id is None:
+            return JSONResponse(
+                {"error": "This room has no model yet. A room admin chooses one on the Agents page."}, status_code=409
             )
 
         # Checked last (a DB round-trip) rather than first: a malformed request
@@ -7704,10 +8032,10 @@ def create_app(
             persona=CONNECTED_PERSONA,
             team=CONNECTED_TEAM,
             # Model access by default, the same as a composed agent
-            # (operator ruling 2026-09-21). `Config.models` carries at
-            # least one entry by construction, so there is always a room
-            # default to record.
-            model_id=cfg.models[0].id,
+            # (operator ruling 2026-09-21): the room's first model, or the
+            # first one an admin offers in a room whose settings name none.
+            model_id=cfg.models[0].id if cfg.models else next(
+                (m.id for m in room_models.enabled_entries(session, cfg)), ""),
             skills=[],
             kind=KIND_CONNECTED,
             cloud_identity=cloud_identity.for_a_new_agent(cfg),
@@ -8311,6 +8639,17 @@ def create_app(
                             )
                         },
                         status_code=503,
+                    )
+                if _spend_limit_reached(session, agent):
+                    return JSONResponse(
+                        {
+                            "error": (
+                                "This agent has reached its monthly spend limit, so its model calls "
+                                "are stopped until the month ends. A room admin can raise the limit "
+                                "under Admin, Usage."
+                            )
+                        },
+                        status_code=429,
                     )
                 return JSONResponse(
                     {"error": "The switchboard did not answer. Try again shortly."},
@@ -11019,7 +11358,7 @@ def create_app(
                 # A moved agent's saved channels stay and still narrow it.
                 every_channel=True,
                 remove_keys=remove_keys,
-                allow_tools=agent.kind == KIND_COMPOSED and agent.archetype != ARCHETYPE_TEAM_GUIDE,
+                allow_tools=owns_repo(agent) and agent.archetype != ARCHETYPE_TEAM_GUIDE,
             )
         except ClientError as exc:
             log.warning("slack app wiring failed for agent %s: %s", agent.name, type(exc).__name__)
@@ -11281,7 +11620,7 @@ def create_app(
                 # instead of a direct Secret write (kobo_api.sero).
                 sero=clients.sero,
                 acting_email=acting_email,
-                allow_tools=agent.kind == KIND_COMPOSED and agent.archetype != ARCHETYPE_TEAM_GUIDE,
+                allow_tools=owns_repo(agent) and agent.archetype != ARCHETYPE_TEAM_GUIDE,
             )
         except ClientError as exc:
             log.warning("slack connect failed: %s", exc)
@@ -15495,10 +15834,27 @@ def build_default_app() -> FastAPI:
     # Built from the MERGED config, same as the engine above — everything
     # downstream of boot sees org values as if they'd always been local.
     clients = Clients.real(config)
+    # A room that delivers agents as folders has no git host. It keeps each
+    # agent's files as a repository of its own (`kobo_api.room_repos`), and the
+    # client answers for those, so every read and edit works as it does on a
+    # host. Folder agents from before this get theirs here.
+    if config.delivery_backend == "directory":
+        from kobo_api.steps import folder_delivery
+
+        kept = room_repos.RoomRepoStore(
+            session_factory, config.workdir / "room-repos", on_push=folder_delivery(config)
+        )
+        clients.github = room_repos.RoomAwareGitHub(clients.github, kept)
+        adopted = room_repos.adopt_folders(session_factory, kept, config.directory_root)
+        if adopted:
+            log.info("kept a repository for %d folder agent(s) that had none", adopted)
     # Who this room lets in, said once at boot (issue #198): the line always,
     # and an ERROR for each way the configuration leaves the room open by
     # accident rather than by choice.
-    regime, problems = config.auth_regime(resolver_configured=clients.groups is not None)
+    # Counted over the lists the People page keeps, when it keeps them.
+    regime, problems = room_people.with_kept(session_factory, config).auth_regime(
+        resolver_configured=clients.groups is not None
+    )
     log.info(regime)
     for problem in problems:
         log.error("auth: %s", problem)
@@ -15506,6 +15862,24 @@ def build_default_app() -> FastAPI:
     # the switchboard (kobo_api.liminal_admin); None keeps grants as pull
     # requests only, and the Connections pane says so.
     clients.liminal_admin = build_liminal_admin(config, clients.cabal)
+    # A standalone agentgateway is driven by writing its config, not by
+    # calling it (`kobo_api.agentgateway_admin`); the room then drives that
+    # gateway through the same interface, and no other.
+    if config.agentgateway_namespace and clients.kubectl is not None:
+        from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
+
+        gateway_file = GatewayFile(
+            clients.kubectl, config.agentgateway_namespace, carrier=config.bab_url,
+            models=bool(config.agentgateway_admin_url),
+        )
+        clients.liminal_admin = AgentGatewayAdmin(gateway_file)
+        # The same gateway for models (`kobo_api.agentgateway_models`): the
+        # room's model gateway client is then the one that writes that file.
+        if config.agentgateway_admin_url:
+            from kobo_api.agentgateway_models import AgentGatewayModels
+
+            clients.models_gateway = AgentGatewayModels(
+                gateway_file, config.agentgateway_admin_url, llm_url=config.models_gateway_url)
     clients.bab = build_bab(config)
     # Boot-time write probe for the Slack token Secret: rotation is the one
     # write whose failure is unrecoverable, and it happens ~12h after boot

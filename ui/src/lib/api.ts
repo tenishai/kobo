@@ -6,6 +6,8 @@
 // some upstream that isn't kobo-api) into an ApiError too, instead of
 // letting a raw SyntaxError leak out of `JSON.parse`.
 
+import type { McpVendor } from "./admin/catalog";
+
 /** Is the agent running right now, from the cluster (kobo_api.health):
  * `down` when its Deployment has fewer available pods than it wants, with
  * the count and the worst container's restarts and wait reason. `null`
@@ -886,6 +888,57 @@ export async function fetchModels(): Promise<ModelsCatalog> {
   return parse<ModelsCatalog>(res);
 }
 
+/** The room's setup form (`GET /api/setup`): whether the room still has no
+ * model, whether this person may give it one, and the places the form
+ * offers. `key` says whether a place takes an API key. */
+export type SetupPlace = {
+  id: string;
+  label: string;
+  address: string;
+  key: "none" | "needed" | "optional";
+  /** Which of the form's two ways the place is behind: a key from a company,
+   * a model server on this machine, or an address the person types. */
+  kind: "key" | "local" | "address";
+  /** How the company's keys begin, and where a person makes one. */
+  key_prefix: string;
+  key_url: string;
+};
+export type SetupState = { needed: boolean; admin: boolean; admin_panel: boolean; places: SetupPlace[]; held?: string[] };
+export type SetupFound = { address: string; host: string; models: string[]; suggested: string | null };
+export type SetupLocal = SetupFound & { id: string; label: string };
+export type SetupDone = { connection: string; offered: string[]; failed: { name: string; reason: string }[] };
+
+export async function fetchSetup(): Promise<SetupState> {
+  const res = await fetch("/api/setup");
+  return parse<SetupState>(res);
+}
+
+/** Ask an address what models it serves. Nothing is kept. */
+export async function findSetupModels(input: { place: string; address: string; key: string }): Promise<SetupFound> {
+  const res = await fetch("/api/setup/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return parse<SetupFound>(res);
+}
+
+/** Look for a model server on the machine the room runs on. */
+export async function lookForLocalModels(): Promise<SetupLocal[]> {
+  const res = await fetch("/api/setup/local");
+  return (await parse<{ found: SetupLocal[] }>(res)).found;
+}
+
+/** Connect the place and offer the chosen models. */
+export async function finishSetup(input: { place: string; address: string; key: string; models: string[] }): Promise<SetupDone> {
+  const res = await fetch("/api/setup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  return parse<SetupDone>(res);
+}
+
 /** `GET /api/guide`: the room's own user guide, every section with its
  * markdown body, in reading order. One packaged source serves this page and
  * the `kobo_guide` MCP tool, so the two never drift. */
@@ -1356,6 +1409,8 @@ export type AdminIntegration = {
   state_detail: string | null;
   credential_ref: string | null;
   spec: {
+    /** An MCP server's whole address, as the room and its gateway call it. */
+    url?: string;
     address?: string; trust?: string; pull_request?: string; ceiling?: string[]; kind?: "org" | "account"; parent?: string; account_id?: string;
     auth?: string; identity?: Record<string, string>;
     /** What the permission service's probe warned of at connect: good, and reaching nothing. */
@@ -1367,6 +1422,8 @@ export type AdminIntegration = {
      * (`identity` or `client_secret`), where the app issues tokens and the server a token is for.
      * Such a row lists no tools: the room never holds one of the app's tokens. */
     sign_in?: string; token_url?: string; resource?: string;
+    /** The vendor a listed connection was made from: its tile and its mark. */
+    catalog?: string;
     /** An MCP server kept to some of the room's groups: only their agents are offered it.
      * Absent when every group's agents are. */
     groups?: string[];
@@ -1591,6 +1648,70 @@ export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
   return parse<AdminMcpSetup>(res);
 }
 
+/** Community skills (`GET /api/admin/skills/community`): the public repositories the room
+ * reads, the skills each holds, and which of them the room's catalog already has. */
+export type CommunitySkill = {
+  id: string;
+  name: string;
+  description: string;
+  /** The skill's folder inside its repository. */
+  path: string;
+  /** What it belongs to there (a plugin, a department), or "". */
+  group: string;
+  license: string;
+  files: number;
+  bytes: number;
+  scripts: number;
+  /** In the room's catalog, from this source. `added_commit` is the version the room holds. */
+  added: boolean;
+  added_commit: string;
+  /** The room's catalog has a skill of this name from somewhere else. */
+  taken: boolean;
+};
+export type CommunitySource = { id: string; spec: string; page: string; commit: string; error: string | null; skills: CommunitySkill[] };
+export type CommunitySkills = { sources: CommunitySource[]; writable: boolean; defaults: string[] };
+export type CommunitySkillPreview = { source: string; path: string; commit: string; text: string; files: string[] };
+
+export async function fetchCommunitySkills(fresh = false): Promise<CommunitySkills> {
+  const res = await fetch(`/api/admin/skills/community${fresh ? "?fresh=true" : ""}`);
+  return parse<CommunitySkills>(res);
+}
+
+export async function saveSkillSources(sources: string[]): Promise<{ sources: string[] }> {
+  const res = await fetch("/api/admin/skills/community/sources", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sources }),
+  });
+  return parse<{ sources: string[] }>(res);
+}
+
+export async function fetchCommunitySkillPreview(source: string, path: string): Promise<CommunitySkillPreview> {
+  const q = new URLSearchParams({ source, path });
+  const res = await fetch(`/api/admin/skills/community/preview?${q.toString()}`);
+  return parse<CommunitySkillPreview>(res);
+}
+
+export async function addCommunitySkill(source: string, path: string): Promise<{ id: string; name: string }> {
+  const res = await fetch("/api/admin/skills/community", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, path }),
+  });
+  return parse<{ id: string; name: string }>(res);
+}
+
+export async function removeCommunitySkill(id: string): Promise<{ id: string; removed: boolean }> {
+  const res = await fetch(`/api/admin/skills/community/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return parse<{ id: string; removed: boolean }>(res);
+}
+
+/** The vendors the Add an integration list offers by name. */
+export async function fetchAdminMcpVendors(): Promise<McpVendor[]> {
+  const res = await fetch("/api/admin/integrations/mcp/vendors");
+  return (await parse<{ vendors: McpVendor[] }>(res)).vendors;
+}
+
 export type GcpSetupRequest = {
   packs: string[];
   mode?: "project" | "parent";
@@ -1782,15 +1903,30 @@ export async function revokeAdminLane(agent: string, integration: string): Promi
   return parse<AdminLane & { outcome: Record<string, string> }>(res);
 }
 
-export type AdminPeople = {
+export type AdminPeopleLists = {
   admin_groups: string[];
   operators: string[];
   reader_groups: string[];
   slack_operators: string[];
 };
 
+/** `kept` is true once the People page has saved the lists: the room keeps
+ * them from then on and no longer reads them from its settings file. */
+export type AdminPeople = AdminPeopleLists & { kept?: boolean; sign_in?: boolean; home_person?: string };
+
 export async function fetchAdminPeople(): Promise<AdminPeople> {
   const res = await fetch("/api/admin/people");
+  return parse<AdminPeople>(res);
+}
+
+/** `PUT /api/admin/people`: the four lists, saved together. A 400 names a
+ * bad entry; a 409 is a save that would take the saver out of the admins. */
+export async function saveAdminPeople(lists: AdminPeopleLists): Promise<AdminPeople> {
+  const res = await fetch("/api/admin/people", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(lists),
+  });
   return parse<AdminPeople>(res);
 }
 

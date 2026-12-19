@@ -1,7 +1,7 @@
 ---
 card: arch-card:kobo-access-control
-updated: 2026-12-08
-anchor: api/kobo_api/iap.py sha=17ba35eadd75fd7602f3be52a91094274904141c
+updated: 2026-12-19
+anchor: api/kobo_api/iap.py sha=5370f64c68d019eca2681588e250e88c38543cb7
 anchor: api/kobo_api/mcp/authz.py sha=1b3ce509ccdf90f75a516a6695f60e9c3284dde1
 anchor: api/kobo_api/sign_in.py sha=5c6d2ac408a30576e6b71a39f0c42c9964c259a5
 ---
@@ -30,3 +30,4 @@ INVARIANTS:
 - Escape hatch: `iap_audience` unset ⇒ every gate allows ("the room trusts its perimeter only when it has one"). Empty `operators` AND `admin_groups` ⇒ four operator gates are open (`_operator_block`, `_admin_operator_block`, `_convert_operator_block`, `_repo_access_operator_block`). Not the group move (it requires `_is_admin` whenever `iap_audience` is set, with no empty-list bypass) and not `_slack_operator_block`, which is keyed on its own list, `slack_operators`.
 CONSUMERS: every route in api/kobo_api/main.py; api/kobo_api/mcp/tools/read.py + write.py (via authz.py); api/kobo_api/mcp/server.py `_KoboTokenVerifier`; tests: test_auth.py (IAP, the OAuth server, MCP JWTs), test_gates.py (every route gate, once, over a route table), test_access.py (visibility, grants, consent, thread privacy).
 GOTCHA: the IAP-off escape hatch also applies to MCP callers, because `room_request` goes through the same gates. A room with MCP enabled but `iap_audience` unset gives every signed-in Workspace user full visibility and owner rights over every agent (read from code, not tested live).
+- A room with no sign-in may name its one person (2026-12-19): `HomePersonMiddleware` (iap.py), registered only when `Config.perimeter` is false and `Config.home_person` is set, puts that address on `request.state.iap_email` for every request, so what needs a person on record (a secret stored under a name, who made an agent) has one. That person runs the room: `main._is_admin_under` counts them an admin, so the admin panel is theirs when it is on, and `bab.push_reviewers` names them to the permission service. A room with a perimeter never registers it and never reads the setting.

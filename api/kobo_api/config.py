@@ -362,9 +362,10 @@ class Config(BaseModel):
     # avatar_location's own "may differ from vertex_location" reasoning.
     name_model: str = "gemini-2.5-flash"
     name_location: str = "us-central1"
+    # An install may write `models: []`: a room with a model gateway and no
+    # model yet, which asks for its first one itself (`kobo_api.room_setup`).
     models: list[ModelChoice] = Field(
         default=[ModelChoice(id="vertex_ai/claude-sonnet-4-5", label="Claude Sonnet 4.5")],
-        min_length=1,
     )
     # skills_repo is the bare repo name (e.g., "skills", not "owner/skills")
     # of the org's skills repo (its own publish pipeline, if any, is what
@@ -403,6 +404,39 @@ class Config(BaseModel):
     delivery_backend: str = "deployed"
     directory_root: str = ""
     directory_reload_url: str = ""
+    # agentgateway as the room's tool gateway (the plan in agora discussion
+    # 76). `agentgateway_url` is the MCP address agents call, written into
+    # each new agent's bundle; an agent signs in with its own service-account
+    # token, read from `AGENTGATEWAY_TOKEN_FILE`. `agentgateway_namespace` is
+    # where a standalone gateway's config lives, as Secrets the room writes
+    # (`kobo_api.agentgateway_admin`); set, the room drives that gateway and
+    # no other. Both empty: the room runs as it does today.
+    agentgateway_url: str = ""
+    agentgateway_namespace: str = ""
+    # The same gateway as the room's model gateway (`kobo_api.agentgateway_models`):
+    # its admin address inside the cluster, where the room reads what was
+    # metered and what each key has spent. Set it with `models_gateway_url`,
+    # the address agents call for models; the room then writes the models and
+    # each agent's key into the gateway's file, and needs no master key.
+    agentgateway_admin_url: str = ""
+    # The name the room reaches the machine it runs on by, when the install has
+    # one (a single-machine install does). With it, the setup form offers the
+    # model servers people run on their own machine (`kobo_api.room_setup`).
+    local_models_host: str = ""
+    # Public repositories whose skills an admin may add to the room's catalog
+    # (`kobo_api.community_skills`): `owner/repo` on GitHub or
+    # `gitlab.com/group/project`, read with no key. What the room starts
+    # with; an admin changes the list on the Skills page and the room then
+    # keeps its own. Empty turns the page's sources off until one is added.
+    skill_sources: list[str] = Field(default_factory=lambda: [
+        "anthropics/skills", "anthropics/knowledge-work-plugins", "anthropics/claude-plugins-official",
+    ])
+    # Where destroy tells the running set an agent is gone: a POST with
+    # `{"name"}`, answered once what ran it has been taken down (its memory
+    # with it). Empty leaves the running set to notice the folder is gone on
+    # its own, which a create under the same name can outrun, and the new
+    # agent then starts on the old one's memory and Secrets.
+    directory_remove_url: str = ""
     # Agent memory replication (resilience arc, Task 14): the object-storage
     # bucket every composed agent's techne database replicates to
     # continuously from birth, under a per-agent prefix (the agent's own
@@ -450,6 +484,12 @@ class Config(BaseModel):
     # "http://agent-{name}.default.svc.cluster.local". None means
     # unconfigured, same as cabal_url.
     agent_endpoint_template: str | None = None
+    # Templates this room used before the one above. The switchboard holds an
+    # address for every agent, and after a change of template those are the old
+    # ones. Naming the old template here lets the room tell its own stale
+    # listings from ones somebody registered by hand, and move only its own
+    # (`kobo_api.directory.keep_reachable`). Empty: nothing is ever moved.
+    agent_endpoint_templates_before: list[str] = Field(default_factory=list)
     # This kobo instance's own reachable base URL (bootstrap CLI / org
     # status consumers, Task 3+) — not org.yaml-settable (ORG_KEYS excludes
     # it), same as workdir/db_url below: it describes *this* machine, not
@@ -509,6 +549,11 @@ class Config(BaseModel):
     sero_url: str = ""
     sero_audience: str = ""
     sero_namespace: str = ""
+    # Where the room reads its own identity token for the lane, when it is
+    # not on a cloud whose metadata server mints one: a service-account token
+    # for `sero_audience`, mounted into the room's pod. Empty: the metadata
+    # server, as before.
+    sero_token_file: str = ""
     # The deploy platform's workload class for a connected agent that has
     # no HTTP port (connected-agents design 2026-09-21): a single-replica
     # workload with no network probes. Empty (the default) means this
@@ -607,6 +652,11 @@ class Config(BaseModel):
     # is on purpose. A room that would boot open WITHOUT it does not boot
     # (`open_room_problem` below).
     allow_unauthenticated: bool = False
+    # The one person a room with no sign-in belongs to (an email-shaped name;
+    # nothing is sent to it). Their name goes on what the room must put under
+    # a person's name: an agent's secrets, who made an agent. Read only when
+    # the room has no perimeter (`kobo_api.iap.HomePersonMiddleware`).
+    home_person: str = ""
     # GitHub App identity kobo authenticates as when deployed (Task 3),
     # instead of borrowing the operator's ambient `gh auth` session
     # (dev's only mode today) — Clients.real() (kobo_api.clients) wires an

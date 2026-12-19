@@ -678,6 +678,7 @@ def run_nightly(app) -> None:
                 return
             _adopt_memory(session, app.state.clients)
             _adopt_ask(session, app.state.clients)
+            _adopt_gateway(session, app.state.config, app.state.clients)
             _sync_context(session, app.state.config, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
@@ -754,6 +755,25 @@ def _adopt_ask(session, clients) -> None:
         return
     if out["turned_on"] or out["failed"]:
         log.warning("ask: turned on for %d agent(s), %d failed", out["turned_on"], out["failed"])
+
+
+def _adopt_gateway(session, config, clients) -> None:
+    """An agent born before the room named its tool gateway is moved onto it
+    (`kobo_api.gateway_block.adopt_gateway`). Fail-soft like the passes around
+    it; deferred import for the same reason."""
+    from kobo_api.gateway_block import adopt_gateway
+
+    github = getattr(clients, "github", None)
+    if github is None or not config.agentgateway_url:
+        return
+    try:
+        out = adopt_gateway(session, config, github)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("gateway: nightly move skipped: %s", exc)
+        return
+    if out["moved"] or out["failed"]:
+        log.warning("gateway: moved %d agent(s) onto the room's gateway, %d failed", out["moved"], out["failed"])
 
 
 def _audit_prune(session, config) -> None:

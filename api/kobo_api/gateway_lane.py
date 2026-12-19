@@ -71,7 +71,7 @@ from sqlalchemy.orm import Session
 from . import delivery
 from .clients import ClientError
 from .composer import update_agent_yaml_allow
-from .kinds import KIND_COMPOSED, KIND_CONNECTED
+from .kinds import KIND_CONNECTED, owns_repo
 from .liminal_admin import ISSUER, GatewayGrant
 from .models import Agent, AgentStatus, GatewayCards, GatewayManaged
 from .repo_lock import repo_write_lock
@@ -600,7 +600,7 @@ def sync_allow(session: Session, clients, *, agent_name: str, patterns: set[str]
     pushed or why it could not be."""
     agent = session.query(Agent).filter_by(name=agent_name).one_or_none()
     github = getattr(clients, "github", None) if clients is not None else None
-    if agent is None or agent.kind != KIND_COMPOSED or not agent.repo_full_name or github is None:
+    if agent is None or not owns_repo(agent) or not agent.repo_full_name or github is None:
         return ""
     if agent.status != AgentStatus.READY:
         return ""
@@ -809,14 +809,35 @@ def _heal_ready_agents(app) -> list[str]:
     return healed
 
 
+# How soon after the worker starts the moved-listings pass first runs.
+FIRST_LISTINGS_PASS_S = 30.0
+
+
 async def heal_loop(app, *, interval_s: float = HEAL_INTERVAL_S) -> None:
     """`heal` over every ready agent, every `interval_s` for the life of the
     process. Sleeps first: the gateway was in step at boot a minute ago as
     often as not, and a restart of either side is caught one interval later."""
     import asyncio
 
+    async def listings_follow_addresses() -> None:
+        # An agent whose address changed is listed where it now answers
+        # (`kobo_api.directory.keep_reachable`). Its own try, like the rest.
+        try:
+            from . import directory
+
+            await asyncio.to_thread(directory.keep_reachable, app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("moved listings pass failed")
+
+    # Not left for the first beat: after an upgrade that moves every agent,
+    # nobody can chat to one until its listing has followed it.
+    await asyncio.sleep(min(interval_s, FIRST_LISTINGS_PASS_S))
+    await listings_follow_addresses()
     while True:
         await asyncio.sleep(interval_s)
+        await listings_follow_addresses()
         try:
             await asyncio.to_thread(_heal_ready_agents, app)
         except asyncio.CancelledError:

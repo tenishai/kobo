@@ -41,9 +41,10 @@ ASK_MIN_RUNTIME = (0, 15, 0)
 
 def writes_bundle(agent) -> bool:
     """Whether the room writes `agent`'s bundle after birth: not for an agent
-    that runs its team's own code, not for one that lives in a folder, and
-    not yet for one the deploy platform runs from a contract
-    (`kobo_api.kinds.writes_after_birth`)."""
+    that runs its team's own code, and not yet for one the deploy platform
+    runs from a contract (`kobo_api.kinds.writes_after_birth`). A folder
+    agent's files are a repository the room keeps (`kobo_api.room_repos`), so
+    the room writes those like any other."""
     return writes_after_birth(agent)
 
 

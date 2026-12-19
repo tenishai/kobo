@@ -389,3 +389,23 @@ class IapMiddleware(BaseHTTPMiddleware):
 
         request.state.iap_email = claims.get("email")
         return await call_next(request)
+
+
+class HomePersonMiddleware(BaseHTTPMiddleware):
+    """A room with no sign-in at all (`Config.perimeter` false) cannot tell
+    its callers apart, and some of what it does still needs a person on
+    record: a secret is stored under someone's name, an agent has someone
+    who made it. An install that has one person (`Config.home_person`, the
+    one who set it up) names them here, and every request is theirs.
+
+    Registered only when the room has no perimeter and names a home person,
+    so it can never stand in for an identity a perimeter would have checked.
+    """
+
+    def __init__(self, app: ASGIApp, *, email: str):
+        super().__init__(app)
+        self._email = email
+
+    async def dispatch(self, request: Request, call_next):
+        request.state.iap_email = self._email
+        return await call_next(request)

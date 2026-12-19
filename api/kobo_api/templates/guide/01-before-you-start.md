@@ -9,6 +9,17 @@ Kobo is an assembly room for agents. You pick who an agent is, give it a name an
 - A group. Agents live under groups from your company directory. You create agents under the groups you belong to, and the room shows them under your email in its bottom left corner. If yours is missing from the list, the create form has a "My group is not listed" option that sends a request to the room's operators.
 - About ten minutes for the first build. Later changes are faster.
 
+## A new room asks for its model first
+
+Agents think with an AI model. The room does not come with one, so it uses yours. A room that has none yet shows one short form on the **Agents** page in place of the list, and only a room admin can fill it in. A room with no sign-in belongs to the person who installed it, and that person is its admin. The form offers two ways:
+
+- **An API key.** A key from Anthropic or OpenAI. Their models run your agents, and the use is billed to your account with them. Paste the key and press **Continue**. The room can tell whose key it is, keeps it safe and never shows it again.
+- **A model you run yourself.** Ollama or LM Studio on the computer the room runs on, which the room finds without being told, or a model server at another address that answers the way OpenAI's does. No account with a model company is needed.
+
+Either way the room then shows the models it found with one already picked. Keep it or choose another and press **Finish**. The model is asked a short question first, and if it does not answer the form says why.
+
+After that the list comes back and you can create your first agent. Anyone who is not an admin sees a note saying the room is not set up yet. To add another model later, an admin opens the same form at **Add a model**, where a company whose key the room already holds does not ask for it again. **Admin, Integrations** and **Admin, Models** hold everything the form set up.
+
 ## What you get
 
 When you create an agent the room:

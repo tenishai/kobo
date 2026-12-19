@@ -2899,6 +2899,15 @@ class KubectlCLI:
                 returncode=exc.returncode, stdout=exc.stdout, stderr=exc.stderr,
             ) from None
 
+    def annotate_pods(self, namespace: str, selector: str, annotations: dict[str, str]) -> None:
+        """Stamp the pods `selector` matches. A changed annotation makes the
+        kubelet refresh a pod's mounted Secrets and ConfigMaps at once, where
+        it otherwise gets to them within a minute or so."""
+        self._runner.run([
+            self._kubectl, "-n", namespace, "annotate", "pods", "-l", selector, "--overwrite",
+            *[f"{key}={value}" for key, value in annotations.items()],
+        ])
+
     def delete_secret(self, namespace: str, name: str) -> None:
         try:
             self._runner.run(
@@ -6071,7 +6080,7 @@ class Clients:
         # `installation_token_provider`'s: kobo_api.sero imports
         # ClientError from this module.
         from kobo_api.room_services import build_room_services
-        from kobo_api.sero import HttpxSeroClient
+        from kobo_api.sero import FileIdentityTokenProvider, HttpxSeroClient
 
         runner = CommandRunner()
         provider = installation_token_provider(config)
@@ -6152,7 +6161,8 @@ class Clients:
             # this workload's own identity, minted per call from the
             # metadata server — nothing configured, nothing stored.
             sero=HttpxSeroClient(
-                config.sero_url, config.sero_audience, config.sero_namespace
+                config.sero_url, config.sero_audience, config.sero_namespace,
+                token_provider=FileIdentityTokenProvider(config.sero_token_file) if config.sero_token_file else None,
             )
             if config.sero_enabled
             else None,

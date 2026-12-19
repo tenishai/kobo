@@ -14,6 +14,7 @@
   import AgentDetail from "./pages/AgentDetail.svelte";
   import Dashboard from "./pages/Dashboard.svelte";
   import GettingStarted from "./pages/GettingStarted.svelte";
+  import Setup from "./pages/Setup.svelte";
   import {
     groupsQuery,
     modelsQuery,
@@ -123,6 +124,8 @@
         <GettingStarted />
       {:else if route.page === "admin"}
         <AdminPanel />
+      {:else if route.page === "setup"}
+        <Setup />
       {:else}
         <!-- Keyed by name: a direct hash edit from one agent's detail page
              to another's (no trip back through the dashboard in between)

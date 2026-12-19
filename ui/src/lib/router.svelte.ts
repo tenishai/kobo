@@ -12,7 +12,8 @@ export type Route =
   | { page: "dashboard" }
   | { page: "agent"; name: string; tab?: string; section?: string }
   | { page: "getting-started"; section?: string }
-  | { page: "admin"; pane?: string; item?: string };
+  | { page: "admin"; pane?: string; item?: string }
+  | { page: "setup" };
 
 const DASHBOARD: Route = { page: "dashboard" };
 
@@ -57,6 +58,11 @@ export function parseHash(hash: string): Route {
       }
     }
     return route;
+  }
+  // `#/setup` is the room's setup form, which the Agents page also shows by
+  // itself while the room has no model.
+  if (segments[0] === "setup" && segments.length === 1) {
+    return { page: "setup" };
   }
   if (segments[0] === "getting-started" && segments.length <= 2) {
     const route: Route = { page: "getting-started" };
@@ -113,6 +119,9 @@ export function formatHash(route: Route): string {
   if (route.page === "getting-started") {
     return route.section ? `#/getting-started/${route.section}` : "#/getting-started";
   }
+  if (route.page === "setup") {
+    return "#/setup";
+  }
   if (route.page === "admin") {
     if (!route.pane) {
       return "#/admin";
@@ -129,7 +138,7 @@ function currentHash(): string {
 
 /** Flat, mutable shape of the live route state (see `route` below). */
 type RouteState = {
-  page: "dashboard" | "agent" | "getting-started" | "admin";
+  page: "dashboard" | "agent" | "getting-started" | "admin" | "setup";
   name: string | null;
   /** The agent page's tab, and the Harness tab's section (or the guide's
    * section on the getting-started page), as written in the hash -- `null`

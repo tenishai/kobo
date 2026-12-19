@@ -136,6 +136,11 @@ class BundleSpec:
     # targets with a token the permission service leases it, narrowed to its
     # own repository set.)
     liminal_url: str = ""
+    # A tool gateway that speaks plain MCP (agentgateway): its address, as
+    # deployed agents reach it. The agent signs in with its own identity
+    # token; like the block above this is a birthright and opens nothing by
+    # itself, since an agent with no grant is offered no tools.
+    agentgateway_url: str = ""
     # One runtime, bundles as artifacts (tenishai/kobo#434): the pointer the pod pulls at
     # start. Set, the Dockerfile is the FROM line alone, replication rides the runtime
     # (`memory_replica_bucket` goes to the pod's env instead of files here), and a dormant
@@ -354,6 +359,12 @@ def colleague_tools_allow(mode: str) -> list[str]:
     return list(_COLLEAGUES_TOOLS_ALLOW)
 
 
+# Where the deploy side mounts the agent's own identity token for the tool
+# gateway: a service-account token for the gateway's audience, kept fresh by
+# the platform.
+AGENTGATEWAY_TOKEN_FILE = "/var/run/secrets/tool-gateway/token"
+
+
 def _tools_block(spec: BundleSpec) -> _FlowDict:
     """The bundle's `tools` block — byte-identical to the pre-existing
     `{provider: none, allow: []}` shape when the switchboard isn't
@@ -416,6 +427,11 @@ def _tools_block(spec: BundleSpec) -> _FlowDict:
             url=_DoubleQuoted(spec.liminal_url),
             token_env=CABAL_COLLEAGUE_TOKEN_ENV,
             exchange_url=_DoubleQuoted(spec.cabal_url),
+        )
+    if spec.agentgateway_url:
+        block["gateway"] = _FlowDict(
+            url=_DoubleQuoted(spec.agentgateway_url),
+            token_file=AGENTGATEWAY_TOKEN_FILE,
         )
     block["allow"] = _FlowList(allow + slack_allow)
     return block
@@ -1475,6 +1491,40 @@ def update_agent_yaml_allow(bundle_dir: Path, *, entries: list[str], remove: lis
     if not missing and len(kept) == len(allow):
         return False
     tools["allow"] = [*kept, *missing]
+    _splice_tools_section(agent_yaml_path, text, tools)
+    return True
+
+
+def update_agent_yaml_gateway(bundle_dir: Path, *, agentgateway_url: str, keep_liminal: bool) -> bool:
+    """Make an already-composed `bundle_dir/agent.yaml` reach tools through
+    the room's gateway: its `tools.gateway` block becomes the room's, and the
+    block of the gateway before it (`tools.liminal`) is taken out unless the
+    room still names that one too (`keep_liminal`). Returns whether the file
+    changed; nothing else in the tools block moves, the allow list included.
+    Raises `ClientError` when the file is missing, does not parse, or has no
+    tools section."""
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+    except OSError as exc:
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict):
+        raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    tools = data["tools"]
+    wanted = {"url": agentgateway_url, "token_file": AGENTGATEWAY_TOKEN_FILE}
+    changed = False
+    if tools.get("gateway") != wanted:
+        tools["gateway"] = wanted
+        changed = True
+    if not keep_liminal and "liminal" in tools:
+        del tools["liminal"]
+        changed = True
+    if not changed:
+        return False
     _splice_tools_section(agent_yaml_path, text, tools)
     return True
 

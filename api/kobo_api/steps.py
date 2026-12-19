@@ -52,6 +52,7 @@ from kobo_api import (
     gateway_lane,
     github_access,
     room_notes,
+    room_repos,
     spend_limits,
 )
 from kobo_api.agent_ask import may_ask
@@ -1030,6 +1031,7 @@ class RepoStep:
             # field docstring).
             memory_replica_bucket=config.memory_replica_bucket,
             liminal_url=config.liminal_url,
+            agentgateway_url=config.agentgateway_url,
             # The repository this step is about to create, named in self.md.
             repo=repo,
             # Archetype marker (team-guide spec 2026-09-14, Task 2b): the
@@ -1055,33 +1057,7 @@ class RepoStep:
         shutil.rmtree(compose_dir, ignore_errors=True)
         compose(spec, compose_dir)
         _write_starter_guardrails(compose_dir / "bundle", starter)
-        # Born with memory in conversation (2026-12-08) when the room can
-        # read off the runtime that it keeps it: the switches and the two
-        # tools go into the first push, so nobody presses anything after.
-        # A team guide is left out, and so is a runtime pinned by digest
-        # alone, whose version the room cannot read.
-        born_with_memory = takes_memory_by_default(agent, spec.runtime_image)
-        # And with its owner named as who it keeps things in mind for, where
-        # the runtime reads that (`agent_memory.named_people`).
-        born_people = people_for(ctx.session, agent, spec.runtime_image) if born_with_memory else None
-        if born_with_memory:
-            update_agent_yaml_memory(compose_dir / "bundle", on=True, people=born_people)
-        # And able to stop and ask a person a question, where the room can
-        # read off the runtime that it has the tool. Never on a runtime it
-        # cannot read: an older one refuses to start on a bundle naming it.
-        born_asking = may_ask(agent, spec.runtime_image)
-        if born_asking:
-            update_agent_yaml_ask(compose_dir / "bundle", on=True)
-        # And with a long task bounded, where the room knows its model's
-        # limit and the runtime trims (`kobo_api.context_use`). A model
-        # gateway that does not answer just now costs the birth nothing:
-        # the nightly pass writes the bounds.
-        born_bounded = context_use.plan_for(
-            agent, context_use.room_percent(ctx.session),
-            context_use.read_sizes(ctx.session, config, ctx.clients), runtime_image=spec.runtime_image,
-        ).limits
-        if born_bounded is not None:
-            update_agent_yaml_context(compose_dir / "bundle", limits=born_bounded)
+        born = _write_born_switches(ctx, agent, spec.runtime_image, compose_dir / "bundle")
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1110,11 +1086,7 @@ class RepoStep:
         # compose wrote carries `spec.runtime_image` on its FROM line, and
         # the Harness page compares that fact with the room's pin.
         agent.built_runtime_image = spec.runtime_image
-        agent.memory_on = born_with_memory
-        agent.asks_people = born_asking
-        agent.context_written = context_use.record(born_bounded)
-        if born_people is not None:
-            agent.memory_people = people_record(born_people)
+        born.record_on(agent)
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
         ctx.session.commit()
@@ -1124,6 +1096,55 @@ class RepoStep:
             # registry before the deploy platform's first roll, which the next steps start.
             delivery.publish(compose_dir, agent.name, head_sha=github.local_head(compose_dir) or "")
         return f"created {repo}"
+
+
+@dataclass
+class _Born:
+    """What an agent's first bundle was written with, to record on its row."""
+
+    memory: bool
+    people: list | None
+    asking: bool
+    bounded: object
+
+    def record_on(self, agent) -> None:
+        agent.memory_on = self.memory
+        agent.asks_people = self.asking
+        agent.context_written = context_use.record(self.bounded)
+        if self.people is not None:
+            agent.memory_people = people_record(self.people)
+
+
+def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) -> _Born:
+    """Write into a just-composed bundle what an agent is born with, the same
+    for an agent with a repository on a host and one the room keeps the files
+    of: the switches and tools go into the first version, so nobody presses
+    anything after.
+
+    Memory in conversation (2026-12-08) when the room can read off the
+    runtime that it keeps it; a team guide is left out, and so is a runtime
+    whose version the room cannot read. Its owner named as who it keeps
+    things in mind for, where the runtime reads that
+    (`agent_memory.named_people`). The tool that stops and asks a person,
+    where the room can read off the runtime that it has it: an older runtime
+    refuses to start on a bundle naming it. A long task bounded, where the
+    room knows its model's limit and the runtime trims
+    (`kobo_api.context_use`); a model gateway that does not answer just now
+    costs the birth nothing, the nightly pass writes the bounds."""
+    memory = takes_memory_by_default(agent, runtime_image)
+    people = people_for(ctx.session, agent, runtime_image) if memory else None
+    if memory:
+        update_agent_yaml_memory(bundle_dir, on=True, people=people)
+    asking = may_ask(agent, runtime_image)
+    if asking:
+        update_agent_yaml_ask(bundle_dir, on=True)
+    bounded = context_use.plan_for(
+        agent, context_use.room_percent(ctx.session),
+        context_use.read_sizes(ctx.session, ctx.config, ctx.clients), runtime_image=runtime_image,
+    ).limits
+    if bounded is not None:
+        update_agent_yaml_context(bundle_dir, limits=bounded)
+    return _Born(memory=memory, people=people, asking=asking, bounded=bounded)
 
 
 def agent_directory(config: Config, name: str) -> Path:
@@ -1139,6 +1160,63 @@ def agent_directory(config: Config, name: str) -> Path:
 
 
 READY_MARKER = ".ready"
+
+
+def place_agent_folder(config: Config, name: str, tree: Path) -> Path:
+    """Put `tree` at `<directory_root>/<name>/` in one rename: copy beside the
+    target, swap, drop the old folder. A watcher sees either the previous
+    complete folder or the new complete one, never a partial write."""
+    target = agent_directory(config, name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    incoming = target.parent / f".{name}.incoming"
+    shutil.rmtree(incoming, ignore_errors=True)
+    shutil.copytree(tree, incoming, ignore=shutil.ignore_patterns(".git"))
+    previous = target.parent / f".{name}.previous"
+    shutil.rmtree(previous, ignore_errors=True)
+    if target.exists():
+        os.replace(target, previous)
+    os.replace(incoming, target)
+    shutil.rmtree(previous, ignore_errors=True)
+    return target
+
+
+def load_agent_folder(config: Config, name: str) -> str:
+    """Tell the running set there is a new or changed folder for `name`: one
+    POST to `directory_reload_url`, or the `.ready` marker without one."""
+    target = agent_directory(config, name)
+    if not target.is_dir():
+        raise RuntimeError(f"nothing to load: {target} is not a folder")
+    if config.directory_reload_url:
+        try:
+            resp = httpx.post(
+                config.directory_reload_url,
+                json={"name": name, "path": str(target)},
+                timeout=httpx.Timeout(30.0, connect=5.0),
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"the running set did not answer the reload: {exc}") from exc
+        if resp.status_code >= 300:
+            raise RuntimeError(
+                f"the running set refused the reload ({resp.status_code}): {resp.text[:200]}"
+            )
+        return f"running set told to load {name}"
+    (target / READY_MARKER).write_text(datetime.now(UTC).isoformat())
+    return f"no reload URL configured; wrote {READY_MARKER} in {target} for a watcher"
+
+
+def folder_delivery(config: Config):
+    """What a push to a room-kept repository does for a folder agent: the
+    new tree goes into its folder and the running set is told to load it."""
+
+    def deliver(repo: str, tree: Path) -> None:
+        name = room_repos.agent_of(repo)
+        place_agent_folder(config, name, tree)
+        try:
+            load_agent_folder(config, name)
+        except RuntimeError as exc:
+            raise ClientError(str(exc)) from exc
+
+    return deliver
 
 
 class ComposeDirectoryStep:
@@ -1181,6 +1259,7 @@ class ComposeDirectoryStep:
             colleagues=_colleague_roster(ctx.session, agent),
             memory_replica_bucket=config.memory_replica_bucket,
             liminal_url=config.liminal_url,
+            agentgateway_url=config.agentgateway_url,
             archetype=agent.archetype,
             colleague_mode=effective_colleague_mode(agent.colleague_mode),
             # The room's model gateway (kobo#390): on, the model block points
@@ -1194,23 +1273,28 @@ class ComposeDirectoryStep:
         _write_starter_guardrails(compose_dir / "bundle", starter)
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
+        born = _write_born_switches(ctx, agent, spec.runtime_image, compose_dir / "bundle")
+        born.record_on(agent)
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")
+        # The deploy contract, as a repository agent carries it: the running
+        # set reads its env and the Secrets the pod takes from here, and the
+        # Secrets tab edits it.
+        contract = compose_dir / "gojira.yaml"
+        if not contract.exists():
+            contract.write_text("{}\n")
+        _update_gojira_yaml(contract, agent, config)
 
-        # Into place in one rename: copy beside the target, swap, drop the old
-        # folder. A watcher sees either the previous complete folder or the
-        # new complete one, never a partial write.
-        target.parent.mkdir(parents=True, exist_ok=True)
-        incoming = target.parent / f".{agent.name}.incoming"
-        shutil.rmtree(incoming, ignore_errors=True)
-        shutil.copytree(compose_dir, incoming)
-        previous = target.parent / f".{agent.name}.previous"
-        shutil.rmtree(previous, ignore_errors=True)
-        if target.exists():
-            os.replace(target, previous)
-        os.replace(incoming, target)
-        shutil.rmtree(previous, ignore_errors=True)
+        place_agent_folder(config, agent.name, compose_dir)
+        # The agent's files, kept by the room as a repository of its own
+        # (`kobo_api.room_repos`): what every later read and edit clones. A
+        # retry starts it again from this compose, as it does the folder.
+        repos = getattr(ctx.clients.github, "room_repos", None)
+        if repos is not None:
+            repo = room_repos.repo_name(agent.name)
+            repos.create_from_dir(repo, compose_dir, delivered=True, session=ctx.session)
+            agent.repo_full_name = repo
         # Same fact RepoStep records: what the composed Dockerfile builds on.
         agent.built_runtime_image = spec.runtime_image
         return f"composed into {target}"
@@ -1228,26 +1312,47 @@ class LoadStep:
     label = "Load into the running set"
 
     def run(self, ctx: Ctx) -> str:
-        config = ctx.config
-        target = agent_directory(config, ctx.agent.name)
-        if not target.is_dir():
-            raise RuntimeError(f"nothing to load: {target} is not a folder")
-        if config.directory_reload_url:
-            try:
-                resp = httpx.post(
-                    config.directory_reload_url,
-                    json={"name": ctx.agent.name, "path": str(target)},
-                    timeout=httpx.Timeout(30.0, connect=5.0),
-                )
-            except httpx.HTTPError as exc:
-                raise RuntimeError(f"the running set did not answer the reload: {exc}") from exc
-            if resp.status_code >= 300:
-                raise RuntimeError(
-                    f"the running set refused the reload ({resp.status_code}): {resp.text[:200]}"
-                )
-            return f"running set told to load {ctx.agent.name}"
-        (target / READY_MARKER).write_text(datetime.now(UTC).isoformat())
-        return f"no reload URL configured; wrote {READY_MARKER} in {target} for a watcher"
+        return load_agent_folder(ctx.config, ctx.agent.name)
+
+
+class DirectoryWireStep:
+    """WireStep's counterpart for a folder agent: hands the agent what its
+    contract names. Today that is the colleague pass, the Secret
+    `<name>-cabal` in the agent's namespace, which the pod reads as
+    `CABAL_COLLEAGUE_TOKEN`: without it the agent cannot ask a colleague or
+    trade for a tool gateway token. Runs after `LoadStep`, because the
+    running set makes the namespace the Secret goes into; the pod waits for
+    the Secret its contract names and starts once it is there."""
+
+    name = "wire"
+    label = "Deploy wiring"
+
+    def run(self, ctx: Ctx) -> str:
+        agent, config = ctx.agent, ctx.config
+        issued: dict[str, dict[str, str]] = {}
+        handed: list[str] = []
+        if cabal_enabled(config) and ctx.clients.cabal is not None:
+            issued.update(deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, agent, ctx.clients.sero))
+            handed.append("colleague pass")
+        # The agent's own key for the room's model gateway (kobo#390), the
+        # same way and for the same models as WireStep hands a repository agent.
+        if gateway_on(config) and ctx.clients.models_gateway is not None:
+            issued.update(deliver_models_key(
+                ctx.clients, config, agent,
+                models=key_models(
+                    _offered_entries(ctx.session, config), _integration_rows(ctx.session),
+                    _model_entries(ctx.session), agent.model_id,
+                ),
+                acting_email=agent.created_by,
+                spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
+            ))
+            handed.append("model key")
+        if not handed:
+            return "nothing to hand over"
+        # A pod that had already started (a retry, a repair) holds what these
+        # just took back: restart it onto the new ones.
+        delivery.restart_onto(ctx.clients.kubectl, agent.name, issued)
+        return " and ".join(handed) + " delivered"
 
 
 # --- The contract backend (issue #655): an agent with no repository ----------
@@ -2232,7 +2337,9 @@ def _set_service_account_and_model_env(data: dict, agent, config) -> None:
     data["service_account"] = f"agent-{agent.name}"
     through_gateway = gateway_on(config)
     model_env: dict[str, str] = {}
-    if not through_gateway:
+    # A folder agent reaches its model with the key the running set hands
+    # it, not through a cloud project: the two Vertex names would be noise.
+    if not through_gateway and not is_directory(agent):
         model_env = {
             "VERTEXAI_PROJECT": config.vertex_project,
             # Model-specific Vertex location (Gemini-3.1-Pro-Preview arc): this

@@ -117,10 +117,12 @@ def mcp_connection(*, name: str, address: str, owner: str, sign_in: str = MCP_SI
     A fixed token goes as it always has (`credential: {"token"}`, no `sign_in`, so a
     service that predates the other two reads it the same). An app that issues its own
     tokens adds `sign_in`, `token_url` (where the service asks for a token) and
-    `resource` (the server a token is for: the address the gateway calls, `/mcp`
-    included); `identity` carries no credential at all, which the service requires,
+    `resource` (the server a token is for: the address the gateway calls, exactly
+    as the admin gave it); `identity` carries no credential at all, which the service requires,
     and `client_secret` carries `{"client_id", "client_secret"}`."""
-    spec = {"name": name, "address": address, "owner": owner}
+    # `url` is the address as it is called, whole. `address` stays for a service
+    # that predates it, which read it as the address without its last `/mcp`.
+    spec = {"name": name, "address": address, "owner": owner, "url": address}
     if sign_in not in MCP_APP_SIGN_INS:
         return spec, {"token": token}
     spec.update(sign_in=sign_in, token_url=token_url, resource=resource)
@@ -182,6 +184,10 @@ class HttpxBabClient:
 
     def put_topology(self, agents: list[dict], actor: str) -> dict:
         return self._call("PUT", "/topology", actor, json={"agents": agents}, what="the topology")
+
+    def put_reviewers(self, admins: list[str], security: list[str], actor: str) -> dict:
+        return self._call("PUT", "/reviewers", actor, json={"admins": admins, "security": security},
+                          what="who decides in this room")
 
     def request(self, agent: str, integration: str, permissions: list[str], note: str | None, actor: str) -> dict:
         body = {"agent": agent, "integration": integration, "permissions": permissions, "note": note}
@@ -407,6 +413,31 @@ def topology_agent(agent) -> dict:
         "name": agent.name, "team": agent.group_name or "shared",
         "namespace": agent.name, "service_account": f"agent-{agent.name}",
     }
+
+
+def push_reviewers(bab: BabClient, config, actor: str) -> dict | None:
+    """Tell the permission service who runs this room: its operators, and the
+    home person of a room with no sign-in, as the people who may connect a
+    vendor and decide a request. For a room with no
+    directory, where nothing else could tell it. Never raises: a service that
+    reads those teams from a directory refuses this, and that is its answer,
+    not a failure; one that does not know the call yet is an older one."""
+    put = getattr(bab, "put_reviewers", None)
+    if put is None:
+        return None
+    named = {o.strip().lower() for o in config.operators if o.strip()}
+    # A room with no sign-in is run by its home person (`main._is_admin_under`).
+    home = (getattr(config, "home_person", "") or "").strip().lower()
+    if home and not config.perimeter:
+        named.add(home)
+    people = sorted(named)
+    try:
+        out = put(people, people, actor)
+    except ClientError as exc:
+        log.info("the permission service keeps its own admin list: %s", exc)
+        return None
+    log.info("bab reviewers pushed: %s", out)
+    return out
 
 
 def push_topology(bab: BabClient, agents, actor: str) -> dict | None:
@@ -903,17 +934,18 @@ def agent_connections(bab: BabClient, agents: list[dict], actor: str, *, now: da
 __all__ = [
     "A2A_ASK",
     "AGENTS_VENDOR",
-    "agent_access_summary",
-    "agent_connections",
     "ROOM_ACTOR",
     "TOKEN_ENV",
     "BabClient",
     "HttpxBabClient",
     "actor_for",
+    "agent_access_summary",
+    "agent_connections",
     "all_permissions",
     "build_bab",
+    "child_every",
     "child_id",
-    "child_every", "child_repositories",
+    "child_repositories",
     "ensure_agent_integrations",
     "last_failures",
     "picker",
