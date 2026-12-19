@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.111] - 2026-12-19
+
 ### Fixed
 
 - **A contract agent's page no longer asks GitHub about a repository it does not have.** An agent
