@@ -45,8 +45,10 @@
   const matches = $derived(rows.filter(({ source, skill }) => {
     if (from && source.id !== from) return false;
     if (only === "added" && !skill.added) return false;
-    const q = search.trim().toLowerCase();
-    return !q || skill.name.toLowerCase().includes(q) || skill.description.toLowerCase().includes(q) || skill.group.toLowerCase().includes(q);
+    // Every word typed has to be somewhere in the skill's name, group or description.
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+    const text = `${skill.name} ${skill.group} ${skill.description}`.toLowerCase();
+    return words.every((w) => text.includes(w));
   }).sort((a, b) => a.skill.name.localeCompare(b.skill.name, undefined, { sensitivity: "base" })));
   const shown = $derived(showAll ? matches : matches.slice(0, MOST));
 
@@ -311,10 +313,16 @@
     color: var(--ok);
   }
 
+  /* Two lines say what a skill is for; Preview has the rest. */
   .skills__desc {
+    display: -webkit-box;
     margin: 0.2rem 0;
+    overflow: hidden;
     color: var(--ink);
     font-size: 0.9rem;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .skills__meta {
