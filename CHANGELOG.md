@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.108] - 2026-12-19
+
 ### Added
 
 - **Who runs the room is edited on the People page.** Admin groups, operators, reader groups
