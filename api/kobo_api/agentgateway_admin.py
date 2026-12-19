@@ -14,9 +14,13 @@ Where things live, all in the gateway's namespace, all written by the room:
   room was given them. The gateway never reads it; it is what the file is
   written from, and it survives a restart of the room.
 - Secret `agentgateway-config`, key `config.yaml`: the file the gateway runs.
-- Secret `agentgateway-tokens`: one key per target, the token the gateway
-  sends that server. The gateway watches these files, so a new token is in
-  use without a restart.
+
+The gateway holds no credential. A connected server is reached through the
+permission service: the target's address is the service's own
+`/mcp/<integration>`, the gateway forwards the agent's token to it, and the
+service leases the agent the connection's credential and sends the call on
+(bab's `mcp_proxy`). So a credential is kept in one place, and a token that is
+replaced there is in use on the next call.
 
 How the room's words map onto the gateway's:
 
@@ -49,18 +53,16 @@ log = logging.getLogger(__name__)
 
 STATE_SECRET = "agentgateway-room"
 CONFIG_SECRET = "agentgateway-config"
-TOKENS_SECRET = "agentgateway-tokens"
 STATE_KEY = "state.json"
 CONFIG_KEY = "config.yaml"
-# Where the gateway's Deployment mounts the three things it reads.
-TOKENS_DIR = "/tokens"
+# Where the gateway's Deployment mounts the cluster's signing keys.
 JWKS_FILE = "/jwks/jwks.json"
 PORT = 3000
 AUDIENCE = "agentgateway"
 ISSUER = "https://kubernetes.default.svc.cluster.local"
-# A target with no token yet still needs a file to name; the gateway sends this and the server refuses it.
-NO_TOKEN = "not-set"
 MCP_SUFFIX = "/mcp"
+# A connected server's target is named `<integration>-mcp` (`admin_integrations.mcp_target_name`).
+TARGET_SUFFIX = "-mcp"
 
 
 def subject(agent: str) -> str:
@@ -93,7 +95,19 @@ def rules_for(grant: dict[str, Any], targets: dict[str, dict[str, Any]]) -> list
     return rules
 
 
-def render(state: dict[str, Any], *, issuer: str = ISSUER, audience: str = AUDIENCE) -> str:
+def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
+    """One `mcp.targets[]` entry. With a permission service to carry the call
+    (`carrier`, its base URL), the target is the service's own address for the
+    connection and the gateway passes the agent's token on to it; without one,
+    the server's own address, with no credential (a server that needs none)."""
+    integration = name.removesuffix(TARGET_SUFFIX)
+    if carrier:
+        return {"name": name, "mcp": {"host": f"{carrier.rstrip('/')}{MCP_SUFFIX}/{integration}"},
+                "policies": {"backendAuth": {"passthrough": {}}}}
+    return {"name": name, "mcp": {"host": _mcp_address(spec.get("address") or "")}}
+
+
+def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, audience: str = AUDIENCE) -> str:
     """The gateway's whole config file for `state`."""
     targets: dict[str, dict[str, Any]] = state.get("targets") or {}
     rules = [rule for grant in sorted(state.get("grants") or [], key=lambda g: g["persona"])
@@ -110,14 +124,7 @@ def render(state: dict[str, Any], *, issuer: str = ISSUER, audience: str = AUDIE
                 # No rule at all would allow everything, so a room with no grants says "nobody".
                 "mcpAuthorization": {"rules": rules or ["false"]},
             },
-            "targets": [
-                {
-                    "name": name,
-                    "mcp": {"host": _mcp_address(targets[name].get("address") or "")},
-                    "policies": {"backendAuth": {"key": {"file": f"{TOKENS_DIR}/{name}"}}},
-                }
-                for name in sorted(targets)
-            ],
+            "targets": [_target(name, targets[name], carrier) for name in sorted(targets)],
         }
     }
     return "# Written by the room (kobo_api.agentgateway_admin). Changes made here are overwritten.\n" + yaml.safe_dump(
@@ -133,9 +140,11 @@ def _mcp_address(address: str) -> str:
 class AgentGatewayAdmin:
     """`LiminalAdminClient`, answered for agentgateway standalone."""
 
-    def __init__(self, kubectl: KubectlClient, namespace: str):
+    def __init__(self, kubectl: KubectlClient, namespace: str, *, carrier: str = ""):
         self._kubectl = kubectl
         self._namespace = namespace
+        # The permission service's base URL: what carries a call to a connected server.
+        self._carrier = carrier
         self._lock = threading.Lock()
 
     # ---- state ------------------------------------------------------------
@@ -157,11 +166,7 @@ class AgentGatewayAdmin:
         first: a room that stops between the two writes the file again on its
         next change, and nothing it was told is lost."""
         self._kubectl.apply_secret(self._namespace, STATE_SECRET, {STATE_KEY: json.dumps(state, sort_keys=True)})
-        tokens = self._kubectl.secret_literals(self._namespace, TOKENS_SECRET, missing_ok=True)
-        wanted = {name: tokens.get(name) or NO_TOKEN for name in state["targets"]}
-        if wanted != tokens:
-            self._kubectl.apply_secret(self._namespace, TOKENS_SECRET, wanted or {"none": NO_TOKEN})
-        self._kubectl.apply_secret(self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state)})
+        self._kubectl.apply_secret(self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state, carrier=self._carrier)})
 
     # ---- what the room asks ------------------------------------------------
 
@@ -211,15 +216,6 @@ class AgentGatewayAdmin:
             del state["targets"][name]
             self._write(state)
         return {"removed": name}
-
-    def put_token(self, name: str, token: str) -> None:
-        """The token the gateway sends target `name`. Kept only in the
-        gateway's namespace, as a file the gateway watches."""
-        with self._lock:
-            tokens = self._kubectl.secret_literals(self._namespace, TOKENS_SECRET, missing_ok=True)
-            tokens.pop("none", None)
-            tokens[name] = token
-            self._kubectl.apply_secret(self._namespace, TOKENS_SECRET, tokens)
 
     def cards(self) -> list[dict]:
         """agentgateway has no handlers of its own: every tool comes from a

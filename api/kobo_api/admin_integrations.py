@@ -2342,11 +2342,6 @@ def _connect_mcp_server(
                                           detail=f"{detail}; the permission service refused: {exc}")
         return row
     gateway_lane.remember_server(session, row.id)
-    # A gateway configured by file sends each server a token it reads from
-    # a file of its own (`kobo_api.agentgateway_admin`): hand it this one.
-    admin = getattr(clients, "liminal_admin", None) if clients is not None else None
-    if hasattr(admin, "put_token"):
-        admin.put_token(mcp_target_name(row.id), token)
     detail += ("; the permission service keeps the token, and agents may ask to use its read tools"
                + (" or every tool" if writes else "")) + _offered_sentence(groups or [])
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor, label=name)
