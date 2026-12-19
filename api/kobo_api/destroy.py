@@ -70,7 +70,7 @@ from kobo_api.models import (
 from kobo_api.pairs import sync_dispatch_pairs_best_effort
 from kobo_api.provisioner import _get_or_create_step, _Heartbeat
 from kobo_api.room_credentials import SLACK_NOT_SET_UP, slack_client
-from kobo_api.steps import refresh_colleague_rosters
+from kobo_api.steps import ask_running_set, refresh_colleague_rosters
 
 if TYPE_CHECKING:
     from kobo_api.clients import Clients
@@ -907,10 +907,7 @@ def _destroy_files(ctx: DestroyCtx) -> str:
     # must not find the old agent's namespace, memory or Secrets.
     if ctx.config.directory_remove_url:
         try:
-            resp = httpx.post(
-                ctx.config.directory_remove_url, json={"name": ctx.agent.name},
-                timeout=httpx.Timeout(180.0, connect=5.0),
-            )
+            resp = ask_running_set(ctx.config.directory_remove_url, {"name": ctx.agent.name}, wait_s=180.0)
         except httpx.HTTPError as exc:
             raise RuntimeError(f"the running set did not answer the removal: {exc}") from exc
         if resp.status_code >= 300:

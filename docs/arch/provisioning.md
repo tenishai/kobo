@@ -2,7 +2,7 @@
 card: arch-card:kobo-provisioning
 updated: 2026-12-19
 anchor: api/kobo_api/provisioner.py sha=14440c4b7b7c4708de710db22db57cc13edf5bac
-anchor: api/kobo_api/steps.py sha=1b564d578407e91af6493b13c0861e88aed12e9c
+anchor: api/kobo_api/steps.py sha=106a937fa0b1d48a55d617668338a95638930c01
 ---
 # provisioning — the Create → running-agent step engine
 
@@ -39,3 +39,4 @@ API: `run_pipeline(session_factory, agent_id, *, config, clients, steps) -> Thre
 
 2026-12-02: after the capability line, `HelloStep` hands a room-built agent its two room notes (`room_notes.deliver`: `access.md` from the permission service's grants, `room.md` from the packaged text), over the same knowledge lane as the self.md redelivery and never into the repository; a miss is logged and the worker's `room_notes.keep_loop` sends them. `RepoStep` names the repository in self.md (`BundleSpec.repo`), and `_render_self_md` passes the row's repository and skills.
 - Folder agents at parity (2026-12-19): `DIRECTORY_PIPELINE` gains `DirectoryWireStep` after `LoadStep`. It hands the agent what its contract names, as Secrets in the agent's own namespace (which the running set made at load): the colleague pass, and the agent's key for the room's model gateway when there is one; a pod already started is restarted onto them. `_write_born_switches` is now the one place a just-composed bundle gets what an agent is born with (memory, the people it keeps things in mind for, `ask.person`, a bounded long task), shared by `RepoStep` and `ComposeDirectoryStep`, and `_Born.record_on` records it on the row. `place_agent_folder` swaps `<directory_root>/<name>/` in one rename, `load_agent_folder` tells the running set, and `folder_delivery(config)` is what a push to a room-kept repository (`kobo_api.room_repos`) does for a folder agent, so an edit made after create reaches it the same way as the first version.
+- The running set's hook is asked through `steps.ask_running_set` (2026-12-19, used by `load_agent_folder` and destroy's removal): a connection that could not be made is tried again, `RUNNING_SET_TRIES` times `RUNNING_SET_PAUSE_S` apart, because a running set that has just restarted refuses for a moment and nothing was sent; an answer, or a request that was sent and then lost, is never repeated. Create also refuses a folder agent's name when a namespace of that name exists (`main._namespace_taken_block(cluster_optional=True)`): the running set gives each folder agent a namespace of its own name; a folder room with no cluster to ask makes the agent.

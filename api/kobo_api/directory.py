@@ -217,7 +217,7 @@ def keep_connected(app) -> None:
         log.info("listed %s on the switchboard: its code answers", name)
 
 
-def keep_reachable(app) -> None:
+def keep_reachable(app) -> int:
     """One pass over every ready agent the room made: move the listing of one
     whose address changed with the room's template. The address is the
     template with the agent's name in it, so a room whose template changes
@@ -235,7 +235,10 @@ def keep_reachable(app) -> None:
     it answers at the new address, with the card it serves there, so a
     listing never moves somewhere nothing lives. An agent that runs its
     team's own code is `keep_connected`'s. Best effort, one agent at a time;
-    the worker runs it shortly after it starts and on its five-minute beat."""
+    the worker runs it shortly after it starts and on its five-minute beat.
+    Returns how many of the room's listings still sit at an earlier address
+    (the agent does not answer at the new one yet, or the switchboard would
+    not take the move), so the worker can come back sooner than its beat."""
     from kobo_api.kinds import KIND_CONNECTED
     from kobo_api.models import Agent, AgentStatus
 
@@ -243,16 +246,17 @@ def keep_reachable(app) -> None:
     cabal = getattr(clients, "cabal", None)
     before = [t for t in cfg.agent_endpoint_templates_before if t]
     if cabal is None or not cabal_enabled(cfg) or not cfg.agent_endpoint_template or not before:
-        return
+        return 0
     with app.state.session_factory() as session:
         mine = {a.name for a in session.query(Agent).filter(Agent.status == AgentStatus.READY, Agent.kind != KIND_CONNECTED)}
     if not mine:
-        return
+        return 0
     try:
         entries = cabal.list_agents()
     except (ClientError, httpx.HTTPError) as exc:
         log.warning("the switchboard could not be asked what it lists: %s", exc)
-        return
+        return 0
+    waiting = 0
     for entry in entries:
         name = entry.get("name")
         if name not in mine or entry.get("status") != "active" or entry.get("kind") != ROOM_ENTRY_KIND:
@@ -260,18 +264,21 @@ def keep_reachable(app) -> None:
         try:
             expected = _endpoint(cfg, name)
         except ClientError:
-            return
+            return waiting
         if entry.get("endpoint") == expected or entry.get("endpoint") not in _formatted(before, name):
             continue
         card = served_card(cfg, name)
         if card is None:
+            waiting += 1
             continue
         try:
             cabal.graduate(name, endpoint=expected, audience=name, card=card)
         except ClientError as exc:
             log.warning("could not move %s's listing on the switchboard: %s", name, exc)
+            waiting += 1
             continue
         log.info("moved %s's listing on the switchboard from %s to %s: it answers there", name, entry.get("endpoint"), expected)
+    return waiting
 
 
 def _formatted(templates: list[str], name: str) -> set[str]:

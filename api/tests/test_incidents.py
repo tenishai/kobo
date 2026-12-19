@@ -312,6 +312,28 @@ def test_create_refuses_a_name_whose_namespace_already_exists(
     session.close()
 
 
+def test_a_folder_agent_cannot_take_the_name_of_a_namespace_that_is_already_there(
+    session_factory__api_agents, config__api_agents, clients, tmp_path
+):
+    """Found on a single-machine install (2026-12-19): the running set gives each folder
+    agent a namespace of its own name, and the room asked the cluster nothing in folder
+    mode, so an agent named after one of the install's own namespaces moved into it and
+    took it down when destroyed. A name whose namespace exists is refused there too. A
+    folder room with no cluster to ask (a laptop) still makes the agent."""
+    cfg = config__api_agents.model_copy(update={"delivery_backend": "directory", "directory_root": str(tmp_path / "agents")})
+    clients.kubectl.namespaces["demo"] = datetime(2026, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+    client = TestClient(create_app(session_factory__api_agents, config=cfg, clients=clients))
+
+    refused = client.post("/api/agents", json={"name": "demo", "persona": PERSONA, "team": TEAM})
+
+    assert refused.status_code == 409 and refused.json()["code"] == "namespace_in_use"
+    with session_factory__api_agents() as session:
+        assert session.query(Agent).filter_by(name="demo").first() is None
+
+    clients.kubectl.namespace_error = "Unable to connect to the server"
+    assert client.post("/api/agents", json={"name": "demo", "persona": PERSONA, "team": TEAM}).status_code == 201
+
+
 def test_chat_relay_failure_logs_exception_type_and_elapsed_seconds(
     session_factory__api_agents, config__api_agents, fake_github, fake_gojira, fake_agent, monkeypatch, caplog
 ):

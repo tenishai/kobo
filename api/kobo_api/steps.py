@@ -36,6 +36,7 @@ import re
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1180,6 +1181,29 @@ def place_agent_folder(config: Config, name: str, tree: Path) -> Path:
     return target
 
 
+# A running set that has just restarted refuses connections for a moment (its
+# Service has no endpoint yet). Nothing was sent, so asking again is safe.
+RUNNING_SET_TRIES = 6
+RUNNING_SET_PAUSE_S = 3.0
+
+
+def ask_running_set(
+    url: str, body: dict, *, wait_s: float, sleep: Callable[[float], None] = time.sleep,
+) -> httpx.Response:
+    """POST `body` to the running set's hook. A connection that could not be
+    made is tried again, `RUNNING_SET_TRIES` times in all; anything else
+    (an answer, or a request that was sent and then lost) is the caller's.
+    Raises `httpx.HTTPError`."""
+    for attempt in range(RUNNING_SET_TRIES):
+        try:
+            return httpx.post(url, json=body, timeout=httpx.Timeout(wait_s, connect=5.0))
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt == RUNNING_SET_TRIES - 1:
+                raise
+            sleep(RUNNING_SET_PAUSE_S)
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def load_agent_folder(config: Config, name: str) -> str:
     """Tell the running set there is a new or changed folder for `name`: one
     POST to `directory_reload_url`, or the `.ready` marker without one."""
@@ -1188,11 +1212,7 @@ def load_agent_folder(config: Config, name: str) -> str:
         raise RuntimeError(f"nothing to load: {target} is not a folder")
     if config.directory_reload_url:
         try:
-            resp = httpx.post(
-                config.directory_reload_url,
-                json={"name": name, "path": str(target)},
-                timeout=httpx.Timeout(30.0, connect=5.0),
-            )
+            resp = ask_running_set(config.directory_reload_url, {"name": name, "path": str(target)}, wait_s=30.0)
         except httpx.HTTPError as exc:
             raise RuntimeError(f"the running set did not answer the reload: {exc}") from exc
         if resp.status_code >= 300:

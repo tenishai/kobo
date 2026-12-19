@@ -2249,10 +2249,11 @@ def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_ther
         clients=SimpleNamespace(cabal=cabal), session_factory=session_factory__api_slack,
         config=cfg.model_copy(update={"agent_endpoint_templates_before": []}),
     ))
-    directory.keep_reachable(silent)
+    assert directory.keep_reachable(silent) == 0
     assert asked == [] and cabal.graduate_calls == []
 
-    directory.keep_reachable(app)
+    # One listing still waits (`not-up` does not answer yet): the worker comes back for it sooner than its beat.
+    assert directory.keep_reachable(app) == 1
 
     # `by-hand` answers at the room's address and is the room's name, and is still not asked or moved.
     assert sorted(asked) == ["composed-moved", "moved", "not-up"]
