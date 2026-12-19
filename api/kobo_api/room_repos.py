@@ -163,12 +163,15 @@ class RoomRepoStore:
             row = self._row(session, repo)
             return None if row is None else row.delivered_head
 
-    def create_from_dir(self, repo: str, src: Path, *, delivered: bool = False) -> None:
+    def create_from_dir(self, repo: str, src: Path, *, delivered: bool = False, session: Session | None = None) -> None:
         """Make `src` (a composed tree) the first commit of a new repository.
         `delivered` is for a caller that has already put this tree where the
-        agent runs from."""
+        agent runs from. `session` is for a caller already inside a
+        transaction (a pipeline step): the row joins it, so the repository
+        exists exactly when the agent's row says it does, and a second
+        connection never waits on the caller's own writes."""
         with self._lock(repo):
-            if self.exists(repo):
+            if session is None and self.exists(repo):
                 raise ClientError(f"{repo} already exists")
             if not (src / ".git").exists():
                 _git(["init", "--quiet"], cwd=src)
@@ -182,11 +185,16 @@ class RoomRepoStore:
             _git(["remote", "remove", "origin"], cwd=src, check=False)
             _git(["remote", "add", "origin", str(bare)], cwd=src)
             head = self._cached_head(repo) or ""
-            with self._session_factory() as session:
-                session.add(RoomRepo(name=repo, head=head, bundle=self._bundle_of(bare),
-                                     delivered_head=head if delivered else None,
-                                     updated_at=datetime.now(UTC).replace(tzinfo=None)))
-                session.commit()
+            row = RoomRepo(name=repo, head=head, bundle=self._bundle_of(bare),
+                           delivered_head=head if delivered else None,
+                           updated_at=datetime.now(UTC).replace(tzinfo=None))
+            if session is not None:
+                session.merge(row)
+                session.flush()
+            else:
+                with self._session_factory() as own:
+                    own.add(row)
+                    own.commit()
         if not delivered:
             self.deliver(repo)
 

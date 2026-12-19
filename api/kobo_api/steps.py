@@ -1049,33 +1049,7 @@ class RepoStep:
         shutil.rmtree(compose_dir, ignore_errors=True)
         compose(spec, compose_dir)
         _write_starter_guardrails(compose_dir / "bundle", starter)
-        # Born with memory in conversation (2026-12-08) when the room can
-        # read off the runtime that it keeps it: the switches and the two
-        # tools go into the first push, so nobody presses anything after.
-        # A team guide is left out, and so is a runtime pinned by digest
-        # alone, whose version the room cannot read.
-        born_with_memory = takes_memory_by_default(agent, spec.runtime_image)
-        # And with its owner named as who it keeps things in mind for, where
-        # the runtime reads that (`agent_memory.named_people`).
-        born_people = people_for(ctx.session, agent, spec.runtime_image) if born_with_memory else None
-        if born_with_memory:
-            update_agent_yaml_memory(compose_dir / "bundle", on=True, people=born_people)
-        # And able to stop and ask a person a question, where the room can
-        # read off the runtime that it has the tool. Never on a runtime it
-        # cannot read: an older one refuses to start on a bundle naming it.
-        born_asking = may_ask(agent, spec.runtime_image)
-        if born_asking:
-            update_agent_yaml_ask(compose_dir / "bundle", on=True)
-        # And with a long task bounded, where the room knows its model's
-        # limit and the runtime trims (`kobo_api.context_use`). A model
-        # gateway that does not answer just now costs the birth nothing:
-        # the nightly pass writes the bounds.
-        born_bounded = context_use.plan_for(
-            agent, context_use.room_percent(ctx.session),
-            context_use.read_sizes(ctx.session, config, ctx.clients), runtime_image=spec.runtime_image,
-        ).limits
-        if born_bounded is not None:
-            update_agent_yaml_context(compose_dir / "bundle", limits=born_bounded)
+        born = _write_born_switches(ctx, agent, spec.runtime_image, compose_dir / "bundle")
 
         # Baseline tooling pack (Task 6): staged into the just-composed bundle
         # rather than up beside `_stage_skills` above, for one mechanical
@@ -1104,11 +1078,7 @@ class RepoStep:
         # compose wrote carries `spec.runtime_image` on its FROM line, and
         # the Harness page compares that fact with the room's pin.
         agent.built_runtime_image = spec.runtime_image
-        agent.memory_on = born_with_memory
-        agent.asks_people = born_asking
-        agent.context_written = context_use.record(born_bounded)
-        if born_people is not None:
-            agent.memory_people = people_record(born_people)
+        born.record_on(agent)
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
         ctx.session.commit()
@@ -1118,6 +1088,55 @@ class RepoStep:
             # registry before the deploy platform's first roll, which the next steps start.
             delivery.publish(compose_dir, agent.name, head_sha=github.local_head(compose_dir) or "")
         return f"created {repo}"
+
+
+@dataclass
+class _Born:
+    """What an agent's first bundle was written with, to record on its row."""
+
+    memory: bool
+    people: list | None
+    asking: bool
+    bounded: object
+
+    def record_on(self, agent) -> None:
+        agent.memory_on = self.memory
+        agent.asks_people = self.asking
+        agent.context_written = context_use.record(self.bounded)
+        if self.people is not None:
+            agent.memory_people = people_record(self.people)
+
+
+def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) -> _Born:
+    """Write into a just-composed bundle what an agent is born with, the same
+    for an agent with a repository on a host and one the room keeps the files
+    of: the switches and tools go into the first version, so nobody presses
+    anything after.
+
+    Memory in conversation (2026-12-08) when the room can read off the
+    runtime that it keeps it; a team guide is left out, and so is a runtime
+    whose version the room cannot read. Its owner named as who it keeps
+    things in mind for, where the runtime reads that
+    (`agent_memory.named_people`). The tool that stops and asks a person,
+    where the room can read off the runtime that it has it: an older runtime
+    refuses to start on a bundle naming it. A long task bounded, where the
+    room knows its model's limit and the runtime trims
+    (`kobo_api.context_use`); a model gateway that does not answer just now
+    costs the birth nothing, the nightly pass writes the bounds."""
+    memory = takes_memory_by_default(agent, runtime_image)
+    people = people_for(ctx.session, agent, runtime_image) if memory else None
+    if memory:
+        update_agent_yaml_memory(bundle_dir, on=True, people=people)
+    asking = may_ask(agent, runtime_image)
+    if asking:
+        update_agent_yaml_ask(bundle_dir, on=True)
+    bounded = context_use.plan_for(
+        agent, context_use.room_percent(ctx.session),
+        context_use.read_sizes(ctx.session, ctx.config, ctx.clients), runtime_image=runtime_image,
+    ).limits
+    if bounded is not None:
+        update_agent_yaml_context(bundle_dir, limits=bounded)
+    return _Born(memory=memory, people=people, asking=asking, bounded=bounded)
 
 
 def agent_directory(config: Config, name: str) -> Path:
@@ -1245,6 +1264,8 @@ class ComposeDirectoryStep:
         _write_starter_guardrails(compose_dir / "bundle", starter)
         if starter is not None:
             record_starter_rows(ctx.session, agent, starter)
+        born = _write_born_switches(ctx, agent, spec.runtime_image, compose_dir / "bundle")
+        born.record_on(agent)
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")
@@ -1263,8 +1284,7 @@ class ComposeDirectoryStep:
         repos = getattr(ctx.clients.github, "room_repos", None)
         if repos is not None:
             repo = room_repos.repo_name(agent.name)
-            repos.delete(repo)
-            repos.create_from_dir(repo, compose_dir, delivered=True)
+            repos.create_from_dir(repo, compose_dir, delivered=True, session=ctx.session)
             agent.repo_full_name = repo
         # Same fact RepoStep records: what the composed Dockerfile builds on.
         agent.built_runtime_image = spec.runtime_image
@@ -1301,7 +1321,10 @@ class DirectoryWireStep:
     def run(self, ctx: Ctx) -> str:
         if not (cabal_enabled(ctx.config) and ctx.clients.cabal is not None):
             return "no switchboard configured; nothing to hand over"
-        deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, ctx.agent, ctx.clients.sero)
+        issued = deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, ctx.agent, ctx.clients.sero)
+        # A pod that had already started (a retry, a repair) holds the pass
+        # this one just took back: restart it onto the new one.
+        delivery.restart_onto(ctx.clients.kubectl, ctx.agent.name, issued)
         return "colleague pass delivered"
 
 

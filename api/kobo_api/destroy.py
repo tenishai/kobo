@@ -43,6 +43,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import httpx
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -881,10 +882,24 @@ def _destroy_files(ctx: DestroyCtx) -> str:
     repos = getattr(ctx.clients.github, "room_repos", None)
     if repos is not None:
         repos.delete(room_repos.repo_name(ctx.agent.name))
-    if not target.exists():
-        return "already gone"
-    shutil.rmtree(target)
-    return f"removed {target}"
+    removed = "already gone"
+    if target.exists():
+        shutil.rmtree(target)
+        removed = f"removed {target}"
+    # Tell the running set, and wait for it: a create under the same name
+    # must not find the old agent's namespace, memory or Secrets.
+    if ctx.config.directory_remove_url:
+        try:
+            resp = httpx.post(
+                ctx.config.directory_remove_url, json={"name": ctx.agent.name},
+                timeout=httpx.Timeout(180.0, connect=5.0),
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"the running set did not answer the removal: {exc}") from exc
+        if resp.status_code >= 300:
+            raise RuntimeError(f"the running set refused the removal ({resp.status_code}): {resp.text[:200]}")
+        removed += "; running set took it down"
+    return removed
 
 
 _DESTROY_FUNCS = {

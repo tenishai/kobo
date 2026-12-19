@@ -398,6 +398,12 @@ class Config(BaseModel):
     delivery_backend: str = "deployed"
     directory_root: str = ""
     directory_reload_url: str = ""
+    # Where destroy tells the running set an agent is gone: a POST with
+    # `{"name"}`, answered once what ran it has been taken down (its memory
+    # with it). Empty leaves the running set to notice the folder is gone on
+    # its own, which a create under the same name can outrun, and the new
+    # agent then starts on the old one's memory and Secrets.
+    directory_remove_url: str = ""
     # Agent memory replication (resilience arc, Task 14): the object-storage
     # bucket every composed agent's techne database replicates to
     # continuously from birth, under a per-agent prefix (the agent's own
