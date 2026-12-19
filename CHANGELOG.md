@@ -6,6 +6,12 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The room's copy of the runtime's bundle schema is daedalus v0.16.1's, which describes the
+  `tools.gateway` block the room writes. A gateway block with a wrong key or a wrong kind of
+  value is now refused when an agent is composed, before it reaches the agent.
+
 ## [0.3.108] - 2026-12-19
 
 ### Added

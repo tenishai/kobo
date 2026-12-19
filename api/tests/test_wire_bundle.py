@@ -316,9 +316,11 @@ def test_vendored_schema_is_the_current_copy():
     memory = schema["$defs"]["MemorySpec"]["properties"]
     for switch in MEMORY_SWITCHES:
         assert {"type": "boolean"} in memory[switch]["anyOf"], switch
-    # And it is the released copy (daedalus v0.15.0), which also names upkeep,
-    # the people the room writes, and the `ask` built-in group.
-    assert schema["version"] == "0.15.0"
+    # And it is the released copy (daedalus v0.16.1), which also names upkeep,
+    # the people the room writes, the `ask` built-in group, and the gateway
+    # block the room writes for a tool gateway that speaks plain MCP.
+    assert schema["version"] == "0.16.1"
+    assert set(schema["$defs"]["GatewaySpec"]["properties"]) == {"url", "token_file", "token_env"}
     assert "ask.person" in schema["$defs"]["ToolsSpec"]["properties"]["builtin"]["description"]
     assert "upkeep" in memory and "upkeep_minutes" in memory
     assert MEMORY_PEOPLE in memory
