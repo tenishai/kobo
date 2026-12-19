@@ -219,23 +219,30 @@ def keep_connected(app) -> None:
 
 def keep_reachable(app) -> None:
     """One pass over every ready agent the room made: move the listing of one
-    whose address changed. The address is the room's template with the
-    agent's name in it, so a room whose template changes (an install that
-    moves each agent into a namespace of its own does this to every agent at
-    once) leaves the switchboard holding addresses nothing answers at, and
-    every chat to those agents fails. An agent is listed again only when it
-    answers at the new address, with the card it serves there, so a listing
-    never moves somewhere nothing lives. An entry the room did not file, an
-    agent that runs its team's own code (`keep_connected` lists those) and
-    one already listed where it should be are all left alone. Best effort,
-    one agent at a time; the worker runs it shortly after it starts and on
-    its five-minute beat."""
+    whose address changed with the room's template. The address is the
+    template with the agent's name in it, so a room whose template changes
+    (an install that moves each agent into a namespace of its own does this
+    to every agent at once) leaves the switchboard holding addresses nothing
+    answers at, and every chat to those agents fails.
+
+    The room touches only what it can show is its own. A listing is moved
+    only when its address is exactly what one of the room's earlier templates
+    (`Config.agent_endpoint_templates_before`) gives for that name: that is a
+    listing this room filed. One at any other address was registered by
+    somebody else, perhaps for another agent of the same name, and is never
+    touched, the rule `sweep_directory` holds to as well. A room that names
+    no earlier template moves nothing. And an agent is listed again only when
+    it answers at the new address, with the card it serves there, so a
+    listing never moves somewhere nothing lives. An agent that runs its
+    team's own code is `keep_connected`'s. Best effort, one agent at a time;
+    the worker runs it shortly after it starts and on its five-minute beat."""
     from kobo_api.kinds import KIND_CONNECTED
     from kobo_api.models import Agent, AgentStatus
 
     clients, cfg = app.state.clients, app.state.config
     cabal = getattr(clients, "cabal", None)
-    if cabal is None or not cabal_enabled(cfg) or not cfg.agent_endpoint_template:
+    before = [t for t in cfg.agent_endpoint_templates_before if t]
+    if cabal is None or not cabal_enabled(cfg) or not cfg.agent_endpoint_template or not before:
         return
     with app.state.session_factory() as session:
         mine = {a.name for a in session.query(Agent).filter(Agent.status == AgentStatus.READY, Agent.kind != KIND_CONNECTED)}
@@ -254,7 +261,7 @@ def keep_reachable(app) -> None:
             expected = _endpoint(cfg, name)
         except ClientError:
             return
-        if entry.get("endpoint") == expected:
+        if entry.get("endpoint") == expected or entry.get("endpoint") not in _formatted(before, name):
             continue
         card = served_card(cfg, name)
         if card is None:
@@ -265,6 +272,17 @@ def keep_reachable(app) -> None:
             log.warning("could not move %s's listing on the switchboard: %s", name, exc)
             continue
         log.info("moved %s's listing on the switchboard from %s to %s: it answers there", name, entry.get("endpoint"), expected)
+
+
+def _formatted(templates: list[str], name: str) -> set[str]:
+    """What each template gives for `name`; a malformed one gives nothing."""
+    out = set()
+    for template in templates:
+        try:
+            out.add(template.format(name=name))
+        except (KeyError, IndexError):
+            continue
+    return out
 
 
 def retire_directory(cabal: CabalClient, agent: Agent) -> None:

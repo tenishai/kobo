@@ -337,6 +337,10 @@ mcp:
 # form looks for Ollama and LM Studio there.
 # local_models_host: host.docker.internal
 
+# Address templates this room used before `agent_endpoint_template`. Listings the room
+# filed at those addresses follow their agents to the new one. Empty: nothing moves.
+# agent_endpoint_templates_before: ["http://agent-{name}.kobo.svc.cluster.local"]
+
 # Where destroy tells the running set that a folder agent is gone.
 # directory_remove_url: http://deployer.internal/remove
 

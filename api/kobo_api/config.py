@@ -479,6 +479,12 @@ class Config(BaseModel):
     # "http://agent-{name}.default.svc.cluster.local". None means
     # unconfigured, same as cabal_url.
     agent_endpoint_template: str | None = None
+    # Templates this room used before the one above. The switchboard holds an
+    # address for every agent, and after a change of template those are the old
+    # ones. Naming the old template here lets the room tell its own stale
+    # listings from ones somebody registered by hand, and move only its own
+    # (`kobo_api.directory.keep_reachable`). Empty: nothing is ever moved.
+    agent_endpoint_templates_before: list[str] = Field(default_factory=list)
     # This kobo instance's own reachable base URL (bootstrap CLI / org
     # status consumers, Task 3+) — not org.yaml-settable (ORG_KEYS excludes
     # it), same as workdir/db_url below: it describes *this* machine, not

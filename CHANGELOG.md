@@ -57,11 +57,14 @@ All notable changes to kobo are documented here. The format follows
   from, its licence and whether it carries scripts, and can be previewed. Add copies it into
   the room's own catalog at that exact commit, and an agent's owner attaches it from there. A
   catalog published from a repository by its own pipeline is not written to.
-- **An agent's listing follows it to a new address.** An agent's address is the room's
-  `agent_endpoint_template` with its name in it, so a room whose template changes left the
-  switchboard holding addresses nothing answers at, and chat to those agents failed. The
-  worker now lists each agent the room made at its new address once the agent answers there,
-  half a minute after it starts and every five minutes after.
+- **An agent's listing follows it when the room's address template changes.** An agent's
+  address is `agent_endpoint_template` with its name in it, so a room whose template changes
+  left the switchboard holding addresses nothing answers at, and chat to those agents failed.
+  Name the old template in `agent_endpoint_templates_before` and the worker lists each agent
+  the room made at its new address once the agent answers there, half a minute after it
+  starts and every five minutes after. Only a listing at exactly the old template's address
+  is moved; one registered by hand is never touched. With the setting empty, as it is by
+  default, nothing is moved.
 - **The room's secrets lane works with no cloud identity.** `sero_token_file` names a
   service-account token the cluster keeps fresh, and the room signs in to the secrets service
   with that.

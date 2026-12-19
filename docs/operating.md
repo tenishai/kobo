@@ -329,6 +329,11 @@ each key stands alone.
 - *The first model.* With a model gateway and `models: []`, the room asks for its model on
   its first page. `local_models_host` is the name the room reaches its own machine by, so
   the form can find a model server there.
+- *Changing where agents answer.* The switchboard keeps an address for every agent, made
+  from `agent_endpoint_template`. If you change the template, put the old one in
+  `agent_endpoint_templates_before`: the room then moves each of its own listings once the
+  agent answers at the new address. A listing at any other address was registered by hand
+  and is left alone.
 - *Skills.* `skill_sources` lists the public repositories the admin Skills page reads.
   `skill_sources: []` keeps the room from calling github.com and gitlab.com.
 

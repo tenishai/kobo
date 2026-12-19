@@ -2194,10 +2194,15 @@ def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_ther
     """Gate: an agent's address is the room's template with its name in it, so
     a room whose template changes leaves the switchboard holding addresses
     nothing answers at. The worker moves the listing of each ready agent the
-    room made, and only when the agent answers at the new address, with the
-    card it serves there. Left alone: an agent that is silent at the new
-    address, one already listed there, an entry the room did not file, an
-    agent that runs its team's own code, and a name that is not the room's."""
+    room made, only when the listing's address is what an earlier template of
+    the room's gives for that name (so it is one this room filed), and only
+    once the agent answers at the new address, with the card it serves there.
+    Left alone: a listing at any other address, which somebody registered by
+    hand, even for a name the room also has and even when something answers
+    at the room's address for it; an agent that is silent at the new address;
+    one already listed there; an agent that runs its team's own code; a name
+    that is not the room's. A room that names no earlier template moves
+    nothing at all."""
     from types import SimpleNamespace
 
     from kobo_api import directory
@@ -2207,6 +2212,7 @@ def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_ther
     cfg = config__api_slack.model_copy(update={
         "cabal_url": "http://switchboard.internal",
         "agent_endpoint_template": "http://{name}.{name}.svc",
+        "agent_endpoint_templates_before": ["http://agent-{name}.room.svc"],
     })
 
     def agent(name: str, kind: str = KIND_DIRECTORY, status=AgentStatus.READY) -> Agent:
@@ -2229,7 +2235,7 @@ def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_ther
         {"name": "composed-moved", "status": "active", "kind": "federated", "endpoint": old.format("composed-moved")},
         {"name": "not-up", "status": "active", "kind": "federated", "endpoint": old.format("not-up")},
         {"name": "in-place", "status": "active", "kind": "federated", "endpoint": "http://in-place.in-place.svc"},
-        {"name": "by-hand", "status": "active", "kind": "session", "endpoint": "http://elsewhere.internal"},
+        {"name": "by-hand", "status": "active", "kind": "federated", "endpoint": "http://elsewhere.internal/by-hand"},
         {"name": "team-code", "status": "active", "kind": "federated", "endpoint": old.format("team-code")},
         {"name": "building", "status": "active", "kind": "federated", "endpoint": old.format("building")},
         {"name": "stranger", "status": "active", "kind": "federated", "endpoint": old.format("stranger")},
@@ -2238,8 +2244,17 @@ def test_an_agents_listing_follows_it_to_a_new_address_only_once_it_answers_ther
         clients=SimpleNamespace(cabal=cabal), config=cfg, session_factory=session_factory__api_slack,
     ))
 
+    # With no earlier template named, the room cannot tell which listings are its own: it moves none.
+    silent = SimpleNamespace(state=SimpleNamespace(
+        clients=SimpleNamespace(cabal=cabal), session_factory=session_factory__api_slack,
+        config=cfg.model_copy(update={"agent_endpoint_templates_before": []}),
+    ))
+    directory.keep_reachable(silent)
+    assert asked == [] and cabal.graduate_calls == []
+
     directory.keep_reachable(app)
 
+    # `by-hand` answers at the room's address and is the room's name, and is still not asked or moved.
     assert sorted(asked) == ["composed-moved", "moved", "not-up"]
     card = {"name": "served", "description": "as the agent serves it"}
     assert cabal.graduate_calls == [
