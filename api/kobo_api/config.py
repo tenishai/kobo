@@ -418,6 +418,14 @@ class Config(BaseModel):
     # one (a single-machine install does). With it, the setup form offers the
     # model servers people run on their own machine (`kobo_api.room_setup`).
     local_models_host: str = ""
+    # Public repositories whose skills an admin may add to the room's catalog
+    # (`kobo_api.community_skills`): `owner/repo` on GitHub or
+    # `gitlab.com/group/project`, read with no key. What the room starts
+    # with; an admin changes the list on the Skills page and the room then
+    # keeps its own. Empty turns the page's sources off until one is added.
+    skill_sources: list[str] = Field(default_factory=lambda: [
+        "anthropics/skills", "anthropics/knowledge-work-plugins", "anthropics/claude-plugins-official",
+    ])
     # Where destroy tells the running set an agent is gone: a POST with
     # `{"name"}`, answered once what ran it has been taken down (its memory
     # with it). Empty leaves the running set to notice the folder is gone on

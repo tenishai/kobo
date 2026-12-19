@@ -43,6 +43,9 @@ SETTING_KEYS: dict[str, int] = {
     # The panel's own switches, as a person left them (the org key turns the
     # panel on; this is what is inside it).
     "panel.preferences": 1,
+    # The public repositories the room reads community skills from, once an
+    # admin has changed the list (`kobo_api.community_skills`).
+    "skills.sources": 1,
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,

@@ -189,6 +189,7 @@ import {
   fetchAdminGcpSetup,
   fetchAdminMcpSetup,
   fetchAdminMcpVendors,
+  fetchCommunitySkills,
   fetchAdminConnections,
   fetchAdminIntegrations,
   fetchAdminModels,
@@ -700,6 +701,17 @@ export function adminMcpVendorsQuery(enabled: boolean) {
     queryFn: fetchAdminMcpVendors,
     enabled,
     staleTime: 10 * 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** The Skills page. Reading a source downloads it, so the answer is kept for a while. */
+export function communitySkillsQuery(enabled = true) {
+  return queryOptions({
+    queryKey: ["admin", "skills", "community"] as const,
+    queryFn: () => fetchCommunitySkills(false),
+    enabled,
+    staleTime: 5 * 60_000,
     retry: shouldRetry,
   });
 }

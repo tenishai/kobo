@@ -11,6 +11,7 @@
   import OverviewPane from "../components/admin/OverviewPane.svelte";
   import PeoplePane from "../components/admin/PeoplePane.svelte";
   import ServicesPane from "../components/admin/ServicesPane.svelte";
+  import SkillsPane from "../components/admin/SkillsPane.svelte";
   import UsagePane from "../components/admin/UsagePane.svelte";
   import RolesPane from "../components/admin/RolesPane.svelte";
   import ReviewPane from "../components/admin/ReviewPane.svelte";
@@ -20,6 +21,7 @@
     ChartBar,
     ClockCounterClockwise,
     Graph,
+    Lightning,
     Plugs,
     SealCheck,
     SquaresFour,
@@ -34,6 +36,7 @@
     services: Stack,
     integrations: Plugs,
     models: Brain,
+    skills: Lightning,
     usage: ChartBar,
     connections: Graph,
     review: SealCheck,
@@ -56,6 +59,7 @@
     { id: "services", label: "Services" },
     { id: "integrations", label: "Integrations" },
     { id: "models", label: "Models" },
+    { id: "skills", label: "Skills" },
     { id: "usage", label: "Usage" },
     { id: "connections", label: "Connections" },
     { id: "review", label: "Review" },
@@ -166,6 +170,8 @@
       <IntegrationsPane {item} {accessOn} />
     {:else if pane === "models"}
       <ModelsPane />
+    {:else if pane === "skills"}
+      <SkillsPane />
     {:else if pane === "usage"}
       <UsagePane />
     {:else if pane === "connections"}

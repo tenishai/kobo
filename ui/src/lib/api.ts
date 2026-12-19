@@ -1648,6 +1648,64 @@ export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
   return parse<AdminMcpSetup>(res);
 }
 
+/** Community skills (`GET /api/admin/skills/community`): the public repositories the room
+ * reads, the skills each holds, and which of them the room's catalog already has. */
+export type CommunitySkill = {
+  id: string;
+  name: string;
+  description: string;
+  /** The skill's folder inside its repository. */
+  path: string;
+  /** What it belongs to there (a plugin, a department), or "". */
+  group: string;
+  license: string;
+  files: number;
+  bytes: number;
+  scripts: number;
+  /** In the room's catalog, from this source. `added_commit` is the version the room holds. */
+  added: boolean;
+  added_commit: string;
+  /** The room's catalog has a skill of this name from somewhere else. */
+  taken: boolean;
+};
+export type CommunitySource = { id: string; spec: string; page: string; commit: string; error: string | null; skills: CommunitySkill[] };
+export type CommunitySkills = { sources: CommunitySource[]; writable: boolean; defaults: string[] };
+export type CommunitySkillPreview = { source: string; path: string; commit: string; text: string; files: string[] };
+
+export async function fetchCommunitySkills(fresh = false): Promise<CommunitySkills> {
+  const res = await fetch(`/api/admin/skills/community${fresh ? "?fresh=true" : ""}`);
+  return parse<CommunitySkills>(res);
+}
+
+export async function saveSkillSources(sources: string[]): Promise<{ sources: string[] }> {
+  const res = await fetch("/api/admin/skills/community/sources", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sources }),
+  });
+  return parse<{ sources: string[] }>(res);
+}
+
+export async function fetchCommunitySkillPreview(source: string, path: string): Promise<CommunitySkillPreview> {
+  const q = new URLSearchParams({ source, path });
+  const res = await fetch(`/api/admin/skills/community/preview?${q.toString()}`);
+  return parse<CommunitySkillPreview>(res);
+}
+
+export async function addCommunitySkill(source: string, path: string): Promise<{ id: string; name: string }> {
+  const res = await fetch("/api/admin/skills/community", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source, path }),
+  });
+  return parse<{ id: string; name: string }>(res);
+}
+
+export async function removeCommunitySkill(id: string): Promise<{ id: string; removed: boolean }> {
+  const res = await fetch(`/api/admin/skills/community/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return parse<{ id: string; removed: boolean }>(res);
+}
+
 /** The vendors the Add an integration list offers by name. */
 export async function fetchAdminMcpVendors(): Promise<McpVendor[]> {
   const res = await fetch("/api/admin/integrations/mcp/vendors");
