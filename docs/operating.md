@@ -346,4 +346,14 @@ each key stands alone.
   and is left alone.
 - *Skills.* `skill_sources` lists the public repositories the admin Skills page reads.
   `skill_sources: []` keeps the room from calling github.com and gitlab.com.
+- *Slack.* The one-press Slack app (`slack_relay: true`) needs an address Slack can reach.
+  Set `mcp.issuer_base_url` to it: the room gives Slack that address for events and for the
+  return from Install. Only `/slack/relay/` and `/slack/oauth/callback` have to be reachable
+  there, so a tunnel can carry those two and nothing else. The room answers them over https
+  only and reads `X-Forwarded-Proto` to tell; a proxy in front that receives the tunnel's
+  traffic as plain http has to say `https` for those paths, or every event is refused.
+  After Install the room sends the person back to the address they pressed it from, so the
+  public address does not have to serve the room's pages. With no such address, leave
+  `slack_relay` off: the Slack tab then takes an app the person makes at Slack from the
+  manifest the room hands them, and that app connects outward with no public address.
 
