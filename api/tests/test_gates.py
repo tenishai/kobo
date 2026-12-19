@@ -2325,5 +2325,13 @@ def test_a_room_with_no_sign_in_belongs_to_its_home_person(session_factory, tmp_
     assert people.status_code == 200
     assert (people.json()["sign_in"], people.json()["home_person"]) == (False, "me@home.lan")
 
+    # The permission service is told so too: it decides who may connect a vendor.
+    from kobo_api.bab import push_reviewers
+    told: list[tuple] = []
+    service = SimpleNamespace(put_reviewers=lambda admins, security, actor: told.append((admins, security)) or {})
+    push_reviewers(service, home, "room")
+    push_reviewers(service, home.model_copy(update={"iap_audience": "test-audience", "operators": ["ops@example.com"]}), "room")
+    assert told == [(["me@home.lan"], ["me@home.lan"]), (["ops@example.com"], ["ops@example.com"])]
+
     guarded = home.model_copy(update={"iap_audience": "test-audience"})
     assert TestClient(create_app(session_factory, config=guarded)).get("/api/whoami").status_code == 401

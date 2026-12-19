@@ -416,15 +416,21 @@ def topology_agent(agent) -> dict:
 
 
 def push_reviewers(bab: BabClient, config, actor: str) -> dict | None:
-    """Tell the permission service who runs this room: its operators, as the
-    people who may connect a vendor and decide a request. For a room with no
+    """Tell the permission service who runs this room: its operators, and the
+    home person of a room with no sign-in, as the people who may connect a
+    vendor and decide a request. For a room with no
     directory, where nothing else could tell it. Never raises: a service that
     reads those teams from a directory refuses this, and that is its answer,
     not a failure; one that does not know the call yet is an older one."""
     put = getattr(bab, "put_reviewers", None)
     if put is None:
         return None
-    people = sorted({o.strip().lower() for o in config.operators if o.strip()})
+    named = {o.strip().lower() for o in config.operators if o.strip()}
+    # A room with no sign-in is run by its home person (`main._is_admin_under`).
+    home = (getattr(config, "home_person", "") or "").strip().lower()
+    if home and not config.perimeter:
+        named.add(home)
+    people = sorted(named)
     try:
         out = put(people, people, actor)
     except ClientError as exc:

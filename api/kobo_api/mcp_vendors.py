@@ -20,7 +20,10 @@ the vendor's own documentation and its live address (the date is on the row):
 
 A vendor that signs people in only through a browser is left out: an agent
 is not a person at a browser. One that wants its key in another header waits
-until the permission service can send one.
+until the permission service can send one. One whose server lists its tools
+to any key at all is left out too (Intercom's does, 2026-12-19): the room
+checks a key by asking for the tools, so it could not tell a wrong key from a
+right one, and would keep it.
 
 The row's id is the connection's id, the name of its tools' prefix and the
 key of its logo (`ui/src/lib/admin/logos.ts`).
@@ -88,12 +91,6 @@ VENDORS: tuple[Vendor, ...] = (
         token_help="Make an access token in your Hugging Face settings. A read token lets agents look things up; "
                    "a write token lets them change what the account owns.",
         token_url="https://huggingface.co/settings/tokens", checked=_CHECKED),
-    Vendor(
-        id="intercom", name="Intercom", summary="Conversations, contacts and help articles.",
-        url="https://mcp.intercom.com/mcp", token_label="Access token",
-        token_help="In Intercom's Developer Hub open your app, then Configure, Authentication, and copy its access token. "
-                   "This address serves US workspaces; a workspace in Europe connects Intercom's EU address as an MCP server.",
-        token_url="https://developers.intercom.com/docs/guides/mcp", checked=_CHECKED),
     Vendor(
         id="linear", name="Linear", summary="Issues, projects and cycles.",
         url="https://mcp.linear.app/mcp", token_label="API key",
