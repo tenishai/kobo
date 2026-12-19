@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.109] - 2026-12-19
+
 ### Added
 
 - **A room with no GitHub organization makes agents** (#655). `delivery_backend: gojira`, with
