@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,13 +71,27 @@ def agent_of(repo: str) -> str:
     return repo.split("/", 1)[1]
 
 
+# What git says when an object it has just written is not there for its own next step. Seen on
+# a folder shared from the host (a Mac's, through Docker): the file is on disk a moment later.
+_NOT_YET_VISIBLE = ("nonexistent object", "unable to read", "is corrupt")
+_GIT_TRIES = 3
+
+
 def _git(args: list[str], *, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
-    proc = subprocess.run(
-        ["git", "-c", f"user.name={COMMIT_AUTHOR_NAME}", "-c", f"user.email={COMMIT_AUTHOR_EMAIL}",
-         "-c", "init.defaultBranch=" + BRANCH, "-c", "safe.directory=*", *args],
-        cwd=str(cwd) if cwd else None, env=env, capture_output=True, text=True, check=False,
-    )
+    for attempt in range(1, _GIT_TRIES + 1):
+        proc = subprocess.run(
+            ["git", "-c", f"user.name={COMMIT_AUTHOR_NAME}", "-c", f"user.email={COMMIT_AUTHOR_EMAIL}",
+             "-c", "init.defaultBranch=" + BRANCH, "-c", "safe.directory=*", *args],
+            cwd=str(cwd) if cwd else None, env=env, capture_output=True, text=True, check=False,
+        )
+        # Only the steps that are safe to say twice: a commit made again is the same commit.
+        if proc.returncode == 0 or attempt == _GIT_TRIES or args[0] not in ("commit", "add") or not any(
+            sign in proc.stderr for sign in _NOT_YET_VISIBLE
+        ):
+            break
+        log.warning("git %s could not see what it had just written; trying again (%d)", args[0], attempt)
+        time.sleep(0.3 * attempt)
     if check and proc.returncode != 0:
         raise ClientError(f"git {args[0]} failed (rc={proc.returncode}): {proc.stderr.strip()[:300]}")
     return proc
