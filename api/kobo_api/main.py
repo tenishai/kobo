@@ -11011,7 +11011,9 @@ def create_app(
             "update_due": state == "installed" and row is not None and bool(scopes_owed(row.scopes)),
         }
         if state == "created" and row is not None and row.client_id and _owner_or_operator_or_403(agent, request) is None:
-            state_token = slack_relay.current_state(row) or slack_relay.mint_state(row)
+            state_token = slack_relay.current_state(row) or slack_relay.mint_state(
+                row, return_to=slack_relay.started_from(request, cfg)
+            )
             session.commit()
             view["install_url"] = slack_relay.install_url(
                 row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg)),
@@ -11127,7 +11129,9 @@ def create_app(
                 # An app not installed yet: the same press goes on to Slack's install page.
                 install = None
                 if row.installed_at is None and row.client_id:
-                    state_token = slack_relay.current_state(row) or slack_relay.mint_state(row)
+                    state_token = slack_relay.current_state(row) or slack_relay.mint_state(
+                        row, return_to=slack_relay.started_from(request, cfg)
+                    )
                     session.commit()
                     install = slack_relay.install_url(
                         row.client_id, state_token, slack_relay.callback_url(slack_relay.public_base_url(request, cfg)),
@@ -11216,7 +11220,7 @@ def create_app(
         except ClientError as exc:
             log.warning("slack manifest update failed for agent %s: %s", agent.name, exc)
             return JSONResponse({"error": "Slack did not take the change. Try again."}, status_code=502)
-        state_token = slack_relay.mint_state(row)
+        state_token = slack_relay.mint_state(row, return_to=slack_relay.started_from(request, cfg))
         audit.record(
             session, request=request, action="slack.app.update", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, summary=f"{audit.who(request)} updated agent {agent.name}'s Slack app",
@@ -11334,7 +11338,7 @@ def create_app(
             except (RepoBusy, ClientError) as exc:
                 log.warning("slack app for agent %s: the change to its files waits: %s", agent.name, exc)
             row.wired_at = datetime.now(UTC).replace(tzinfo=None)
-            state_token = slack_relay.mint_state(row)
+            state_token = slack_relay.mint_state(row, return_to=slack_relay.started_from(request, cfg))
             install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base),
                                               team=slack_relay.home_workspace(session, row))
             return row, install, pull_request
@@ -11375,7 +11379,7 @@ def create_app(
         no_build = delivery.configured() or is_directory(agent)
         agent.slack_rebuild_image = None if no_build else getattr(verdict, "image", None)
         agent.slack_rebuild_at = row.wired_at
-        state_token = slack_relay.mint_state(row)
+        state_token = slack_relay.mint_state(row, return_to=slack_relay.started_from(request, cfg))
         install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base),
                                           team=slack_relay.home_workspace(session, row))
         return row, install, None

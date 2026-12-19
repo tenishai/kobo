@@ -990,6 +990,9 @@ class SlackRelayApp(Base):
     relay_secret: Mapped[str] = mapped_column(SealedText, nullable=False)
     oauth_state: Mapped[str | None] = mapped_column(String(64), nullable=True)
     oauth_state_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Where the install callback sends the person when the room is open at an address
+    # other than its public one (`slack_relay.started_from`); NULL keeps them on it.
+    oauth_return_to: Mapped[str | None] = mapped_column(String(200), nullable=True)
     workspace_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     workspace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     app_name: Mapped[str | None] = mapped_column(String(200), nullable=True)

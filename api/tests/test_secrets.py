@@ -1749,6 +1749,41 @@ def test_install_callback_stores_the_bot_token_through_the_lane_and_redirects(
     assert len(sero.puts) == 1
 
 
+def test_an_install_sends_the_person_back_to_the_address_they_pressed_it_from(
+    session_factory__api_slack, config__api_slack, monkeypatch
+):
+    """A room with no sign-in, open at a local address while Slack reaches it at a public
+    one: the install link names the public callback, and the callback sends the person
+    back to the address the room was open at, not to a page the public address may not
+    serve. The address is kept beside the nonce and spent with it."""
+    from urllib.parse import parse_qs, urlparse
+
+    from kobo_api.models import SlackRelayApp
+
+    public = "https://public.example"
+    relay_config = config__api_slack.model_copy(
+        update={"slack_relay": True, "mcp": config__api_slack.mcp.model_copy(update={"issuer_base_url": public})}
+    )
+    monkeypatch.setattr(delivery, "SECRET_POLL", 0.01)
+    client = _make_client(session_factory__api_slack, relay_config, kubectl=FakeKubectl(), sero=FakeSero(), slack=FakeSlack())
+    _seed_agent(session_factory__api_slack, relay_config, slack_app_id="A0FAKE", created_by=OPERATOR_EMAIL)
+    with session_factory__api_slack() as s:
+        s.add(SlackRelayApp(relay_id="relay-id-for-clio-0000", agent_name=AGENT_NAME, app_id="A0FAKE",
+                            client_id="fake-client-id", client_secret="fake-client-secret",
+                            signing_secret="fake-signing-secret", relay_secret="fake-relay-secret",
+                            created_by=OPERATOR_EMAIL, created_at=datetime(2026, 11, 1)))
+        s.commit()
+
+    link = parse_qs(urlparse(client.get(f"/api/agents/{AGENT_NAME}/slack").json()["install_url"]).query)
+    assert link["redirect_uri"] == [f"{public}/slack/oauth/callback"]
+    response = client.get(f"/slack/oauth/callback?code=fake-code&state={link['state'][0]}", follow_redirects=False)
+
+    assert response.headers["location"] == f"http://testserver/#/agents/{AGENT_NAME}/access?vendor=slack"
+    with session_factory__api_slack() as s:
+        assert s.query(SlackRelayApp).filter_by(agent_name=AGENT_NAME).one().oauth_return_to is None
+    delivery.join_restarts()
+
+
 @pytest.mark.parametrize(
     ("kind", "archetype", "allow", "pushed"),
     [("composed", None, "[colleagues.remember]", True), ("composed", None, "[colleagues.remember, slack.*]", False),
