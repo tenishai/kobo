@@ -752,7 +752,7 @@ def wire_slack_values(
     *,
     repo: str,
     name: str,
-    gojira_app_id: int,
+    gojira_app_id: int | None,
     channels: list[str],
     values: dict[str, str],
     runtime_image: str,
@@ -832,12 +832,16 @@ def wire_slack_values(
             changed = False
         else:
             changed = delivery.push(github, workdir, f"{message}{note}", asks_platform=True)
-        if changed:
+        # An agent kept as a folder has no app on the deploy platform
+        # (`gojira_app_id` is None): the push above is its whole delivery,
+        # so there is nothing to ask for and nothing to wait on.
+        on_platform = gojira_app_id is not None
+        if changed and on_platform:
             gojira.reprovision(gojira_app_id)
         # Always confirm active, even on the no-change path — see the
         # docstring above and kobo_api.steps.WireStep's own comment for
         # why this can't be skipped just because nothing was pushed.
-        if not by_restart:
+        if not by_restart and on_platform:
             wait_active(gojira, gojira_app_id)
 
         head = github.local_head(workdir)

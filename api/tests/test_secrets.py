@@ -1511,6 +1511,27 @@ def test_the_agents_face_is_served_to_slack_under_the_relay_prefix_without_a_sig
     assert "max-age" in r.headers.get("cache-control", "")
 
 
+def test_a_folder_agents_slack_app_is_made_without_asking_the_deploy_platform(
+    session_factory__api_slack, config__api_slack
+):
+    """An agent kept as a folder has no app on the deploy platform: Create app wires it
+    by the push alone and answers with the install link, asking the platform nothing."""
+    private_key, jwk = _generate_jwk()
+    relay_config = config__api_slack.model_copy(
+        update={"iap_audience": IAP_AUDIENCE, "slack_relay": True, "operators": [OPERATOR_EMAIL]}
+    )
+    gojira = FakeGojira()
+    client = _make_client(
+        session_factory__api_slack, relay_config, github=_CapturingGitHub__api_slack(), kubectl=FakeKubectl(),
+        gojira=gojira, sero=FakeSero(), slack=FakeSlack(app_id="A0MADE"), iap_jwks_fetcher=_fetcher(jwk),
+    )
+    _seed_agent(session_factory__api_slack, relay_config, gojira_app_id=None, created_by=OPERATOR_EMAIL)
+    r = client.post(f"/api/agents/{AGENT_NAME}/slack/app", json={"wake": "thread"},
+                    headers={ASSERTION_HEADER: _sign(private_key, email=OPERATOR_EMAIL)})
+    assert r.status_code == 200 and r.json()["install_url"]
+    assert not [call for call in gojira.calls if call.startswith(("reprovision", "app_status"))]
+
+
 def test_the_slack_row_reads_rebuilding_until_the_deployment_moves_off_the_image_it_ran_at_wiring(
     session_factory__api_slack, config__api_slack
 ):

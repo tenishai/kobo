@@ -6,6 +6,13 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Create app works for an agent kept as a folder.** The Slack app was made and its values
+  delivered, and the room then asked the deploy platform to redeploy an app a folder agent does not
+  have, so the press answered "couldn't set up Slack" every time. The room now asks the platform
+  only for an agent that has an app there; a folder agent's push is its whole delivery.
+
 ## [0.3.109] - 2026-12-19
 
 ### Added
