@@ -42,7 +42,12 @@ from typing import Any
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
-from kobo_api.clients import COMMIT_AUTHOR_EMAIL, COMMIT_AUTHOR_NAME, ClientError
+from kobo_api.clients import (
+    COMMIT_AUTHOR_EMAIL,
+    COMMIT_AUTHOR_NAME,
+    ClientError,
+    RepoAccessInfo,
+)
 from kobo_api.kinds import KIND_DIRECTORY
 from kobo_api.models import Agent, RoomRepo
 
@@ -344,6 +349,13 @@ class RoomAwareGitHub:
 
     def repo_exists(self, repo: str) -> bool:
         return self.room_repos.exists(repo) if is_room_repo(repo) else self._inner.repo_exists(repo)
+
+    def repo_access(self, repo: str) -> RepoAccessInfo:
+        if is_room_repo(repo):
+            there = self.room_repos.exists(repo)
+            return RepoAccessInfo(visible=there, can_write=there, default_branch=BRANCH if there else "",
+                                  full_name=repo if there else "")
+        return self._inner.repo_access(repo)
 
     def read_file(self, repo: str, path: str, ref: str | None = None) -> str | None:
         if is_room_repo(repo):

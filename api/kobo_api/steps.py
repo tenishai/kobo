@@ -1248,10 +1248,14 @@ class ComposeDirectoryStep:
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")
+        # The deploy contract, as a repository agent carries it: the running
+        # set reads its env and the Secrets the pod takes from here, and the
+        # Secrets tab edits it.
+        contract = compose_dir / "gojira.yaml"
+        if not contract.exists():
+            contract.write_text("{}\n")
+        _update_gojira_yaml(contract, agent, config)
 
-        # Into place in one rename: copy beside the target, swap, drop the old
-        # folder. A watcher sees either the previous complete folder or the
-        # new complete one, never a partial write.
         place_agent_folder(config, agent.name, compose_dir)
         # The agent's files, kept by the room as a repository of its own
         # (`kobo_api.room_repos`): what every later read and edit clones. A
@@ -1280,6 +1284,25 @@ class LoadStep:
 
     def run(self, ctx: Ctx) -> str:
         return load_agent_folder(ctx.config, ctx.agent.name)
+
+
+class DirectoryWireStep:
+    """WireStep's counterpart for a folder agent: hands the agent what its
+    contract names. Today that is the colleague pass, the Secret
+    `<name>-cabal` in the agent's namespace, which the pod reads as
+    `CABAL_COLLEAGUE_TOKEN`: without it the agent cannot ask a colleague or
+    trade for a tool gateway token. Runs after `LoadStep`, because the
+    running set makes the namespace the Secret goes into; the pod waits for
+    the Secret its contract names and starts once it is there."""
+
+    name = "wire"
+    label = "Deploy wiring"
+
+    def run(self, ctx: Ctx) -> str:
+        if not (cabal_enabled(ctx.config) and ctx.clients.cabal is not None):
+            return "no switchboard configured; nothing to hand over"
+        deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, ctx.agent, ctx.clients.sero)
+        return "colleague pass delivered"
 
 
 class ConnectStep:
@@ -2000,7 +2023,9 @@ def _set_service_account_and_model_env(data: dict, agent, config) -> None:
     data["service_account"] = f"agent-{agent.name}"
     through_gateway = gateway_on(config)
     model_env: dict[str, str] = {}
-    if not through_gateway:
+    # A folder agent reaches its model with the key the running set hands
+    # it, not through a cloud project: the two Vertex names would be noise.
+    if not through_gateway and not is_directory(agent):
         model_env = {
             "VERTEXAI_PROJECT": config.vertex_project,
             # Model-specific Vertex location (Gemini-3.1-Pro-Preview arc): this

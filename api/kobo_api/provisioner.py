@@ -70,6 +70,7 @@ from kobo_api.steps import (
     ConnectStep,
     DeployStep,
     DirectoryStep,
+    DirectoryWireStep,
     HelloStep,
     LoadStep,
     OnboardStep,
@@ -1146,6 +1147,7 @@ DIRECTORY_PIPELINE: list[Step] = [
     AvatarStep(),
     DirectoryStep(),
     LoadStep(),
+    DirectoryWireStep(),
 ]
 
 
