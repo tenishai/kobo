@@ -12,6 +12,7 @@ All notable changes to kobo are documented here. The format follows
   delivered, and the room then asked the deploy platform to redeploy an app a folder agent does not
   have, so the press answered "couldn't set up Slack" every time. The room now asks the platform
   only for an agent that has an app there; a folder agent's push is its whole delivery.
+  Its Slack row no longer reads as rebuilding for fifteen minutes after: nothing is built.
 
 ## [0.3.109] - 2026-12-19
 

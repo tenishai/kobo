@@ -236,6 +236,7 @@ from kobo_api.kinds import (
     RUN_MODE_HEADLESS,
     RUN_MODE_HTTP,
     is_connected,
+    is_directory,
     kind_for_backend,
     owns_repo,
 )
@@ -11370,7 +11371,9 @@ def create_app(
         # Rebuilding until the deployment moves off it (`_slack_rebuilding`).
         verdict = getattr(app.state, "health", {}).get(agent.name)
         # With bundles as artifacts the app lands by restart, not by build: no Rebuilding.
-        agent.slack_rebuild_image = None if delivery.configured() else getattr(verdict, "image", None)
+        # The same for an agent kept as a folder, whose image never changes.
+        no_build = delivery.configured() or is_directory(agent)
+        agent.slack_rebuild_image = None if no_build else getattr(verdict, "image", None)
         agent.slack_rebuild_at = row.wired_at
         state_token = slack_relay.mint_state(row)
         install = slack_relay.install_url(row.client_id or "", state_token, slack_relay.callback_url(base),
