@@ -2056,9 +2056,12 @@ def _scan_report_body(report: ScanReport) -> dict:
     }
 
 
-def _namespace_taken_block(app: FastAPI, name: str) -> JSONResponse | None:
+def _namespace_taken_block(app: FastAPI, name: str, *, cluster_optional: bool = False) -> JSONResponse | None:
     """None when no Kubernetes namespace named `name` exists; a 409 when one
     does, and a 503 when the cluster cannot be asked (issue #193).
+    `cluster_optional` is for a room that may have no cluster at all (agents
+    kept as folders, on a laptop): there a cluster that cannot be asked is
+    no cluster to clash with, and the answer is None.
 
     An agent's name is its namespace, and the deploy platform adopts a
     namespace that is already there. Called after the name-taken check, so
@@ -2069,6 +2072,9 @@ def _namespace_taken_block(app: FastAPI, name: str) -> JSONResponse | None:
     try:
         in_the_way = _namespace_in_the_way(app, name)
     except ClientError:
+        if cluster_optional:
+            log.info("no cluster to ask about a namespace named %s; the name is taken as free", name)
+            return None
         log.warning("could not check the cluster for namespace %s", name, exc_info=True)
         return JSONResponse(
             {"error": f"couldn't check the cluster for a namespace named {name!r}. Try again."},
@@ -7670,13 +7676,20 @@ def create_app(
             return JSONResponse({"error": f"name taken: {payload.name!r}", "code": NAME_TAKEN}, status_code=409)
         if cfg.delivery_backend == "directory":
             # The folder is the artifact (issue #207): a folder nobody
-            # recorded is someone else's, the #193 rule for folders. No
-            # cluster is asked about.
+            # recorded is someone else's, the #193 rule for folders.
             if (Path(cfg.directory_root) / payload.name).exists():
                 return JSONResponse(
                     {"error": f"name taken: a folder named {payload.name!r} already exists under the agent root"},
                     status_code=409,
                 )
+            # A running set on a cluster gives each folder agent a namespace
+            # of its own name, so the #193 rule holds there too: a namespace
+            # already there is something else's (the install's own services,
+            # say), and the agent would move into it and take it down when
+            # destroyed. A folder room with no cluster has nothing to ask.
+            blocked = _namespace_taken_block(app, payload.name, cluster_optional=True)
+            if blocked is not None:
+                return blocked
         else:
             blocked = _namespace_taken_block(app, payload.name)
             if blocked is not None:

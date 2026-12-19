@@ -14,6 +14,18 @@ All notable changes to kobo are documented here. The format follows
   trying to read one (kobo#685). They, and every route that edits an agent's files, now answer
   one sentence: the files were composed by the room and sent to the deploy platform, and the room
   keeps no copy to show or change here yet. The room keeping that copy is the next step.
+- **An agent kept as a folder cannot take the name of a namespace that is already there.** Where a
+  running set on a cluster gives each folder agent a namespace of its own name, the room asked the
+  cluster nothing, so an agent named after one of the install's own namespaces moved into it and
+  took it down when destroyed. The name is refused as it is for any other agent. A folder room with
+  no cluster to ask is unchanged.
+- **A running set that has just restarted is asked again.** A refused connection on the reload or
+  the removal failed the agent being made or destroyed on the spot. Nothing had been sent, so the
+  room tries again for about fifteen seconds before it gives up.
+- **After an upgrade that moves every agent, chat comes back sooner.** The pass that moves an
+  agent's listing to its new address ran once, half a minute after the room started, and then on
+  the five-minute beat; agents that were still starting waited for the beat. It now comes back
+  every half minute while a listing still waits.
 
 ## [0.3.110] - 2026-12-19
 

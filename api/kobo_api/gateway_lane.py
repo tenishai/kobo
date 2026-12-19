@@ -809,8 +809,12 @@ def _heal_ready_agents(app) -> list[str]:
     return healed
 
 
-# How soon after the worker starts the moved-listings pass first runs.
+# How soon after the worker starts the moved-listings pass first runs, and how
+# many times it comes back at that pace while a listing still waits for its
+# agent to answer at the new address (agents start a minute or two after the
+# room does). After that the beat carries on.
 FIRST_LISTINGS_PASS_S = 30.0
+LISTINGS_CATCH_UP_PASSES = 10
 
 
 async def heal_loop(app, *, interval_s: float = HEAL_INTERVAL_S) -> None:
@@ -819,22 +823,26 @@ async def heal_loop(app, *, interval_s: float = HEAL_INTERVAL_S) -> None:
     often as not, and a restart of either side is caught one interval later."""
     import asyncio
 
-    async def listings_follow_addresses() -> None:
+    async def listings_follow_addresses() -> int:
         # An agent whose address changed is listed where it now answers
         # (`kobo_api.directory.keep_reachable`). Its own try, like the rest.
         try:
             from . import directory
 
-            await asyncio.to_thread(directory.keep_reachable, app)
+            return int(await asyncio.to_thread(directory.keep_reachable, app) or 0)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("moved listings pass failed")
+            return 0
 
     # Not left for the first beat: after an upgrade that moves every agent,
-    # nobody can chat to one until its listing has followed it.
-    await asyncio.sleep(min(interval_s, FIRST_LISTINGS_PASS_S))
-    await listings_follow_addresses()
+    # nobody can chat to one until its listing has followed it. An agent
+    # still starting is come back for at the same pace, not five minutes on.
+    for _ in range(LISTINGS_CATCH_UP_PASSES):
+        await asyncio.sleep(min(interval_s, FIRST_LISTINGS_PASS_S))
+        if not await listings_follow_addresses():
+            break
     while True:
         await asyncio.sleep(interval_s)
         await listings_follow_addresses()

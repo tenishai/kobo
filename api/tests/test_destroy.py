@@ -2204,6 +2204,48 @@ def test_destroy_for_a_folder_agent_removes_the_folder_and_touches_no_platform(s
     session.close()
 
 
+def test_a_running_set_that_refuses_the_connection_is_asked_again(monkeypatch):
+    """Found on a single-machine install (2026-12-19): the running set had just restarted
+    and refused the connection, and the agent being made (or destroyed) failed on the spot.
+    Nothing was sent, so the room asks again; a request that was sent and then lost is not
+    repeated, and a running set that stays away still fails."""
+    import httpx as _httpx
+
+    from kobo_api import steps
+
+    calls: list[str] = []
+
+    def post(url, **kwargs):
+        calls.append(url)
+        if len(calls) < 3:
+            raise _httpx.ConnectError("[Errno 111] Connection refused")
+        return _httpx.Response(200, json={"name": "clio"})
+
+    monkeypatch.setattr(steps.httpx, "post", post)
+    assert steps.ask_running_set("http://set/reload", {"name": "clio"}, wait_s=1, sleep=lambda _s: None).status_code == 200
+    assert len(calls) == 3
+
+    def lost(url, **kwargs):
+        calls.append(url)
+        raise _httpx.ReadTimeout("sent, no answer")
+
+    calls.clear()
+    monkeypatch.setattr(steps.httpx, "post", lost)
+    with pytest.raises(_httpx.ReadTimeout):
+        steps.ask_running_set("http://set/remove", {"name": "clio"}, wait_s=1, sleep=lambda _s: None)
+    assert len(calls) == 1
+
+    def away(url, **kwargs):
+        calls.append(url)
+        raise _httpx.ConnectError("[Errno 111] Connection refused")
+
+    calls.clear()
+    monkeypatch.setattr(steps.httpx, "post", away)
+    with pytest.raises(_httpx.ConnectError):
+        steps.ask_running_set("http://set/reload", {"name": "clio"}, wait_s=1, sleep=lambda _s: None)
+    assert len(calls) == steps.RUNNING_SET_TRIES
+
+
 # --- from test_pr_broker.py ---
 
 
