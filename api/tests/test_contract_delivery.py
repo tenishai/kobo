@@ -30,7 +30,12 @@ from kobo_api.kinds import (
     kind_for_backend,
     writes_after_birth,
 )
-from kobo_api.main import OWN_SETTINGS_FILE, _org_config_check, create_app
+from kobo_api.main import (
+    FILES_OF_A_CONTRACT_AGENT,
+    OWN_SETTINGS_FILE,
+    _org_config_check,
+    create_app,
+)
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.org import load_org_config
 from kobo_api.provisioner import CONTRACT_PIPELINE, STEP_LABELS, Ctx, pipeline_for
@@ -412,3 +417,29 @@ def test_the_client_finds_the_apps_contract_row_not_a_repositorys():
         ]})
 
     assert _client(apps).find_contract_app(name=NAME) == 2
+
+
+# --- the agent's page: the panels that read its files ------------------------------------
+
+
+class _NoReads(FakeGitHub):
+    """A contract agent has no repository: any read of one is the bug (kobo#685)."""
+
+    def read_file(self, repo, path, ref=None):
+        raise AssertionError(f"read {path} of {repo!r}")
+
+
+def test_the_pages_file_panels_say_the_room_keeps_no_copy_instead_of_asking_github(session_factory, cfg):
+    """kobo#685: persona 502, guardrails 502, intake 500 on a healthy agent's page, each
+    from asking GitHub about a repository named None. Each answers the sentence now."""
+    session, _ = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7)
+    session.close()
+    clients = Clients(github=_NoReads(), gojira=FakeGojira(), cloud=FakeCloud(), agent=None, kubectl=FakeKubectl())
+    client = TestClient(create_app(session_factory, config=cfg, clients=clients, role=ROLE_API))
+
+    for path in ("persona", "guardrails", "intake"):
+        r = client.get(f"/api/agents/{NAME}/{path}")
+        assert r.status_code == 409 and r.json()["error"] == FILES_OF_A_CONTRACT_AGENT, (path, r.text)
+    # and an edit is refused the same way, before any clone (the write gate)
+    r = client.put(f"/api/agents/{NAME}/guardrails", json={"rules": [], "base_sha": None})
+    assert r.status_code == 409 and r.json()["error"] == FILES_OF_A_CONTRACT_AGENT, r.text

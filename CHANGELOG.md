@@ -8,6 +8,12 @@ All notable changes to kobo are documented here. The format follows
 
 ### Fixed
 
+- **A contract agent's page no longer asks GitHub about a repository it does not have.** An agent
+  the room composed and handed to the deploy platform (`delivery_backend: gojira`) has no
+  repository, and its page's persona, guardrails and intake panels answered 502, 502 and 500 from
+  trying to read one (kobo#685). They, and every route that edits an agent's files, now answer
+  one sentence: the files were composed by the room and sent to the deploy platform, and the room
+  keeps no copy to show or change here yet. The room keeping that copy is the next step.
 - **An agent kept as a folder cannot take the name of a namespace that is already there.** Where a
   running set on a cluster gives each folder agent a namespace of its own name, the room asked the
   cluster nothing, so an agent named after one of the install's own namespaces moved into it and
