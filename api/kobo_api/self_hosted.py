@@ -249,10 +249,13 @@ def _server_sentence(resp: httpx.Response, api_key: str | None) -> str:
 def probe(base_url: str, api_key: str | None, models: list[dict[str, str]], options: dict[str, Any], *,
           client: httpx.Client | None = None) -> ProbeResult:
     """Ask the endpoint what it serves, then ask each named model for a
-    short answer with the row's options. Raises `EndpointRefused` when
-    `/models` does not answer (nothing to connect); a model that fails is
-    marked, not raised. The key travels only on the Authorization header
-    and is cut from any sentence that could carry it."""
+    short answer with the row's options. Raises `EndpointRefused` when the
+    endpoint cannot be reached at all (nothing to connect); a model that
+    fails is marked, not raised. An endpoint that answers but refuses the
+    listing is still asked for each named model: some hosted APIs serve
+    chat in this shape and keep their model list in another, and the short
+    answer is the proof that counts. The key travels only on the
+    Authorization header and is cut from any sentence that could carry it."""
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     own = client is None
     client = client or http_client()
@@ -261,9 +264,7 @@ def probe(base_url: str, api_key: str | None, models: list[dict[str, str]], opti
             resp = client.get(f"{base_url}/models", headers=headers)
         except httpx.HTTPError as exc:
             raise EndpointRefused(f"{host_of(base_url)} did not answer at {base_url}/models: {type(exc).__name__}") from None
-        if resp.status_code >= 400:
-            raise EndpointRefused(f"{host_of(base_url)} refused {base_url}/models: {_server_sentence(resp, api_key)}")
-        result = ProbeResult(listed=_listed_ids(resp))
+        result = ProbeResult(listed=_listed_ids(resp) if resp.status_code < 400 else [])
         for entry in models:
             body: dict[str, Any] = {
                 "model": entry["name"],

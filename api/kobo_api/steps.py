@@ -1321,13 +1321,31 @@ class DirectoryWireStep:
     label = "Deploy wiring"
 
     def run(self, ctx: Ctx) -> str:
-        if not (cabal_enabled(ctx.config) and ctx.clients.cabal is not None):
-            return "no switchboard configured; nothing to hand over"
-        issued = deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, ctx.agent, ctx.clients.sero)
-        # A pod that had already started (a retry, a repair) holds the pass
-        # this one just took back: restart it onto the new one.
-        delivery.restart_onto(ctx.clients.kubectl, ctx.agent.name, issued)
-        return "colleague pass delivered"
+        agent, config = ctx.agent, ctx.config
+        issued: dict[str, dict[str, str]] = {}
+        handed: list[str] = []
+        if cabal_enabled(config) and ctx.clients.cabal is not None:
+            issued.update(deliver_pass(ctx.clients.kubectl, ctx.clients.cabal, agent, ctx.clients.sero))
+            handed.append("colleague pass")
+        # The agent's own key for the room's model gateway (kobo#390), the
+        # same way and for the same models as WireStep hands a repository agent.
+        if gateway_on(config) and ctx.clients.models_gateway is not None:
+            issued.update(deliver_models_key(
+                ctx.clients, config, agent,
+                models=key_models(
+                    _offered_entries(ctx.session, config), _integration_rows(ctx.session),
+                    _model_entries(ctx.session), agent.model_id,
+                ),
+                acting_email=agent.created_by,
+                spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
+            ))
+            handed.append("model key")
+        if not handed:
+            return "nothing to hand over"
+        # A pod that had already started (a retry, a repair) holds what these
+        # just took back: restart it onto the new ones.
+        delivery.restart_onto(ctx.clients.kubectl, agent.name, issued)
+        return " and ".join(handed) + " delivered"
 
 
 class ConnectStep:

@@ -41,6 +41,7 @@ from kobo_api import admin_integrations as admin_integrations_flow
 from kobo_api import admin_roles as admin_roles_catalogue
 from kobo_api import (
     admin_store,
+    agentgateway_models,
     audit,
     audit_agents,
     cloud_identity,
@@ -3391,6 +3392,9 @@ async def _room_lifespan(app: FastAPI):
             # What each agent the room built is told about its own access and
             # the room, kept in step every five minutes (`kobo_api.room_notes`).
             tasks.append(asyncio.create_task(room_notes.keep_loop(app)))
+            # Monthly spend limits on agentgateway: the limit is moved onto the new
+            # month within minutes of its start (`agentgateway_models.month_loop`).
+            tasks.append(asyncio.create_task(agentgateway_models.month_loop(app)))
         # Parked connected agents: asks the platform once a minute whether
         # their setup pull request has been merged, and resumes them.
             tasks.append(asyncio.create_task(waiting_sweep_loop(app)))
@@ -4704,6 +4708,23 @@ def create_app(
         seen = {a["agent"] for a in spend["agents"]}
         uncounted = sorted(names - keyed - seen) if keyed is not None else []
         return JSONResponse({"measured": True, "days": days, **spend, "uncounted": uncounted})
+
+    def _spend_limit_reached(session: Session, agent: Agent) -> bool:
+        """Whether `agent` has spent its month's limit, asked only after a
+        turn failed: the model gateway refuses its calls then, and the person
+        is told that and not that the switchboard is down. False whenever it
+        cannot be said for sure."""
+        gateway = _spend_gateway()
+        if gateway is None:
+            return False
+        limit = spend_limits.limit_for(agent, spend_limits.room_limit(session))
+        if limit is None:
+            return False
+        try:
+            key = gateway.key_budgets().get(f"agent:{agent.name}")
+        except ClientError:
+            return False
+        return key is not None and float(key.get("spend") or 0.0) >= limit
 
     def _spend_gateway():
         """The model gateway for the spend limit routes, or None when the
@@ -8373,6 +8394,17 @@ def create_app(
                             )
                         },
                         status_code=503,
+                    )
+                if _spend_limit_reached(session, agent):
+                    return JSONResponse(
+                        {
+                            "error": (
+                                "This agent has reached its monthly spend limit, so its model calls "
+                                "are stopped until the month ends. A room admin can raise the limit "
+                                "under Admin, Usage."
+                            )
+                        },
+                        status_code=429,
                     )
                 return JSONResponse(
                     {"error": "The switchboard did not answer. Try again shortly."},
@@ -15589,11 +15621,19 @@ def build_default_app() -> FastAPI:
     # calling it (`kobo_api.agentgateway_admin`); the room then drives that
     # gateway through the same interface, and no other.
     if config.agentgateway_namespace and clients.kubectl is not None:
-        from kobo_api.agentgateway_admin import AgentGatewayAdmin
+        from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
 
-        clients.liminal_admin = AgentGatewayAdmin(
+        gateway_file = GatewayFile(
             clients.kubectl, config.agentgateway_namespace, carrier=config.bab_url,
+            models=bool(config.agentgateway_admin_url),
         )
+        clients.liminal_admin = AgentGatewayAdmin(gateway_file)
+        # The same gateway for models (`kobo_api.agentgateway_models`): the
+        # room's model gateway client is then the one that writes that file.
+        if config.agentgateway_admin_url:
+            from kobo_api.agentgateway_models import AgentGatewayModels
+
+            clients.models_gateway = AgentGatewayModels(gateway_file, config.agentgateway_admin_url)
     clients.bab = build_bab(config)
     # Boot-time write probe for the Slack token Secret: rotation is the one
     # write whose failure is unrecoverable, and it happens ~12h after boot

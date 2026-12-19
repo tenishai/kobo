@@ -407,6 +407,12 @@ class Config(BaseModel):
     # no other. Both empty: the room runs as it does today.
     agentgateway_url: str = ""
     agentgateway_namespace: str = ""
+    # The same gateway as the room's model gateway (`kobo_api.agentgateway_models`):
+    # its admin address inside the cluster, where the room reads what was
+    # metered and what each key has spent. Set it with `models_gateway_url`,
+    # the address agents call for models; the room then writes the models and
+    # each agent's key into the gateway's file, and needs no master key.
+    agentgateway_admin_url: str = ""
     # Where destroy tells the running set an agent is gone: a POST with
     # `{"name"}`, answered once what ran it has been taken down (its memory
     # with it). Empty leaves the running set to notice the folder is gone on

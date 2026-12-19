@@ -107,8 +107,11 @@ def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
     return {"name": name, "mcp": {"host": _mcp_address(spec.get("address") or "")}}
 
 
-def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, audience: str = AUDIENCE) -> str:
-    """The gateway's whole config file for `state`."""
+def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, audience: str = AUDIENCE,
+           models: bool = False) -> str:
+    """The gateway's whole config file for `state`: the tool side always, and
+    the model side (`kobo_api.agentgateway_models`) when the room uses this
+    gateway for models too."""
     targets: dict[str, dict[str, Any]] = state.get("targets") or {}
     rules = [rule for grant in sorted(state.get("grants") or [], key=lambda g: g["persona"])
              for rule in rules_for(grant, targets)]
@@ -127,6 +130,10 @@ def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, au
             "targets": [_target(name, targets[name], carrier) for name in sorted(targets)],
         }
     }
+    if models:
+        from kobo_api.agentgateway_models import sections
+
+        doc = {**sections(state), **doc}
     return "# Written by the room (kobo_api.agentgateway_admin). Changes made here are overwritten.\n" + yaml.safe_dump(
         doc, sort_keys=False, default_flow_style=False, width=4096
     )
@@ -137,36 +144,51 @@ def _mcp_address(address: str) -> str:
     return address if address.endswith(MCP_SUFFIX) else f"{address}{MCP_SUFFIX}"
 
 
-class AgentGatewayAdmin:
-    """`LiminalAdminClient`, answered for agentgateway standalone."""
+class GatewayFile:
+    """What the room has told the gateway, kept, and the file written from it.
+    One of these is shared by the tool side (`AgentGatewayAdmin`) and the model
+    side (`kobo_api.agentgateway_models.AgentGatewayModels`), so the two write
+    one file and never over each other."""
 
-    def __init__(self, kubectl: KubectlClient, namespace: str, *, carrier: str = ""):
+    def __init__(self, kubectl: KubectlClient, namespace: str, *, carrier: str = "", models: bool = False):
         self._kubectl = kubectl
         self._namespace = namespace
         # The permission service's base URL: what carries a call to a connected server.
         self._carrier = carrier
-        self._lock = threading.Lock()
+        # Whether the file carries the model side too.
+        self.models = models
+        self.lock = threading.Lock()
 
-    # ---- state ------------------------------------------------------------
-
-    def _state(self) -> dict[str, Any]:
+    def state(self) -> dict[str, Any]:
         raw = self._kubectl.secret_literals(self._namespace, STATE_SECRET, missing_ok=True).get(STATE_KEY)
         if not raw:
-            return {"targets": {}, "grants": []}
-        try:
-            state = json.loads(raw)
-        except ValueError as exc:
-            raise ClientError("the gateway's kept state is not readable; nothing was changed") from exc
+            state: dict[str, Any] = {}
+        else:
+            try:
+                state = json.loads(raw)
+            except ValueError as exc:
+                raise ClientError("the gateway's kept state is not readable; nothing was changed") from exc
         state.setdefault("targets", {})
         state.setdefault("grants", [])
+        state.setdefault("models", {})
+        state.setdefault("keys", {})
         return state
 
-    def _write(self, state: dict[str, Any]) -> None:
+    def write(self, state: dict[str, Any]) -> None:
         """Keep `state` and write the gateway's file from it. The state goes
         first: a room that stops between the two writes the file again on its
         next change, and nothing it was told is lost."""
         self._kubectl.apply_secret(self._namespace, STATE_SECRET, {STATE_KEY: json.dumps(state, sort_keys=True)})
-        self._kubectl.apply_secret(self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state, carrier=self._carrier)})
+        self._kubectl.apply_secret(
+            self._namespace, CONFIG_SECRET, {CONFIG_KEY: render(state, carrier=self._carrier, models=self.models)}
+        )
+
+
+class AgentGatewayAdmin:
+    """`LiminalAdminClient`, answered for agentgateway standalone."""
+
+    def __init__(self, file: GatewayFile):
+        self._file = file
 
     # ---- what the room asks ------------------------------------------------
 
@@ -176,45 +198,45 @@ class AgentGatewayAdmin:
                 issuer=g.get("issuer") or "", persona=g["persona"], scopes=tuple(g.get("scopes") or ()),
                 allowed_handlers=None if g.get("allowed_handlers") is None else tuple(g["allowed_handlers"]),
             )
-            for g in self._state()["grants"]
+            for g in self._file.state()["grants"]
         ]
 
     def grant(self, grant: GatewayGrant) -> None:
-        with self._lock:
-            state = self._state()
+        with self._file.lock:
+            state = self._file.state()
             state["grants"] = [g for g in state["grants"] if g["persona"] != grant.persona] + [{
                 "issuer": grant.issuer, "persona": grant.persona, "scopes": sorted(grant.scopes),
                 "allowed_handlers": None if grant.allowed_handlers is None else sorted(grant.allowed_handlers),
             }]
-            self._write(state)
+            self._file.write(state)
 
     def revoke(self, issuer: str, persona: str) -> None:
-        with self._lock:
-            state = self._state()
+        with self._file.lock:
+            state = self._file.state()
             state["grants"] = [g for g in state["grants"] if g["persona"] != persona]
-            self._write(state)
+            self._file.write(state)
 
     def list_targets(self) -> list[dict]:
-        return [{"name": name, "status": "live", "spec": spec} for name, spec in sorted(self._state()["targets"].items())]
+        return [{"name": name, "status": "live", "spec": spec} for name, spec in sorted(self._file.state()["targets"].items())]
 
     def put_target(self, name: str, spec: dict) -> dict:
         if "_" in name:
             raise ClientError(f"the gateway names a tool <target>_<tool>, so a target's name cannot hold an underscore: {name}")
         if not str(spec.get("address") or "").startswith(("https://", "http://")):
             raise ClientError(f"the {name} target has no address the gateway can call")
-        with self._lock:
-            state = self._state()
+        with self._file.lock:
+            state = self._file.state()
             state["targets"][name] = {key: spec[key] for key in ("address", "required_scope", "tool_scopes") if key in spec}
-            self._write(state)
+            self._file.write(state)
         return {"name": name, "status": "ready"}
 
     def delete_target(self, name: str) -> dict:
-        with self._lock:
-            state = self._state()
+        with self._file.lock:
+            state = self._file.state()
             if name not in state["targets"]:
                 raise TargetNotFound(f"the gateway serves no {name} target")
             del state["targets"][name]
-            self._write(state)
+            self._file.write(state)
         return {"removed": name}
 
     def cards(self) -> list[dict]:
