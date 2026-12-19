@@ -809,14 +809,35 @@ def _heal_ready_agents(app) -> list[str]:
     return healed
 
 
+# How soon after the worker starts the moved-listings pass first runs.
+FIRST_LISTINGS_PASS_S = 30.0
+
+
 async def heal_loop(app, *, interval_s: float = HEAL_INTERVAL_S) -> None:
     """`heal` over every ready agent, every `interval_s` for the life of the
     process. Sleeps first: the gateway was in step at boot a minute ago as
     often as not, and a restart of either side is caught one interval later."""
     import asyncio
 
+    async def listings_follow_addresses() -> None:
+        # An agent whose address changed is listed where it now answers
+        # (`kobo_api.directory.keep_reachable`). Its own try, like the rest.
+        try:
+            from . import directory
+
+            await asyncio.to_thread(directory.keep_reachable, app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("moved listings pass failed")
+
+    # Not left for the first beat: after an upgrade that moves every agent,
+    # nobody can chat to one until its listing has followed it.
+    await asyncio.sleep(min(interval_s, FIRST_LISTINGS_PASS_S))
+    await listings_follow_addresses()
     while True:
         await asyncio.sleep(interval_s)
+        await listings_follow_addresses()
         try:
             await asyncio.to_thread(_heal_ready_agents, app)
         except asyncio.CancelledError:
