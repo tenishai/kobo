@@ -817,7 +817,7 @@
       {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "identity"}
         <p class="page__foot">No secret is kept anywhere: the app trusts this room's identity. Each agent asks for this connection on its Access tab.</p>
       {:else if form.entry.auth === MCP_SERVER_AUTH || form.entry.auth === AMPLITUDE_AUTH}
-        <p class="page__foot">The {form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "token" ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
+        <p class="page__foot">The {form.entry.preset ? "key" : form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "token" ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
       {:else if SERVICE_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The keys are kept for the permission service alone and never shown again; it checks them with {VENDOR_OF_AUTH[form.entry.auth]} before anything is saved.</p>
       {:else if form.entry.fields.some((f) => f.secret)}
