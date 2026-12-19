@@ -163,6 +163,11 @@ def split_catalogue_id(model_id: str) -> tuple[str, str] | None:
     return parts[1], parts[2]
 
 
+def row_id(name: str) -> str:
+    """The id an endpoint's row goes by: its name, lower-cased and hyphenated."""
+    return re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:64]
+
+
 def secret_name(row_id: str) -> str:
     return f"{SECRET_PREFIX}{row_id}"
 

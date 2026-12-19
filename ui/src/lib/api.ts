@@ -889,9 +889,21 @@ export async function fetchModels(): Promise<ModelsCatalog> {
 /** The room's setup form (`GET /api/setup`): whether the room still has no
  * model, whether this person may give it one, and the places the form
  * offers. `key` says whether a place takes an API key. */
-export type SetupPlace = { id: string; label: string; address: string; key: "none" | "needed" | "optional" };
-export type SetupState = { needed: boolean; admin: boolean; admin_panel: boolean; places: SetupPlace[] };
-export type SetupFound = { address: string; host: string; models: string[] };
+export type SetupPlace = {
+  id: string;
+  label: string;
+  address: string;
+  key: "none" | "needed" | "optional";
+  /** Which of the form's two ways the place is behind: a key from a company,
+   * a model server on this machine, or an address the person types. */
+  kind: "key" | "local" | "address";
+  /** How the company's keys begin, and where a person makes one. */
+  key_prefix: string;
+  key_url: string;
+};
+export type SetupState = { needed: boolean; admin: boolean; admin_panel: boolean; places: SetupPlace[]; held?: string[] };
+export type SetupFound = { address: string; host: string; models: string[]; suggested: string | null };
+export type SetupLocal = SetupFound & { id: string; label: string };
 export type SetupDone = { connection: string; offered: string[]; failed: { name: string; reason: string }[] };
 
 export async function fetchSetup(): Promise<SetupState> {
@@ -900,7 +912,7 @@ export async function fetchSetup(): Promise<SetupState> {
 }
 
 /** Ask an address what models it serves. Nothing is kept. */
-export async function findSetupModels(input: { address: string; key: string }): Promise<SetupFound> {
+export async function findSetupModels(input: { place: string; address: string; key: string }): Promise<SetupFound> {
   const res = await fetch("/api/setup/models", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -909,7 +921,13 @@ export async function findSetupModels(input: { address: string; key: string }): 
   return parse<SetupFound>(res);
 }
 
-/** Connect the address and offer the chosen models. */
+/** Look for a model server on the machine the room runs on. */
+export async function lookForLocalModels(): Promise<SetupLocal[]> {
+  const res = await fetch("/api/setup/local");
+  return (await parse<{ found: SetupLocal[] }>(res)).found;
+}
+
+/** Connect the place and offer the chosen models. */
 export async function finishSetup(input: { place: string; address: string; key: string; models: string[] }): Promise<SetupDone> {
   const res = await fetch("/api/setup", {
     method: "POST",
@@ -1824,7 +1842,7 @@ export type AdminPeopleLists = {
 
 /** `kept` is true once the People page has saved the lists: the room keeps
  * them from then on and no longer reads them from its settings file. */
-export type AdminPeople = AdminPeopleLists & { kept?: boolean };
+export type AdminPeople = AdminPeopleLists & { kept?: boolean; sign_in?: boolean; home_person?: string };
 
 export async function fetchAdminPeople(): Promise<AdminPeople> {
   const res = await fetch("/api/admin/people");

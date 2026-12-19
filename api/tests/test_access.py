@@ -8324,7 +8324,7 @@ def test_the_people_page_saves_who_runs_the_room_and_every_replica_follows(tmp_p
     page = lambda who=ops: c.get("/api/admin/people", headers=who)
     save = lambda who, **lists: c.put("/api/admin/people", headers=who, json=lists)
     assert page().json() == {"admin_groups": ["platform"], "operators": ["ops@example.com"], "reader_groups": [],
-                             "slack_operators": [], "kept": False}
+                             "slack_operators": [], "kept": False, "sign_in": True, "home_person": ""}
     assert page(dee).status_code == 403 and save(dee, operators=["dee@example.com"]).status_code == 403
 
     # A bad entry saves nothing, and neither does a save that takes the saver out:

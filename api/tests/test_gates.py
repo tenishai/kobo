@@ -2317,6 +2317,13 @@ def test_a_room_with_no_sign_in_belongs_to_its_home_person(session_factory, tmp_
     assert client.get("/api/whoami").json()["email"] == "me@home.lan"
     state = client.get("/api/setup").json()
     assert state["needed"] is True and state["admin"] is True
+    # They run the room: with the admin panel on, its pages are theirs.
+    assert client.get("/api/whoami").json()["operator"] is True
+    assert client.get("/api/admin/people").status_code == 404
+    with_panel = TestClient(create_app(session_factory, config=home.model_copy(update={"admin_panel": True})))
+    people = with_panel.get("/api/admin/people")
+    assert people.status_code == 200
+    assert (people.json()["sign_in"], people.json()["home_person"]) == (False, "me@home.lan")
 
     guarded = home.model_copy(update={"iap_audience": "test-audience"})
     assert TestClient(create_app(session_factory, config=guarded)).get("/api/whoami").status_code == 401

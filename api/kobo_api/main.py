@@ -1023,12 +1023,12 @@ class SetupFind(BaseModel):
     model_config = ConfigDict(extra="forbid")
     address: str = Field(min_length=1, max_length=500)
     key: str = Field(default="", max_length=2000)
+    place: str = Field(default="other", max_length=40)
 
 
 class SetupFinish(SetupFind):
     """The setup form, finished: the place chosen and the models to offer."""
 
-    place: str = Field(default="other", max_length=40)
     models: list[str] = Field(min_length=1, max_length=50)
 
 
@@ -2722,6 +2722,10 @@ def _is_admin_under(request: Request, cfg: Config) -> bool:
     themselves out of the room."""
     email = (getattr(request.state, "iap_email", None) or "").lower()
     if _is_operator(email, cfg):
+        return True
+    # A room with no sign-in belongs to its home person, who runs it: there
+    # is nobody else to be its admin (`kobo_api.iap.HomePersonMiddleware`).
+    if email and not cfg.perimeter and email == cfg.home_person.strip().lower():
         return True
     if not email or not cfg.admin_groups:
         return False
@@ -5049,7 +5053,12 @@ def create_app(
             return blocked
         with app.state.session_factory() as session:
             kept = room_people.kept(session) is not None
-        return JSONResponse({**room_people.current(app.state.config), "kept": kept})
+        cfg = app.state.config
+        return JSONResponse({
+            **room_people.current(cfg), "kept": kept,
+            # A room with no sign-in has one person, and the lists wait for sign-in.
+            "sign_in": bool(cfg.perimeter), "home_person": "" if cfg.perimeter else cfg.home_person.strip(),
+        })
 
     @app.put("/api/admin/people")
     def admin_put_people(
@@ -5857,20 +5866,35 @@ def create_app(
         """Whether the room still needs its first model, whether this person
         may give it one, and the places the form offers."""
         owed = room_setup.needed(session, app.state.config)
+        may = _may_set_up(request)
+        held = room_setup.held(session, app.state.config) if may else []
         session.commit()  # the first read seeds the model table
         return JSONResponse({
-            "needed": owed, "admin": _may_set_up(request), "places": room_setup.places(app.state.config),
+            "needed": owed, "admin": may, "places": room_setup.places(app.state.config),
+            # The key places the room already holds a key for.
+            "held": held,
             # Whether the admin panel's pages exist to manage the models afterwards.
             "admin_panel": bool(app.state.config.admin_panel),
         })
 
-    @app.post("/api/setup/models")
-    def setup_find_models(payload: SetupFind, request: Request) -> JSONResponse:
-        """Ask an address what models it serves. Nothing is kept."""
+    @app.get("/api/setup/local")
+    def setup_look(request: Request) -> JSONResponse:
+        """Look for a model server on the machine the room runs on. Nothing is kept."""
         if not _may_set_up(request):
             return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        return JSONResponse({"found": room_setup.look(app.state.config)})
+
+    @app.post("/api/setup/models")
+    def setup_find_models(
+        payload: SetupFind, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Ask an address what models it serves. Nothing is kept. No key
+        given asks with the one the room keeps for that place, if any."""
+        if not _may_set_up(request):
+            return JSONResponse({"error": "setting up the room is for the room's admins"}, status_code=403)
+        key = payload.key.strip() or room_setup.kept_key(session, app.state.clients, payload.place, payload.address)
         try:
-            return JSONResponse(room_setup.find(payload.address, payload.key))
+            return JSONResponse(room_setup.find(payload.address, key, place=payload.place))
         except room_setup.SetupRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
 

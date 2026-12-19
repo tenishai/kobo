@@ -2074,7 +2074,7 @@ def _connect_self_hosted(
     probe = _self_hosted_probe(base_url, api_key, models, options)
     if not probe.answering:
         raise ConnectRefused(f"none of the models answered at {self_hosted.host_of(base_url)}: {probe.sentence()}")
-    row_id = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:64]
+    row_id = self_hosted.row_id(name)
     if not row_id:
         raise ConnectRefused("name this endpoint with letters or digits")
     spec: dict[str, Any] = {

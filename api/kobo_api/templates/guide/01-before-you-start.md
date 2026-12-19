@@ -11,13 +11,14 @@ Kobo is an assembly room for agents. You pick who an agent is, give it a name an
 
 ## A new room asks for its model first
 
-Agents need a model to think with. A room that has none yet shows one short form on the **Agents** page in place of the list, and only a room admin can fill it in. It asks three things:
+Agents think with an AI model. The room does not come with one, so it uses yours. A room that has none yet shows one short form on the **Agents** page in place of the list, and only a room admin can fill it in. A room with no sign-in belongs to the person who installed it, and that person is its admin. The form offers two ways:
 
-1. **Where is your model?** A hosted service you have a key for, such as Anthropic or OpenAI. Or a model you run yourself: Ollama or LM Studio on the machine the room runs on, or any address that answers the way OpenAI's does.
-2. **Its address, or your key.** A hosted service needs only the key. A model you run needs only its address, which the form fills in for Ollama and LM Studio. The key is kept in the room's secret store and is never shown again.
-3. **Which model?** Press **Find models** and the room lists what that place serves. Pick one or a few and press **Finish**. Each is asked a short question first, and one that does not answer is left out and named.
+- **An API key.** A key from Anthropic or OpenAI. Their models run your agents, and the use is billed to your account with them. Paste the key and press **Continue**. The room can tell whose key it is, keeps it safe and never shows it again.
+- **A model you run yourself.** Ollama or LM Studio on the computer the room runs on, which the room finds without being told, or a model server at another address that answers the way OpenAI's does. No account with a model company is needed.
 
-After that the list comes back and you can create your first agent. Anyone who is not an admin sees a note saying the room is not set up yet. To add more models later, an admin opens the same form at **Add a model**, or uses **Admin, Integrations** and **Admin, Models**, which hold everything the form set up.
+Either way the room then shows the models it found with one already picked. Keep it or choose another and press **Finish**. The model is asked a short question first, and if it does not answer the form says why.
+
+After that the list comes back and you can create your first agent. Anyone who is not an admin sees a note saying the room is not set up yet. To add another model later, an admin opens the same form at **Add a model**, where a company whose key the room already holds does not ask for it again. **Admin, Integrations** and **Admin, Models** hold everything the form set up.
 
 ## What you get
 

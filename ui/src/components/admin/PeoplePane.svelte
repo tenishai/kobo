@@ -100,6 +100,12 @@
   {:else if people.isError}
     <p class="panel__note">Could not read the room's people just now.</p>
   {:else}
+    {#if people.data?.sign_in === false}
+      <p class="panel__note" role="note">
+        This room has no sign-in, so everyone who can open it runs it{people.data.home_person ? `, as ${people.data.home_person}` : ""}.
+        The lists below start to count once sign-in is turned on.
+      </p>
+    {/if}
     <div class="table-card"><table class="panel__table">
       <thead><tr><th>Who</th><th>Can</th><th>Set to</th></tr></thead>
       <tbody>

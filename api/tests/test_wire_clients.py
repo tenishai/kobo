@@ -1449,39 +1449,91 @@ def test_an_approval_and_a_revoke_each_rewrite_the_agents_access_note(a2a_room):
 
 def test_a_room_with_no_model_asks_for_one_and_setup_connects_it(session_factory, tmp_path, monkeypatch):
     """The setup form's contract (`kobo_api.room_setup`): a room with a model
-    gateway and no model in its settings says setup is needed; asking an
-    address lists what it serves; finishing connects the address, offers the
-    models that answered a short test, names the one that did not, and the
-    room no longer asks. A place on "this machine" is offered only when the
-    install says how the room reaches that machine."""
+    gateway and no model in its settings says setup is needed. The form has
+    two ways: a company's key, told apart by how the key begins, or a model
+    the person runs. The room looks for a model server on its own machine
+    (offered only when the install says how the room reaches that machine)
+    and answers the ones that answer, each with a model to start on.
+    Finishing connects the place and offers the model that answered a short
+    test, and the room no longer asks."""
     from kobo_api import room_models, room_setup
 
-    server = SelfHostedServer(alive={"qwen2.5:0.5b"}, listed=["qwen2.5:0.5b", "gone"])
-    monkeypatch.setattr(self_hosted, "http_client", server.client)
+    server = SelfHostedServer(alive={"qwen2.5:0.5b"}, listed=["qwen2.5:0.5b", "gone", "nomic-embed-text"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # Only Ollama's port answers on this machine; LM Studio is not running.
+        if request.url.port == 1234:
+            raise httpx.ConnectError("refused", request=request)
+        return server.handler(request)
+
+    monkeypatch.setattr(self_hosted, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(handler)))
     config, clients, _, _ = _self_hosted_room(tmp_path)
     config = config.model_copy(update={"models": [], "local_models_host": "host.internal"})
     session = session_factory()
 
     assert room_setup.needed(session, config) is True
-    assert [p["id"] for p in room_setup.places(config)] == ["anthropic", "openai", "ollama", "lm-studio", "other"]
+    assert [(p["id"], p["kind"]) for p in room_setup.places(config)] == [
+        ("anthropic", "key"), ("openai", "key"), ("ollama", "local"), ("lm-studio", "local"), ("other", "address")]
     assert [p["id"] for p in room_setup.places(config.model_copy(update={"local_models_host": ""}))] == ["anthropic", "openai", "other"]
-    ollama = next(p for p in room_setup.places(config) if p["id"] == "ollama")
-    assert ollama == {"id": "ollama", "label": "Ollama on this machine", "address": "http://host.internal:11434", "key": "none"}
+    by_id = {p["id"]: p for p in room_setup.places(config)}
+    assert (by_id["anthropic"]["key_prefix"], by_id["openai"]["key_prefix"]) == ("sk-ant-", "sk-")
+    assert by_id["ollama"]["address"] == "http://host.internal:11434" and by_id["ollama"]["key"] == "none"
 
-    found = room_setup.find(ollama["address"], None)
-    assert found == {"address": "http://host.internal:11434/v1", "host": "host.internal:11434", "models": ["gone", "qwen2.5:0.5b"]}
+    (ollama,) = room_setup.look(config)
+    assert ollama == {"id": "ollama", "label": "Ollama", "address": "http://host.internal:11434/v1", "host": "host.internal:11434",
+                      "models": ["gone", "qwen2.5:0.5b"], "suggested": "qwen2.5:0.5b"}
+    assert room_setup.look(config.model_copy(update={"local_models_host": ""})) == []
 
+    with pytest.raises(room_setup.SetupRefused, match="None of the models answered at host.internal:11434.*`gone` failed"):
+        room_setup.finish(session, clients, config, place="ollama", address=ollama["address"], key=None,
+                          models=["gone"], actor="ops@example.com", room_groups=["Shared"])
+    session.rollback()
     done = room_setup.finish(session, clients, config, place="ollama", address=ollama["address"], key=None,
-                             models=["qwen2.5:0.5b", "gone"], actor="ops@example.com", room_groups=["Shared"])
+                             models=["qwen2.5:0.5b"], actor="ops@example.com", room_groups=["Shared"])
     session.commit()
-    assert done["connection"] == "ollama" and done["offered"] == ["qwen2.5:0.5b"]
-    assert [f["name"] for f in done["failed"]] == ["gone"]
+    assert done == {"connection": "ollama", "offered": ["qwen2.5:0.5b"], "failed": []}
     assert [m.id for m in room_models.enabled_entries(session, config)] == ["self-hosted/ollama/qwen2.5:0.5b"]
     assert room_setup.needed(session, config) is False
 
-    with pytest.raises(room_setup.SetupRefused, match="Pick at least one model"):
+    with pytest.raises(room_setup.SetupRefused, match="Pick a model"):
         room_setup.finish(session, clients, config, place="other", address="http://10.0.0.5", key=None, models=[" "],
                           actor="ops@example.com", room_groups=["Shared"])
+
+
+def test_setup_opened_again_adds_a_model_and_keeps_what_the_place_had(session_factory, tmp_path, monkeypatch):
+    """The form opened again on a place it connected before adds to it: the
+    earlier model stays offered, and no key typed means the key the room
+    keeps, both to list the models and to connect. An address the person
+    typed is its own connection, named by its host."""
+    from kobo_api import room_models, room_setup
+
+    server = SelfHostedServer(alive={"claude-sonnet-9", "claude-haiku-9", "big"})
+    monkeypatch.setattr(self_hosted, "http_client", server.client)
+    config, clients, _, kubectl = _self_hosted_room(tmp_path)
+    config = config.model_copy(update={"models": []})
+    session = session_factory()
+    address = "https://api.anthropic.com"
+
+    assert room_setup.held(session, config) == []
+    room_setup.finish(session, clients, config, place="anthropic", address=address, key="sk-ant-one",
+                      models=["claude-sonnet-9"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert room_setup.held(session, config) == ["anthropic"]
+    assert room_setup.kept_key(session, clients, "anthropic", address) == "sk-ant-one"
+    assert room_setup.kept_key(session, clients, "anthropic", "https://elsewhere.example") is None
+
+    done = room_setup.finish(session, clients, config, place="anthropic", address=address, key="",
+                             models=["claude-haiku-9"], actor="ops@example.com", room_groups=["Shared"])
+    session.commit()
+    assert done == {"connection": "anthropic", "offered": ["claude-haiku-9"], "failed": []}
+    assert sorted(m.id for m in room_models.enabled_entries(session, config)) == [
+        "self-hosted/anthropic/claude-haiku-9", "self-hosted/anthropic/claude-sonnet-9"]
+    assert server.requests[-1].headers["authorization"] == "Bearer sk-ant-one"
+    assert kubectl.secret_literals("kobo", "self-hosted-anthropic") == {"API_KEY": "sk-ant-one"}
+
+    other = room_setup.finish(session, clients, config, place="other", address="http://10.0.0.5:8000", key=None,
+                              models=["big"], actor="ops@example.com", room_groups=["Shared"])
+    assert other["connection"] == "10-0-0-5-8000"
 
 
 def test_setup_lists_a_hosted_api_that_refuses_a_bearer_token_for_its_list():
@@ -1497,6 +1549,11 @@ def test_setup_lists_a_hosted_api_that_refuses_a_bearer_token_for_its_list():
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     assert room_setup.find("https://api.anthropic.com", "good", client=client)["models"] == ["claude-a", "claude-b"]
+    # The model the form starts on: the middle of Anthropic's range, which
+    # lists the newest first; OpenAI's newest plain GPT, never an embedding.
+    assert room_setup.suggest("anthropic", ["claude-opus-9", "claude-sonnet-9", "claude-sonnet-8", "claude-haiku-9"]) == "claude-sonnet-9"
+    assert room_setup.suggest("openai", ["gpt-4o", "gpt-5", "gpt-5.2", "gpt-5.2-mini", "o9"]) == "gpt-5.2"
+    assert room_setup.suggest("other", []) is None
     with pytest.raises(room_setup.SetupRefused, match="refused the key"):
         room_setup.find("https://api.anthropic.com", "bad", client=client)
     with pytest.raises(room_setup.SetupRefused, match="must start with http"):
