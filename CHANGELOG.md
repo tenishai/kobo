@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.110] - 2026-12-19
+
 ### Fixed
 
 - **Create app works for an agent kept as a folder.** The Slack app was made and its values
