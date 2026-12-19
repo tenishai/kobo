@@ -146,16 +146,21 @@ def public_base_url(request: Request, cfg: Config) -> str:
 
 def started_from(request: Request, cfg: Config) -> str | None:
     """Where the person pressing Install has the room open, when that is not
-    the room's public address: a room with no sign-in on one machine, opened
-    at a local address while Slack reaches it through a tunnel that carries
-    only Slack's paths. The install callback sends them back there
-    (`SlackRelayApp.oauth_return_to`). None for a room behind a perimeter,
-    whose pages are on its public address, and None when the two are the
-    same address."""
-    if cfg.perimeter:
+    the room's public address: a room on one machine, opened at a local
+    address while Slack reaches it through a tunnel that carries only
+    Slack's paths. The install callback sends them back there
+    (`SlackRelayApp.oauth_return_to`). A room with its own sign-in names its
+    address in its settings (`sign_in.room_url`), and that is the one used.
+    A room with no sign-in at all is open at whatever address the request
+    came to. None behind an identity proxy alone, whose pages are on the
+    public address, and None when the two are the same address."""
+    if cfg.sign_in_enabled:
+        here = cfg.sign_in.room_url.rstrip("/")
+    elif cfg.perimeter:
         return None
-    here = str(request.base_url).rstrip("/")
-    if here == public_base_url(request, cfg) or len(here) > RETURN_TO_MAX:
+    else:
+        here = str(request.base_url).rstrip("/")
+    if not here or here == public_base_url(request, cfg) or len(here) > RETURN_TO_MAX:
         return None
     return here
 

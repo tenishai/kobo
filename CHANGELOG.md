@@ -17,7 +17,8 @@ All notable changes to kobo are documented here. The format follows
   sign-in can be open at a local address while Slack reaches it at a public one that carries only
   Slack's paths; the install then ended on a page the public address does not serve. The room
   keeps the address the person pressed Install from beside the install's one-time value and sends
-  them back to it. A room behind a sign-in is unchanged.
+  them back to it. A room with its own sign-in is sent to the address in its settings
+  (`sign_in.room_url`). A room behind an identity proxy alone is unchanged.
 
 ## [0.3.109] - 2026-12-19
 

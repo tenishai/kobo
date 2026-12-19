@@ -1784,6 +1784,28 @@ def test_an_install_sends_the_person_back_to_the_address_they_pressed_it_from(
     delivery.join_restarts()
 
 
+def test_where_an_install_returns_to_follows_the_kind_of_room(config__api_slack):
+    """The address an install returns to: the request's own in a room with no sign-in, the
+    room's configured address in a room with its own sign-in, and none behind an identity
+    proxy alone or when it is the public address anyway."""
+    from types import SimpleNamespace
+
+    from kobo_api import slack_relay
+
+    public = "https://public.example"
+    request = SimpleNamespace(base_url="http://127.0.0.1:8080/")
+    with_public = config__api_slack.mcp.model_copy(update={"issuer_base_url": public})
+    home = config__api_slack.model_copy(update={"mcp": with_public})
+    signs_in = home.model_copy(update={"sign_in": home.sign_in.model_copy(
+        update={"issuer": "https://room.lan/dex", "room_url": "https://room.lan/"})})
+    proxied = home.model_copy(update={"iap_audience": IAP_AUDIENCE})
+
+    assert slack_relay.started_from(request, home) == "http://127.0.0.1:8080"
+    assert slack_relay.started_from(request, signs_in) == "https://room.lan"
+    assert slack_relay.started_from(request, proxied) is None
+    assert slack_relay.started_from(SimpleNamespace(base_url=public + "/"), home) is None
+
+
 @pytest.mark.parametrize(
     ("kind", "archetype", "allow", "pushed"),
     [("composed", None, "[colleagues.remember]", True), ("composed", None, "[colleagues.remember, slack.*]", False),
