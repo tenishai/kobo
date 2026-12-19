@@ -3,9 +3,11 @@
 
 The schema lives at `kobo_api/vendor/bundle.schema.json`, copied verbatim
 from the daedalus repo and never hand-edited. The current copy is the
-`docs/bundle.schema.json` of daedalus v0.15.0 (copied 2026-12-09), the
-release whose `ask` built-in group lets an agent stop and ask a person a
-question. The copies before it were v0.13.0's (2026-12-08), which reads who
+`docs/bundle.schema.json` of daedalus v0.16.1 (copied 2026-12-19), the
+first published release that describes `tools.gateway`, the block the room
+writes for a tool gateway that speaks plain MCP. The copies before it were
+v0.15.0's (2026-12-09), whose `ask` built-in group lets an agent stop and
+ask a person a question, v0.13.0's (2026-12-08), which reads who
 an agent keeps things in mind for (`memory.trusted`), and v0.12.0's
 (2026-12-07), which brought memory in conversation (tenishai/kobo#615) and
 its upkeep settings. When daedalus releases a schema change,

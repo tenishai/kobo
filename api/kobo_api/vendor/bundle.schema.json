@@ -495,6 +495,50 @@
       "title": "GateSpec",
       "type": "object"
     },
+    "GatewaySpec": {
+      "additionalProperties": true,
+      "description": "A tool gateway that speaks plain MCP (`daedalus.tools.gateway`). A\nSIDECAR block like `liminal`: its tools stack beside the primary provider.\nThe agent signs in with its own identity token, read from `token_file`\n(the pod's service-account token for the gateway's audience, which the\nplatform keeps fresh) or from `token_env`; with neither it sends none.",
+      "properties": {
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "token_file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token File"
+        },
+        "token_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token Env"
+        }
+      },
+      "title": "GatewaySpec",
+      "type": "object"
+    },
     "GitHubSpec": {
       "additionalProperties": true,
       "description": "The room PR broker's client half (2026-08-27 spec). A SIDECAR block,\nnot a `provider` value: an agent keeps its one primary provider (almost\nalways colleagues) and gains github.* alongside it, the same composition\n`builtin` already rides. Absent broker_url = the block is off.",
@@ -1199,6 +1243,9 @@
         "liminal": {
           "$ref": "#/$defs/LiminalSpec"
         },
+        "gateway": {
+          "$ref": "#/$defs/GatewaySpec"
+        },
         "colleagues": {
           "$ref": "#/$defs/ColleaguesSpec"
         },
@@ -1499,5 +1546,5 @@
   "type": "object",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/tenishai/daedalus/blob/main/docs/bundle.schema.json",
-  "version": "0.15.0"
+  "version": "0.16.1"
 }
