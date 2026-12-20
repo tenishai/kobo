@@ -786,6 +786,11 @@ def _destroy_forget(ctx: DestroyCtx) -> str:
     session.query(AgentStep).filter_by(agent_id=agent.id).delete()
     session.delete(agent)
     session.commit()
+    # The files the room kept for it (`kobo_api.room_repos`: a contract
+    # agent's; a folder agent's went with its folder) go with the row.
+    repos = getattr(ctx.clients.github, "room_repos", None)
+    if repos is not None and room_repos.is_room_repo(agent.repo_full_name):
+        repos.delete(agent.repo_full_name)
 
     missed = _tell_the_room_the_agent_is_gone(ctx, departing_name, departing_group_name)
     if missed:

@@ -413,6 +413,17 @@ def publish_tree(workdir: Path, name: str) -> str:
     return pointer
 
 
+def deliver_tree(tree: Path, name: str) -> str:
+    """What a push to a contract agent's room-kept repository does (issue
+    #685): publish the tree's bundle under the agent's pointer and roll the
+    agent, whose pod fetches the pointer at every start. Before the platform
+    has made the deployment the roll is nothing, and the first start fetches
+    what was published. Returns the pointer. Raises ClientError."""
+    pointer = publish_tree(tree, name)
+    _restart(name)
+    return pointer
+
+
 def named_commit(dep: dict | None) -> str | None:
     """The commit the room last restarted the agent with, from its Deployment
     (`kubectl.deployment_status_json`); None for one it has not restarted since
@@ -486,6 +497,18 @@ def push(
     name = agent_name_of(workdir)
     if name is None:
         return github.commit_push(workdir, message)
+    repos = getattr(github, "room_repos", None)
+    if repos is not None and repos.origin_repo(workdir) is not None:
+        # A repository the room keeps (`kobo_api.room_repos`): its push hands
+        # the new tree over itself (`RoomRepoStore.deliver`), and there is no
+        # image to build or platform to ask. Only a Secret the pod reads
+        # changing is left to do here.
+        pushed = github.commit_push(workdir, message)
+        if issued:
+            restart_onto(_delivery.kubectl, name, issued)
+        elif force_restart and not pushed:
+            _restart(name)
+        return pushed
     built = False
     if legacy_shape(workdir):
         built = convert_to_runtime_only(
@@ -728,6 +751,7 @@ __all__ = [
     "configure",
     "configured",
     "convert_to_runtime_only",
+    "deliver_tree",
     "delivered_by_restart",
     "deploy_files_behind",
     "join_restarts",

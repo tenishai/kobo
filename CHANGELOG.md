@@ -6,6 +6,19 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A contract agent's files can be read and changed on its page.** An agent the room composed and
+  handed to the deploy platform (`delivery_backend: gojira`) now has its files kept by the room,
+  the way an agent kept as a folder does (kobo#685, step two): the compose step keeps the tree it
+  published, and the persona, guardrails, knowledge, skills, intake and teaching panels read and
+  edit that copy. A save publishes the bundle to the registry again under the agent's name and
+  restarts the agent, which fetches it as it starts, about half a minute. Destroy removes the copy
+  with the agent. An agent made before this has no copy; its page says so and that deleting it and
+  making it again gives one that can be edited. The runtime image, model, secrets and environment
+  of a contract agent are in the settings the platform holds, so those panels say they can't be
+  shown or changed there yet.
+
 ## [0.3.112] - 2026-12-20
 
 ### Added
