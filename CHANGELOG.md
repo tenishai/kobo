@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.113] - 2026-12-20
+
 ### Fixed
 
 - **An agent run from a contract gets its tool gateway token too.** The pass that moves agents
