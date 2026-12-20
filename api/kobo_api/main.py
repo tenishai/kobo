@@ -15902,7 +15902,21 @@ def build_default_app() -> FastAPI:
     # A standalone agentgateway is driven by writing its config, not by
     # calling it (`kobo_api.agentgateway_admin`); the room then drives that
     # gateway through the same interface, and no other.
-    if config.agentgateway_namespace and clients.kubectl is not None:
+    if config.agentgateway_namespace and config.agentgateway_gateway and clients.kubectl is not None:
+        # The gateway is run by its controller: the room writes resources, not a
+        # file (`kobo_api.agentgateway_resources`). Tools only; the model side
+        # stays where the room has it.
+        from urllib.parse import urlsplit
+
+        from kobo_api.agentgateway_admin import AgentGatewayAdmin
+        from kobo_api.agentgateway_resources import GatewayResources
+
+        clients.liminal_admin = AgentGatewayAdmin(GatewayResources(
+            clients.kubectl, config.agentgateway_namespace, gateway=config.agentgateway_gateway,
+            path=urlsplit(config.agentgateway_url).path or "/", carrier=config.bab_url,
+            listener=config.agentgateway_listener, hostname=config.agentgateway_hostname,
+        ))
+    elif config.agentgateway_namespace and clients.kubectl is not None:
         from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
 
         gateway_file = GatewayFile(

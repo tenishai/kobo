@@ -2899,6 +2899,29 @@ class KubectlCLI:
                 returncode=exc.returncode, stdout=exc.stdout, stderr=exc.stderr,
             ) from None
 
+    def raw(self, path: str) -> str:
+        """What the cluster's API answers at `path` (`kubectl get --raw`): its
+        token issuer and signing keys are read this way."""
+        return self._runner.run([self._kubectl, "get", "--raw", path])
+
+    def apply_objects(self, objects: list[dict]) -> None:
+        """Apply `objects` as written, each into the namespace it names."""
+        if not objects:
+            return
+        self._runner.run(
+            [self._kubectl, "apply", "-f", "-"],
+            stdin=json.dumps({"apiVersion": "v1", "kind": "List", "items": objects}),
+        )
+
+    def names_labelled(self, namespace: str, resource: str, selector: str) -> list[str]:
+        """The names of the `resource` objects in `namespace` that `selector` matches."""
+        out = self._runner.run([self._kubectl, "-n", namespace, "get", resource, "-l", selector, "-o", "name"])
+        return [line.rsplit("/", 1)[-1] for line in out.splitlines() if line.strip()]
+
+    def delete_named(self, namespace: str, resource: str, names: list[str]) -> None:
+        if names:
+            self._runner.run([self._kubectl, "-n", namespace, "delete", resource, *names, "--ignore-not-found"])
+
     def annotate_pods(self, namespace: str, selector: str, annotations: dict[str, str]) -> None:
         """Stamp the pods `selector` matches. A changed annotation makes the
         kubelet refresh a pod's mounted Secrets and ConfigMaps at once, where

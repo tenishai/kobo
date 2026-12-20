@@ -204,7 +204,9 @@ class GatewayFile:
 
 
 class AgentGatewayAdmin:
-    """`LiminalAdminClient`, answered for agentgateway standalone."""
+    """`LiminalAdminClient`, answered for agentgateway: standalone (`GatewayFile`,
+    one file) or run by its controller (`agentgateway_resources.GatewayResources`,
+    objects in the cluster). Either keeps the state and writes from it."""
 
     def __init__(self, file: GatewayFile):
         self._file = file
