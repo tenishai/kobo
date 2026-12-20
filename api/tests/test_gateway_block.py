@@ -10,6 +10,7 @@ from __future__ import annotations
 from kobo_api import delivery, gateway_block
 from kobo_api.composer import AGENTGATEWAY_TOKEN_FILE, wire_gateway_token
 from kobo_api.config import Config
+from kobo_api.kinds import KIND_CONTRACT
 from kobo_api.models import Agent, AgentStatus
 
 URL = "http://tools.shared-gateway.svc:8080/mcp"
@@ -58,3 +59,15 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 0}
         assert (asked, written) == (["acme/agent-fred"], ["acme/agent-fred"])
         assert gateway_block.everyone_moved(session, config) is True
+
+        # An agent the deploy platform runs from a contract keeps no gojira.yaml:
+        # its token is asked for by sending the contract again, once.
+        session.add(Agent(name="wilma", persona="p", model_id="m", status=AgentStatus.READY, kind=KIND_CONTRACT,
+                          repo_full_name="room/wilma", gojira_app_id=7))
+        session.commit()
+        held["wilma"], resent = False, []
+        for _ in range(2):
+            out = gateway_block.adopt_gateway(session, config, object(), resend_contract=lambda a: resent.append(a.name))
+            assert out["waiting"] == 1 and out["failed"] == 0
+        assert resent == ["wilma"] and asked == ["acme/agent-fred"]
+        assert gateway_block.everyone_moved(session, config) is False

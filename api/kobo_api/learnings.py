@@ -767,7 +767,12 @@ def _adopt_gateway(session, config, clients) -> None:
     if github is None or not config.agentgateway_url:
         return
     try:
-        out = adopt_gateway(session, config, github)
+        def resend(agent) -> None:
+            from kobo_api.steps import resend_contract
+
+            resend_contract(agent, config, clients)
+
+        out = adopt_gateway(session, config, github, resend_contract=resend)
     except Exception as exc:  # noqa: BLE001
         session.rollback()
         log.warning("gateway: nightly move skipped: %s", exc)

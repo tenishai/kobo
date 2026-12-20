@@ -6,6 +6,13 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **An agent run from a contract gets its tool gateway token too.** The pass that moves agents
+  onto a room's second tool gateway asked for each agent's token in its `gojira.yaml`, which a
+  contract agent does not keep. For those it now sends the contract to the deploy platform
+  again, so they are moved like the rest and do not hold the room's connected servers back.
+
 ### Changed
 
 - **A contract agent's files can be read and changed on its page.** An agent the room composed and
