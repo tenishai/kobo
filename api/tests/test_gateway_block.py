@@ -44,7 +44,9 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         session.add(Agent(name="fred", persona="p", model_id="m", status=AgentStatus.READY, repo_full_name="acme/agent-fred"))
         session.commit()
 
-        # No token in the pod: the platform is asked for it, the bundle is left alone.
+        # No token in the pod: the platform is asked for it, the bundle is left alone,
+        # and the room's connected servers stay on the gateway it had.
+        assert gateway_block.everyone_moved(session, config) is False
         assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 1}
         assert (asked, written) == (["acme/agent-fred"], [])
         # Still none (the platform has not deployed yet): looked at, not asked again.
@@ -55,3 +57,4 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         assert gateway_block.adopt_gateway(session, config, object())["moved"] == 1
         assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 0}
         assert (asked, written) == (["acme/agent-fred"], ["acme/agent-fred"])
+        assert gateway_block.everyone_moved(session, config) is True

@@ -16,6 +16,12 @@ The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
   gateway still serves and agentgateway does not, so the pass that fills in a
   missing target (`admin_integrations.reconcile_targets`) is also the pass
   that moves the servers a room already had.
+- **The servers move after the agents.** An agent reaches agentgateway only
+  once its pod holds its token and its bundle names the gateway
+  (`gateway_block.adopt_gateway`). Until `ready()` says every agent does, a
+  connected server stays on the first gateway, new ones included, and is
+  listed there; then all of them move on one pass. Moved first, a server
+  would be out of reach of every agent still on its way.
 - **A grant** is written to both, whole. Each gateway reads the part it
   serves: a scope or a target it does not know opens nothing there.
 - **Reading a grant back** answers with the first gateway's, except for the
@@ -40,27 +46,44 @@ log = logging.getLogger(__name__)
 
 class GatewayPair:
     """`LiminalAdminClient` for a room with two gateways. `first` is the gateway
-    the room had, `servers` the one that serves connected MCP servers, and
-    `is_server(spec)` says whether a target's spec is a connected server's."""
+    the room had, `servers` the one that serves connected MCP servers,
+    `is_server(spec)` says whether a target's spec is a connected server's, and
+    `ready()` whether the agents can reach `servers` yet (no `ready`: they can)."""
 
-    def __init__(self, first, servers, *, is_server: Callable[[dict[str, Any]], bool]):
+    def __init__(
+        self, first, servers, *, is_server: Callable[[dict[str, Any]], bool],
+        ready: Callable[[], bool] | None = None,
+    ):
         self._first = first
         self._servers = servers
         self._is_server = is_server
+        self._ready = ready
+
+    def _moving(self) -> bool:
+        """Whether connected servers go to `servers` yet. Unanswerable is no:
+        a server left where it is still works."""
+        if self._ready is None:
+            return True
+        try:
+            return bool(self._ready())
+        except Exception:
+            log.exception("could not tell whether the agents reach the second gateway; servers stay")
+            return False
 
     # ---- targets -----------------------------------------------------------
 
     def list_targets(self) -> list[dict]:
         moved = self._servers.list_targets()
         names = {str(t.get("name")) for t in moved}
+        moving = self._moving()
         kept = [
             t for t in self._first.list_targets()
-            if str(t.get("name")) not in names and not self._is_server(t.get("spec") or {})
+            if str(t.get("name")) not in names and not (moving and self._is_server(t.get("spec") or {}))
         ]
         return sorted([*kept, *moved], key=lambda t: str(t.get("name")))
 
     def put_target(self, name: str, spec: dict) -> dict:
-        if not self._is_server(spec):
+        if not self._is_server(spec) or not self._moving():
             return self._first.put_target(name, spec)
         out = self._servers.put_target(name, spec)
         # Served twice, an agent would be offered every one of its tools twice.

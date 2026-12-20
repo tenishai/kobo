@@ -14,8 +14,9 @@ All notable changes to kobo are documented here. The format follows
   cluster already has, and the room never changes it. `agentgateway_listener` and
   `agentgateway_hostname` keep the room's route to one listener and one host name.
 - **A room can run agentgateway beside the gateway it has.** A room that names both moves every
-  connected MCP server to agentgateway at once and leaves the vendors' own servers and the first
-  gateway's handlers where they are. Each agent's grant is kept on both.
+  connected MCP server to agentgateway at once, as soon as every agent it writes can reach
+  agentgateway, and leaves the vendors' own servers and the first gateway's handlers where they
+  are. Each agent's grant is kept on both.
 - **An agent gets its token for the tool gateway from the deploy platform.** A room that names
   agentgateway asks for each agent's own cluster token in the agent's `gojira.yaml`
   (`token_mounts`), for new agents and for ones that already run. An agent that already runs is

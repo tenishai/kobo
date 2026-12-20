@@ -349,10 +349,13 @@ each key stands alone.
   signs in with a service-account token for the audience `agentgateway`, read from
   `/var/run/secrets/tool-gateway/token`; whatever runs the agent's pod has to mount it there.
 - *Two tool gateways.* A room on Kubernetes that also names the gateway it had
-  (`liminal_admin_url`) drives both. Every connected MCP server moves to agentgateway at once,
-  on the room's next pass over its connections (five minutes at most), and comes off the first
-  gateway. The vendors' own servers and the first gateway's handlers stay on it. Each agent's
-  grant is written to both, and each agent's bundle names both.
+  (`liminal_admin_url`) drives both. Every connected MCP server moves to agentgateway at once
+  and comes off the first gateway, on the room's first pass over its connections after every
+  agent it writes can reach agentgateway (below); until then the servers stay where they are,
+  so no agent loses a tool on the way. The vendors' own servers and the first gateway's
+  handlers stay on it. Each agent's grant is written to both, and each agent's bundle names
+  both. An agent that runs its team's own code is not waited for, and reaches a moved server
+  only once its own bundle names agentgateway.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

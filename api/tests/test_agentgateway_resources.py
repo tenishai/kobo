@@ -179,7 +179,8 @@ def _row(vendor: str, **spec) -> AdminIntegration:
 def test_a_room_with_two_gateways_moves_every_connected_server_and_leaves_the_rest():
     """Gate (authorization) across a move: a room that names both gateways
     serves each connected MCP server from agentgateway and nothing else from
-    it. A server the first gateway still holds reads as missing, so the pass
+    it, once every agent can reach agentgateway and not before. From then a
+    server the first gateway still holds reads as missing, so the pass
     that fills gaps moves it, and it then comes off the first gateway (served
     twice, every tool would be offered twice). A vendor's own server stays.
     An agent's grant counts as held only as far as the gateway serving each
@@ -199,8 +200,15 @@ def test_a_room_with_two_gateways_moves_every_connected_server_and_leaves_the_re
     whole = GatewayGrant(issuer="room", persona="fred", scopes=("datadog:read", "notes:read", "theirs:own"),
                          allowed_handlers=("datadog-mcp", "notes-mcp"))
     first.grants["fred"] = whole
-    pair = GatewayPair(first, _admin(cluster), is_server=ai.is_server_target)
+    agents = {"moved": False}
+    pair = GatewayPair(first, _admin(cluster), is_server=ai.is_server_target, ready=lambda: agents["moved"])
 
+    # An agent is still on its way to agentgateway: the server stays where every agent reaches it.
+    assert [t["name"] for t in pair.list_targets()] == ["amplitude-mcp", "datadog-mcp", "github-mcp", "notes-mcp"]
+    pair.put_target("notes-mcp", server)
+    assert "notes-mcp" in first.targets and (BACKENDS, NAME) not in cluster.objects
+
+    agents["moved"] = True
     assert [t["name"] for t in pair.list_targets()] == ["amplitude-mcp", "datadog-mcp", "github-mcp"]
     pair.put_target("notes-mcp", server)
     pair.put_target("datadog-mcp", vendors["datadog-mcp"])

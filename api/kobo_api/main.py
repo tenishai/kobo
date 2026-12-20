@@ -15925,8 +15925,15 @@ def build_default_app() -> FastAPI:
             # (`kobo_api.gateway_pair`).
             from kobo_api.gateway_pair import GatewayPair
 
+            def _agents_moved() -> bool:
+                from kobo_api.gateway_block import everyone_moved
+
+                with session_factory() as session:
+                    return everyone_moved(session, config)
+
             clients.liminal_admin = GatewayPair(
-                clients.liminal_admin, on_kubernetes, is_server=admin_integrations_flow.is_server_target)
+                clients.liminal_admin, on_kubernetes, is_server=admin_integrations_flow.is_server_target,
+                ready=_agents_moved)
     elif config.agentgateway_namespace and clients.kubectl is not None:
         from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
 

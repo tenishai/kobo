@@ -51,6 +51,25 @@ log = logging.getLogger(__name__)
 KEY = "gateway.adopted"
 
 
+def everyone_moved(session, config: Config) -> bool:
+    """Whether every ready agent the room writes reaches the room's gateway:
+    each was moved by `adopt_gateway`, or was born on it and seen by a pass
+    since. What the room waits for before it moves connected MCP servers off
+    the gateway it had (`kobo_api.gateway_pair`). An agent on its team's own
+    code is not counted: the room does not write its bundle."""
+    url = config.agentgateway_url
+    if not url:
+        return False
+    kept = admin_store.get_setting(session, KEY) or {}
+    done = set(kept.get("agents") or []) if kept.get("url") == url else set()
+    rows = (
+        session.query(Agent)
+        .filter(Agent.status == AgentStatus.READY, Agent.repo_full_name.isnot(None))
+        .all()
+    )
+    return all(agent.name in done for agent in rows if owns_repo(agent))
+
+
 def ask_for_token(github: GitHubClient, repo: str) -> None:
     """Ask for the agent's gateway token in `repo`'s gojira.yaml and have the
     deploy platform render it. Pushes nothing when the file already asks, and
