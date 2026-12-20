@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.115] - 2026-12-20
+
 ### Changed
 
 - **Every MCP server a room connects moves to its second tool gateway.** A room that names both
