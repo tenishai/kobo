@@ -809,6 +809,13 @@ def _heal_ready_agents(app) -> list[str]:
     return healed
 
 
+def _adopt_gateway(app) -> None:
+    from .learnings import _adopt_gateway as adopt
+
+    with app.state.session_factory() as session:
+        adopt(session, app.state.config, app.state.clients)
+
+
 # How soon after the worker starts the moved-listings pass first runs, and how
 # many times it comes back at that pace while a listing still waits for its
 # agent to answer at the new address (agents start a minute or two after the
@@ -852,6 +859,16 @@ async def heal_loop(app, *, interval_s: float = HEAL_INTERVAL_S) -> None:
             raise
         except Exception:
             log.exception("gateway grant heal pass failed")
+        # An agent waiting for its gateway token is moved onto the room's
+        # gateway on the beat after its pod holds it, not the next night
+        # (`kobo_api.gateway_block`). A room that names no such gateway, or
+        # has moved everyone, reads one setting here and nothing else.
+        try:
+            await asyncio.to_thread(_adopt_gateway, app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("gateway move pass failed")
         # The same beat keeps agents that run their team's own code wired
         # (`kobo_api.connected_wiring`). Its own try: a repository the room
         # cannot read must not cost the grants their heal, or the reverse.

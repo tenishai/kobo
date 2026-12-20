@@ -62,6 +62,7 @@ from kobo_api.clients import (
     KubectlClient,
     image_tag,
 )
+from kobo_api.composer import gateway_token_mount
 from kobo_api.kinds import is_connected
 from kobo_api.models import Agent
 
@@ -336,6 +337,32 @@ def mounts_bundle(dep: dict | None, name: str) -> bool:
         if isinstance(image, dict) and (pointer is None or image.get("reference") == pointer):
             return True
     return False
+
+
+def holds_gateway_token(dep: dict | None) -> bool:
+    """Whether the agent's Deployment mounts something where its gateway block
+    says its identity token is (`composer.AGENTGATEWAY_TOKEN_FILE`): only then
+    may its bundle name the gateway, since the runtime fails a turn on a token
+    file it cannot read."""
+    path = gateway_token_mount()["path"]
+    pod = (((dep or {}).get("spec") or {}).get("template") or {}).get("spec") or {}
+    volumes = {v.get("name") for v in pod.get("volumes") or [] if isinstance(v, dict)}
+    for container in pod.get("containers") or []:
+        for mount in (container.get("volumeMounts") if isinstance(container, dict) else None) or []:
+            if isinstance(mount, dict) and mount.get("mountPath") == path and mount.get("name") in volumes:
+                return True
+    return False
+
+
+def gateway_token_held(name: str) -> bool | None:
+    """`holds_gateway_token` for the running agent `name`. None when the room
+    cannot say: it is not configured to read deployments, or the read failed."""
+    if _delivery is None:
+        return None
+    try:
+        return holds_gateway_token(_delivery.kubectl.deployment_status_json(name, name))
+    except Exception:  # noqa: BLE001 -- unread is not "no"
+        return None
 
 
 def _annotations(kubectl: KubectlClient, name: str, commit: str | None) -> dict[str, str] | None:

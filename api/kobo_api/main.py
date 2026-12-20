@@ -15902,7 +15902,39 @@ def build_default_app() -> FastAPI:
     # A standalone agentgateway is driven by writing its config, not by
     # calling it (`kobo_api.agentgateway_admin`); the room then drives that
     # gateway through the same interface, and no other.
-    if config.agentgateway_namespace and clients.kubectl is not None:
+    if config.agentgateway_namespace and config.agentgateway_gateway and clients.kubectl is not None:
+        # The gateway is run by its controller: the room writes resources, not a
+        # file (`kobo_api.agentgateway_resources`). Tools only; the model side
+        # stays where the room has it. The gateway the room already had keeps
+        # its admin plane beside this one.
+        from urllib.parse import urlsplit
+
+        from kobo_api.agentgateway_admin import AgentGatewayAdmin
+        from kobo_api.agentgateway_resources import GatewayResources
+
+        on_kubernetes = AgentGatewayAdmin(GatewayResources(
+            clients.kubectl, config.agentgateway_namespace, gateway=config.agentgateway_gateway,
+            path=urlsplit(config.agentgateway_url).path or "/", carrier=config.bab_url,
+            listener=config.agentgateway_listener, hostname=config.agentgateway_hostname,
+        ))
+        if clients.liminal_admin is None:
+            clients.liminal_admin = on_kubernetes
+        else:
+            # The room names both gateways: every connected MCP server moves to
+            # this one, and what the first gateway alone serves stays on it
+            # (`kobo_api.gateway_pair`).
+            from kobo_api.gateway_pair import GatewayPair
+
+            def _agents_moved() -> bool:
+                from kobo_api.gateway_block import everyone_moved
+
+                with session_factory() as session:
+                    return everyone_moved(session, config)
+
+            clients.liminal_admin = GatewayPair(
+                clients.liminal_admin, on_kubernetes, is_server=admin_integrations_flow.is_server_target,
+                ready=_agents_moved)
+    elif config.agentgateway_namespace and clients.kubectl is not None:
         from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
 
         gateway_file = GatewayFile(

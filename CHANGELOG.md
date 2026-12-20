@@ -6,6 +6,26 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The room can configure an agentgateway that its controller runs on Kubernetes.** With
+  `agentgateway_gateway` naming a Gateway, the room writes a route, a backend and policies of
+  its own beside it, and no file. The Gateway can be one installed for the room or one the
+  cluster already has, and the room never changes it. `agentgateway_listener` and
+  `agentgateway_hostname` keep the room's route to one listener and one host name.
+- **A room can run agentgateway beside the gateway it has.** A room that names both moves every
+  connected MCP server to agentgateway at once, as soon as every agent it writes can reach
+  agentgateway, and leaves the vendors' own servers and the first gateway's handlers where they
+  are. Each agent's grant is kept on both.
+- **An agent gets its token for the tool gateway from the deploy platform.** A room that names
+  agentgateway asks for each agent's own cluster token in the agent's `gojira.yaml`
+  (`token_mounts`), for new agents and for ones that already run. An agent that already runs is
+  pointed at the gateway only once its pod holds the token, so no agent is left naming a token it
+  does not have. This needs a deploy platform that knows `token_mounts`.
+- **The agentgateway settings can be set in `org.yaml`**: `agentgateway_url`,
+  `agentgateway_namespace`, `agentgateway_gateway`, `agentgateway_listener` and
+  `agentgateway_hostname`.
+
 ## [0.3.111] - 2026-12-19
 
 ### Fixed

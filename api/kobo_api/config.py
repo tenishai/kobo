@@ -413,6 +413,19 @@ class Config(BaseModel):
     # no other. Both empty: the room runs as it does today.
     agentgateway_url: str = ""
     agentgateway_namespace: str = ""
+    # agentgateway run by its controller on Kubernetes (`kobo_api.agentgateway_resources`):
+    # the Gateway the room's route attaches to, as `<namespace>/<name>`. Set, the room
+    # configures the gateway with resources in `agentgateway_namespace` (its own route,
+    # backend and policies, nothing else) and writes no file. The Gateway can be one the
+    # install runs for the room or one the cluster already has; the room never changes it.
+    # `agentgateway_listener` names one listener on it, and `agentgateway_hostname` keeps
+    # the room's route to one host name, for a Gateway that serves other things too.
+    # A room that also names the gateway it had (`liminal_admin_url`) drives both: every
+    # connected MCP server moves to agentgateway at once, and the vendors' own servers and
+    # the first gateway's handlers stay where they are (`kobo_api.gateway_pair`).
+    agentgateway_gateway: str = ""
+    agentgateway_listener: str = ""
+    agentgateway_hostname: str = ""
     # The same gateway as the room's model gateway (`kobo_api.agentgateway_models`):
     # its admin address inside the cluster, where the room reads what was
     # metered and what each key has spent. Set it with `models_gateway_url`,

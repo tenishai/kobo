@@ -112,6 +112,16 @@ gateway_namespace: __KOBO_GATEWAY_NAMESPACE__
 # The tool gateway's admin plane, so a lane granted from the panel applies
 # at once (the room's own token, persona kobo-room). Empty: pull request only.
 liminal_admin_url: __KOBO_LIMINAL_ADMIN_URL__
+# agentgateway run by its controller on Kubernetes, as the room's tool
+# gateway: the MCP address agents call, the namespace the room keeps its own
+# route, backend and policies in, and the Gateway they attach to, as
+# <namespace>/<name>. The listener and host name are optional and keep the
+# room's route to one of each. All empty: no such gateway.
+agentgateway_url: __KOBO_AGENTGATEWAY_URL__
+agentgateway_namespace: __KOBO_AGENTGATEWAY_NAMESPACE__
+agentgateway_gateway: __KOBO_AGENTGATEWAY_GATEWAY__
+agentgateway_listener: __KOBO_AGENTGATEWAY_LISTENER__
+agentgateway_hostname: __KOBO_AGENTGATEWAY_HOSTNAME__
 
 # Base URL of the switchboard (cabal) service this room registers agents
 # with and (once wired) relays chat through, and the template for an

@@ -992,6 +992,15 @@ def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
     return out
 
 
+def is_server_target(spec: dict[str, Any]) -> bool:
+    """Whether a target's spec is a connected MCP server's
+    (`mcp_server_target_spec`): the kind the permission service carries for
+    a second gateway (`kobo_api.gateway_pair`). Told by what only that spec
+    says together: its token is leased, and the agent's name rides the call."""
+    return (spec.get("identity") == "forward"
+            and str(spec.get("catalog_token_provider") or "").startswith(LEASE_CATALOG_PREFIX))
+
+
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
     """The target for Amplitude's hosted MCP server in this connection's data
     region: every tool behind the connection's one read scope. The service
