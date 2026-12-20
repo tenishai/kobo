@@ -6,6 +6,33 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Every MCP server a room connects moves to its second tool gateway.** A room that names both
+  gateways now serves from agentgateway the vendors' own servers as well as the ones an admin
+  connected by address: Datadog, GitHub (its read target and its write target), Amplitude, and
+  Atlassian connected with an account's email and API token. Each is reached through the
+  permission service, which adds the connection's credential and knows the server's address;
+  GitHub's write target has a lane of its own there (`/mcp/<id>/write`). The first gateway keeps
+  its own handlers, and the connections only it holds a token for. The permission service must
+  be on a release that carries vendor servers before the room names the second gateway.
+- **Saving an Atlassian connection hands its email and API token to the permission service.**
+  A permission service that carries Atlassian's server keeps the pair itself. The room gives it
+  the pair on every save, beside the copy the first gateway reads. A connection made before
+  this release is handed over when an admin saves it again, since the room cannot read a stored
+  token back: save it again before the room names a second gateway. A permission service that
+  does not keep the pair is sent nothing new. Atlassian connected with a service account's key
+  stays on the first gateway.
+- **A rule on agentgateway reads a target's scopes as the first gateway does.** A tool a target
+  names behind a scope needs that scope, and every other tool needs the target's own, one the
+  server adds later included. An agent that holds the target's own scope is offered its tools
+  less the named ones behind a scope it does not hold, each refused by name. An agent that holds
+  only a named tool's scope is offered the tools behind it. A connected server's rules read the
+  same as before for every grant the room writes.
+- **A scope of an agent's grant counts as held when both tool gateways hold it.** The scope that
+  opens a vendor's server on agentgateway also opens the first gateway's handler for that
+  vendor, so the pass that sets grants back writes both when either has lost it.
+
 ## [0.3.114] - 2026-12-20
 
 ### Fixed

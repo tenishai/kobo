@@ -176,58 +176,163 @@ def _row(vendor: str, **spec) -> AdminIntegration:
     return AdminIntegration(id=vendor, vendor=vendor, name=vendor, base_access="read", created_by="ops@example.com", spec=spec)
 
 
-def test_a_room_with_two_gateways_moves_every_connected_server_and_leaves_the_rest():
+def _owed(row: AdminIntegration) -> dict[str, dict]:
+    """The targets a connection puts on the gateway, by name, as the room builds them."""
+    return {ai.gateway_target_name(row): ai.live_target_spec(row), **ai.extra_live_targets(row)}
+
+
+ATLASSIAN = _row("atlassian", auth=ai.BASIC_AUTH, url="https://mcp.atlassian.com/v2/mcp", identity={"email": "bot@example.com"})
+GITHUB = _row("github", auth=ai.GITHUB_AUTH)
+
+
+def _rules(cluster: _Cluster, agent: str) -> list[str]:
+    return cluster.objects[(POLICIES, f"{NAME}-agent-{agent}")]["spec"]["backend"]["mcp"]["authorization"]["policy"]["matchExpressions"]
+
+
+def _opens(cluster: _Cluster, agent: str, target: str, tool: str) -> bool:
+    """Whether the rules written for `agent` let it call `tool` of `target`, read off the rule's own words."""
+    who = f'jwt.sub == "{subject(agent)}" && mcp.tool.target == "{target}"'
+    only, all_but = f"{who} && mcp.tool.name in ", f"{who} && !(mcp.tool.name in "
+    for rule in _rules(cluster, agent):
+        if rule == who:
+            return True
+        if rule.startswith(only):
+            return tool in json.loads(rule.removeprefix(only))
+        if rule.startswith(all_but):
+            return tool not in json.loads(rule.removeprefix(all_but).removesuffix(")"))
+    return False
+
+
+def test_a_room_with_two_gateways_moves_every_server_the_permission_service_carries():
     """Gate (authorization) across a move: a room that names both gateways
-    serves each connected MCP server from agentgateway and nothing else from
-    it, once every agent can reach agentgateway and not before. From then a
-    server the first gateway still holds reads as missing, so the pass
-    that fills gaps moves it, and it then comes off the first gateway (served
-    twice, every tool would be offered twice). A vendor's own server stays.
-    An agent's grant counts as held only as far as the gateway serving each
-    part holds it, so the heal pass writes the half that is missing, and what
-    the room did not put on the first gateway's grant is kept."""
-    server = ai.mcp_server_target_spec(_row("notes", auth=ai.MCP_SERVER_AUTH, url="https://notes.example/mcp",
-                                            tools={"read": ["search"]}))
-    vendors = {
-        "datadog-mcp": ai.datadog_target_spec(_row("datadog", auth=ai.DATADOG_AUTH)),
-        "github-mcp": ai.github_target_spec(_row("github", auth=ai.GITHUB_AUTH)),
-        "amplitude-mcp": ai.amplitude_target_spec(_row("amplitude", auth=ai.AMPLITUDE_AUTH)),
+    serves from agentgateway every MCP server the permission service carries:
+    one an admin connected by its address, and Datadog's, GitHub's two,
+    Amplitude's and Atlassian's own. Each is reached at the service's address
+    for its connection, GitHub's write target on a lane of its own. Nothing
+    moves until every agent can reach agentgateway. From then a server the
+    first gateway still holds reads as missing, so the pass that fills gaps
+    moves it, and it then comes off the first gateway (served twice, every
+    tool would be offered twice). A target only the first gateway holds the
+    credential for stays. A target of an agent's grant counts as held when
+    agentgateway holds it and a scope when both gateways do, so the heal pass
+    writes the half that is missing, and what the room did not put on the
+    first gateway's grant is kept."""
+    carried = {
+        **_owed(_row("notes", auth=ai.MCP_SERVER_AUTH, url="https://notes.example/mcp", tools={"read": ["search"]})),
+        **_owed(_row("datadog", auth=ai.DATADOG_AUTH, url=ai.datadog_mcp_address())),
+        **_owed(GITHUB), **_owed(_row("amplitude", auth=ai.AMPLITUDE_AUTH)), **_owed(ATLASSIAN),
     }
-    assert ai.is_server_target(server) and not any(ai.is_server_target(spec) for spec in vendors.values())
+    stays = _owed(_row("tracker", auth="token", url="https://tracker.example/mcp"))
+    assert sorted(carried) == ["amplitude-mcp", "atlassian", "datadog-mcp", "github-mcp", "github-mcp-write", "notes-mcp"]
+    assert all(ai.carried_target(spec) for spec in carried.values()) and not ai.carried_target(stays["tracker"])
+    # Atlassian by a service account's key is a credential the permission service does not keep.
+    assert not ai.carried_target(ai.target_spec(_row("atlassian", auth="token", url="https://mcp.atlassian.com/v2/mcp")))
 
     first, cluster = _FirstGateway(), _Cluster()
-    first.targets = {"notes-mcp": server, **vendors}
-    whole = GatewayGrant(issuer="room", persona="fred", scopes=("datadog:read", "notes:read", "theirs:own"),
-                         allowed_handlers=("datadog-mcp", "notes-mcp"))
+    first.targets = {**carried, **stays}
+    everything = sorted(first.targets)
+    whole = GatewayGrant(issuer="room", persona="fred",
+                         scopes=("atlassian:jira-write", "atlassian:read", "notes:read", "theirs:own"),
+                         allowed_handlers=("atlassian", "jira-write", "notes-mcp"))
     first.grants["fred"] = whole
     agents = {"moved": False}
-    pair = GatewayPair(first, _admin(cluster), is_server=ai.is_server_target, ready=lambda: agents["moved"])
+    pair = GatewayPair(first, _admin(cluster), is_server=ai.carried_target, ready=lambda: agents["moved"])
 
-    # An agent is still on its way to agentgateway: the server stays where every agent reaches it.
-    assert [t["name"] for t in pair.list_targets()] == ["amplitude-mcp", "datadog-mcp", "github-mcp", "notes-mcp"]
-    pair.put_target("notes-mcp", server)
+    # An agent is still on its way to agentgateway: every server stays where every agent reaches it.
+    assert [t["name"] for t in pair.list_targets()] == everything
+    pair.put_target("notes-mcp", carried["notes-mcp"])
     assert "notes-mcp" in first.targets and (BACKENDS, NAME) not in cluster.objects
 
     agents["moved"] = True
-    assert [t["name"] for t in pair.list_targets()] == ["amplitude-mcp", "datadog-mcp", "github-mcp"]
-    pair.put_target("notes-mcp", server)
-    pair.put_target("datadog-mcp", vendors["datadog-mcp"])
-    assert sorted(first.targets) == ["amplitude-mcp", "datadog-mcp", "github-mcp"]
+    assert [t["name"] for t in pair.list_targets()] == ["tracker"]
+    for name, spec in {**carried, **stays}.items():
+        pair.put_target(name, spec)
+    assert sorted(first.targets) == ["tracker"]
     served = cluster.objects[(BACKENDS, NAME)]["spec"]["mcp"]["targets"]
-    assert [(t["name"], t["static"]["path"]) for t in served] == [("notes-mcp", "/mcp/notes")]
-    assert [t["name"] for t in pair.list_targets()] == ["amplitude-mcp", "datadog-mcp", "github-mcp", "notes-mcp"]
+    assert [(t["name"], t["static"]["path"]) for t in served] == [
+        ("amplitude-mcp", "/mcp/amplitude"), ("atlassian", "/mcp/atlassian"), ("datadog-mcp", "/mcp/datadog"),
+        ("github-mcp", "/mcp/github"), ("github-mcp-write", "/mcp/github/write"), ("notes-mcp", "/mcp/notes")]
+    assert {t["static"]["host"] for t in served} == {"bab.bab.svc.cluster.local"}
+    assert [t["name"] for t in pair.list_targets()] == everything
 
-    # agentgateway holds nothing for fred yet: the grant reads short of the server's parts only.
-    assert pair.list_grants() == [GatewayGrant(issuer="room", persona="fred", scopes=("datadog:read", "theirs:own"),
-                                               allowed_handlers=("datadog-mcp",))]
+    # agentgateway holds nothing for fred yet: the grant reads short of everything that moved.
+    assert pair.list_grants() == [GatewayGrant(issuer="room", persona="fred", scopes=("theirs:own",),
+                                               allowed_handlers=("jira-write",))]
     pair.grant(whole)
     assert pair.list_grants() == [whole] and first.grants["fred"] == whole
-    rules = cluster.objects[(POLICIES, f"{NAME}-agent-fred")]["spec"]["backend"]["mcp"]["authorization"]["policy"]
-    assert rules["matchExpressions"] == [
-        f'jwt.sub == "{subject("fred")}" && mcp.tool.target == "notes-mcp" && mcp.tool.name in ["search"]']
+    assert _opens(cluster, "fred", "notes-mcp", "search") and _opens(cluster, "fred", "atlassian", "editJiraIssue")
+    assert not _opens(cluster, "fred", "github-mcp", "get_file_contents")
+
+    # The scope that opens Atlassian's server also opens the first gateway's own Jira tools:
+    # lost there, it reads as not held, and the heal pass writes both again.
+    first.grants["fred"] = GatewayGrant(issuer="room", persona="fred", scopes=("atlassian:read", "notes:read", "theirs:own"),
+                                        allowed_handlers=whole.allowed_handlers)
+    assert "atlassian:jira-write" not in pair.list_grants()[0].scopes
+    pair.grant(whole)
+    assert pair.list_grants() == [whole]
 
     # Taken away while the first gateway cannot answer: agentgateway still lets go, and the room is told.
     first.refuse = "gateway admin plane unreachable: ConnectError"
     with pytest.raises(ClientError, match="unreachable"):
         pair.revoke("room", "fred")
     assert (POLICIES, f"{NAME}-agent-fred") not in cluster.objects
+
+
+def test_an_agent_is_offered_a_vendors_tool_only_when_it_holds_the_scope_the_tool_sits_behind():
+    """Gate (authorization): the rules say of a target what the room's first
+    gateway says. A tool the target names sits behind that scope; every other
+    tool, one the vendor adds later included, behind the target's own.
+    Atlassian's target and GitHub's write target, as the room builds them,
+    name their writing tools. So an agent holding only the scope to read is
+    refused each writing tool by name and keeps the rest; one holding a
+    writing scope as well is let at the tools behind it and at no other
+    writing tool; one holding a writing scope alone gets the tools behind it
+    and nothing else; and a tool behind the scope no permission earns is open
+    to nobody."""
+    cluster = _Cluster()
+    admin = _admin(cluster)
+    for name, spec in {**_owed(ATLASSIAN), **_owed(GITHUB)}.items():
+        admin.put_target(name, spec)
+    for agent, scopes, target in (
+        ("reader", ("atlassian:read",), "atlassian"),
+        ("editor", ("atlassian:jira-write", "atlassian:read"), "atlassian"),
+        ("fields", ("atlassian:jira-write",), "atlassian"),
+        ("reviewer", ("github:review",), "github-mcp-write"),
+        ("author", ("github:review", "github:write"), "github-mcp-write"),
+    ):
+        admin.grant(GatewayGrant(issuer="room", persona=agent, scopes=scopes, allowed_handlers=(target,)))
+
+    def rule(agent: str, target: str, tools: str) -> list[str]:
+        return [f'jwt.sub == "{subject(agent)}" && mcp.tool.target == "{target}" && {tools}']
+
+    assert _rules(cluster, "reader") == rule("reader", "atlassian", (
+        '!(mcp.tool.name in ["addGraphContext", "addOrEditJiraIssueComment", "addTeamworkGraphContext", '
+        '"createConfluenceContent", "createJiraIssue", "editJiraIssue", "executeDestructive", "executeWrite", '
+        '"transitionJiraIssue", "updateConfluenceContent"])'))
+    assert _rules(cluster, "editor") == rule("editor", "atlassian", (
+        '!(mcp.tool.name in ["addGraphContext", "addOrEditJiraIssueComment", "addTeamworkGraphContext", '
+        '"createConfluenceContent", "createJiraIssue", "executeDestructive", "executeWrite", "updateConfluenceContent"])'))
+    assert _rules(cluster, "fields") == rule("fields", "atlassian", 'mcp.tool.name in ["editJiraIssue", "transitionJiraIssue"]')
+    assert _rules(cluster, "reviewer") == rule("reviewer", "github-mcp-write", (
+        '!(mcp.tool.name in ["add_comment_to_pending_review", "add_issue_comment", "add_reply_to_pull_request_comment", '
+        '"create_branch", "create_or_update_file", "create_pull_request", "create_repository", "delete_file", '
+        '"fork_repository", "issue_write", "merge_pull_request", "pull_request_review_write", "push_files", '
+        '"request_copilot_review", "sub_issue_write", "update_issue_comment", "update_pull_request", '
+        '"update_pull_request_branch"])'))
+
+    writing = {"atlassian": set(ai.ATLASSIAN_WRITE_TOOLS), "github-mcp-write": set(ai.GITHUB_WRITE_TOOL_SCOPES)}
+    never = {t for t in ai.ATLASSIAN_NEVER_TOOLS} | {t for t, s in ai.GITHUB_WRITE_TOOL_SCOPES.items() if s == ai.GITHUB_NEVER_SCOPE}
+    opened = {
+        (agent, target): {tool for tool in [*writing[target], "search", "a_tool_added_later"] if _opens(cluster, agent, target, tool)}
+        for agent, target in (("reader", "atlassian"), ("editor", "atlassian"), ("fields", "atlassian"),
+                              ("reviewer", "github-mcp-write"), ("author", "github-mcp-write"))
+    }
+    rest = {"search", "a_tool_added_later"}
+    assert opened[("reader", "atlassian")] == rest and opened[("reviewer", "github-mcp-write")] == rest
+    assert opened[("editor", "atlassian")] == rest | set(ai.ATLASSIAN_JIRA_WRITE_TOOLS)
+    assert opened[("fields", "atlassian")] == set(ai.ATLASSIAN_JIRA_WRITE_TOOLS)
+    assert opened[("author", "github-mcp-write")] == rest | {
+        "create_branch", "create_or_update_file", "push_files", "update_pull_request", "update_pull_request_branch"}
+    assert not any(tools & never for tools in opened.values())
+    # A grant opens nothing on a target it was not given, whatever scopes it holds.
+    assert not _opens(cluster, "editor", "github-mcp-write", "search") and not _opens(cluster, "author", "atlassian", "search")

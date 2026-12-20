@@ -35,10 +35,10 @@ def test_an_agent_may_call_a_tool_only_when_it_holds_the_scope_the_tool_sits_beh
     """Gate (authorization): the gateway's rules are written from the room's
     grants, so each line here is an agent being let at a tool. A room with no
     grant lets nobody in (the gateway reads "no rules" as "everybody"). An
-    agent holding a target's own scope may call every tool of it; one holding
-    a lesser scope only the tools behind that scope; one holding neither gets
-    no rule for the target at all, and no rule for a target it was not given.
-    Taking a grant back takes its rules with it."""
+    agent holding every scope of a target may call every tool of it; one
+    holding only the scope some tools are named behind gets those tools; one
+    holding neither gets no rule for the target at all, and no rule for a
+    target it was not given. Taking a grant back takes its rules with it."""
     kubectl = _Kubectl()
     admin = AgentGatewayAdmin(GatewayFile(kubectl, "agentgateway", carrier=CARRIER))
 
@@ -50,7 +50,8 @@ def test_an_agent_may_call_a_tool_only_when_it_holds_the_scope_the_tool_sits_beh
     assert rules == ["false"]
 
     admin.grant(GatewayGrant(issuer="room", persona="reader", scopes=("orders:read",), allowed_handlers=("orders-mcp",)))
-    admin.grant(GatewayGrant(issuer="room", persona="writer", scopes=("orders:write", "docs:read"), allowed_handlers=("orders-mcp",)))
+    admin.grant(GatewayGrant(issuer="room", persona="writer", scopes=("orders:read", "orders:write", "docs:read"),
+                             allowed_handlers=("orders-mcp",)))
     admin.grant(GatewayGrant(issuer="room", persona="bystander", scopes=("billing:read",), allowed_handlers=None))
     rules = kubectl.file()["mcp"]["policies"]["mcpAuthorization"]["rules"]
     reader, writer = subject("reader"), subject("writer")
@@ -61,7 +62,8 @@ def test_an_agent_may_call_a_tool_only_when_it_holds_the_scope_the_tool_sits_beh
     ]
     assert not any("bystander" in rule or "docs-mcp" in rule for rule in rules)
     assert [(g.persona, g.scopes, g.allowed_handlers) for g in admin.list_grants()] == [
-        ("reader", ("orders:read",), ("orders-mcp",)), ("writer", ("docs:read", "orders:write"), ("orders-mcp",)),
+        ("reader", ("orders:read",), ("orders-mcp",)),
+        ("writer", ("docs:read", "orders:read", "orders:write"), ("orders-mcp",)),
         ("bystander", ("billing:read",), None)]
 
     admin.revoke("room", "writer")

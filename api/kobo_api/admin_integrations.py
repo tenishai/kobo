@@ -98,6 +98,16 @@ holds the connection in the permission service with the read ceiling (or
 both levels, for "read and write"). Nothing is leased and no target is
 written: the token is one shared credential, and its admin role in Okta is
 the outer wall of what any agent can do with it.
+
+A room that names a second tool gateway (`kobo_api.gateway_pair`) serves from
+it every MCP server the permission service carries: the service adds the
+connection's credential to each call, so that gateway holds none.
+`carried_target` says which targets those are. Atlassian by an account's
+email and API token is the one whose credential the room hands over for it:
+the pair goes to the secrets service joined, for the first gateway, and to
+the permission service apart, to keep (`_keep_basic_credential`). The room
+cannot read a stored value back, so a connection made before that is handed
+over when it is saved again.
 """
 
 from __future__ import annotations
@@ -167,6 +177,7 @@ MCP_SUFFIX = "/mcp"
 # the Confluence writing two behind a scope no lane grants yet, and the generic executors and the
 # graph writers behind one no lane will ever grant. The read tools stay under the lane's
 # `required_scope`, and the shared credential is the outer wall for all of them.
+ATLASSIAN_VENDOR = "atlassian"
 ATLASSIAN_JIRA_WRITE_SCOPE = "atlassian:jira-write"
 ATLASSIAN_CONFLUENCE_WRITE_SCOPE = "atlassian:confluence-write"
 ATLASSIAN_NEVER_SCOPE = "atlassian:never"
@@ -180,7 +191,7 @@ ATLASSIAN_NEVER_TOOLS: tuple[str, ...] = ("createJiraIssue", "addOrEditJiraIssue
                                           "executeWrite", "executeDestructive", "addGraphContext", "addTeamworkGraphContext")
 ATLASSIAN_WRITE_TOOLS: tuple[str, ...] = ATLASSIAN_JIRA_WRITE_TOOLS + ATLASSIAN_CONFLUENCE_WRITE_TOOLS + ATLASSIAN_NEVER_TOOLS
 TARGET_EXTRAS: dict[str, dict[str, Any]] = {
-    "atlassian": {"session": "per-persona", "tool_scopes": {
+    ATLASSIAN_VENDOR: {"session": "per-persona", "tool_scopes": {
         **dict.fromkeys(ATLASSIAN_JIRA_WRITE_TOOLS, ATLASSIAN_JIRA_WRITE_SCOPE),
         **dict.fromkeys(ATLASSIAN_CONFLUENCE_WRITE_TOOLS, ATLASSIAN_CONFLUENCE_WRITE_SCOPE),
         **dict.fromkeys(ATLASSIAN_NEVER_TOOLS, ATLASSIAN_NEVER_SCOPE),
@@ -992,13 +1003,31 @@ def mcp_server_target_spec(row: AdminIntegration) -> dict[str, Any]:
     return out
 
 
-def is_server_target(spec: dict[str, Any]) -> bool:
-    """Whether a target's spec is a connected MCP server's
-    (`mcp_server_target_spec`): the kind the permission service carries for
-    a second gateway (`kobo_api.gateway_pair`). Told by what only that spec
-    says together: its token is leased, and the agent's name rides the call."""
-    return (spec.get("identity") == "forward"
-            and str(spec.get("catalog_token_provider") or "").startswith(LEASE_CATALOG_PREFIX))
+def carried_target(spec: dict[str, Any]) -> bool:
+    """Whether a target's spec is one the permission service carries for a
+    second gateway (`kobo_api.gateway_pair`): the service adds the
+    connection's credential to each call and knows the server's address, so
+    that gateway needs neither. Told from the spec alone, by how the target
+    signs in:
+
+    - a connected MCP server or Amplitude (`_leased_target_spec`): the catalog
+      fetch asks the service for a lease;
+    - Datadog: each call carries the keys the service leased, as headers;
+    - GitHub, both targets: the catalog fetch mints from the room's App;
+    - Atlassian by an account's email and API token (`BASIC_AUTH`): the basic
+      scheme, behind the scope Atlassian's lane names. The service keeps that
+      pair (`_keep_basic_credential`).
+
+    Every other target is the first gateway's own. That is any other token
+    vendor's, whose token only that gateway holds, and Atlassian connected
+    with a service account's key, which the service does not keep."""
+    provider = str(spec.get("catalog_token_provider") or "")
+    if provider.startswith(LEASE_CATALOG_PREFIX) or provider == GITHUB_MCP_CATALOG_PROVIDER:
+        return True
+    if spec.get("auth_method") == "service-headers":
+        return True
+    return (spec.get("auth_scheme") == "basic"
+            and spec.get("required_scope") == gateway_lane.TARGET_LANES[ATLASSIAN_VENDOR].scopes[0])
 
 
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -2690,6 +2719,32 @@ def connect(session: Session, clients: Clients | None, config: Config, **fields)
     return row
 
 
+def _keep_basic_credential(bab, integration_id: str, vendor: str, ceiling: list[str], actor: str,
+                           pair: dict[str, str]) -> str:
+    """Hand an Atlassian connection's email and API token to the permission
+    service to keep, and say so for the row's detail. The service needs the
+    pair to carry the connection's calls for a second gateway
+    (`carried_target`); the first gateway reads its own copy from the secrets
+    service as before, so a room that runs both serves the connection from
+    either.
+
+    Saving the connection is the only hand-over there is: the secrets service
+    never gives a value back, so the room cannot pass on a pair it was given
+    before. A connection made earlier is handed over when an admin saves it
+    again.
+
+    Only a service that keeps this vendor's credential is handed one. Its
+    listing says so by answering `credential_kept` for the row; a service that
+    does not answer is left as it was and nothing is added to the detail. A
+    refusal (`ClientError`) is the caller's to put on the row. The pair is
+    never logged and never part of what is returned."""
+    listed = next((i for i in bab.integrations(actor) if i.get("integration") == integration_id), {})
+    if listed.get("credential_kept") is None:
+        return ""
+    bab.put_integration(integration_id, vendor, {}, ceiling, actor, credential=dict(pair))
+    return "; the permission service keeps the email and API token as well"
+
+
 def bedrock_models_spec(identity: dict[str, str]) -> dict[str, str] | None:
     """The `models` an AWS account row carries when the Bedrock box is ticked:
     the provider, the region the gateway calls, and the role it assumes (the
@@ -2740,6 +2795,7 @@ def _connect_cloud_or_token(
     if secrets and (sero is None or not config.sero_url):
         raise ConnectRefused("the Secrets add-on is off, so the room has nowhere to hold the credential; turn it on first")
     probe_note = ""
+    basic_pair: dict[str, str] | None = None
     if auth in TOKEN_AUTHS:
         address = mcp_address(address)
     if auth == BASIC_AUTH:
@@ -2748,6 +2804,9 @@ def _connect_cloud_or_token(
         if address:
             _basic_probe(name, address, identity[BASIC_USER_KEY], secrets[SECRET_KEY])
             probe_note = f"{name} accepted the email and API token; "
+        if vendor == ATLASSIAN_VENDOR:
+            # The same pair, apart, as the permission service keeps it (`_keep_basic_credential`).
+            basic_pair = {"email": identity[BASIC_USER_KEY], "token": secrets[SECRET_KEY]}
         secrets = {SECRET_KEY: f"{identity[BASIC_USER_KEY]}:{secrets[SECRET_KEY]}"}
     elif auth == "token" and address and vendor in PROBED_TOKEN_VENDORS:
         # A service account's key is checked the same way, as the Bearer the gateway sends.
@@ -2842,6 +2901,8 @@ def _connect_cloud_or_token(
                 detail += "; connected in the permission service with nothing to grant: it serves Bedrock models only"
             else:
                 detail += "; connected in the permission service, agents may ask for its read permissions"
+            if basic_pair is not None:
+                detail += _keep_basic_credential(bab, row.id, vendor, ceiling, actor, basic_pair)
         except ClientError as exc:
             admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED, detail=f"{detail}; the permission service refused: {exc}")
             return row

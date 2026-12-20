@@ -349,13 +349,24 @@ each key stands alone.
   signs in with a service-account token for the audience `agentgateway`, read from
   `/var/run/secrets/tool-gateway/token`; whatever runs the agent's pod has to mount it there.
 - *Two tool gateways.* A room on Kubernetes that also names the gateway it had
-  (`liminal_admin_url`) drives both. Every connected MCP server moves to agentgateway at once
-  and comes off the first gateway, on the room's first pass over its connections after every
-  agent it writes can reach agentgateway (below); until then the servers stay where they are,
-  so no agent loses a tool on the way. The vendors' own servers and the first gateway's
-  handlers stay on it. Each agent's grant is written to both, and each agent's bundle names
-  both. An agent that runs its team's own code is not waited for, and reaches a moved server
-  only once its own bundle names agentgateway.
+  (`liminal_admin_url`) drives both. Every MCP server the room connects moves to agentgateway
+  at once and comes off the first gateway: the servers an admin connected by address, and the
+  vendors' own (Datadog, GitHub's read target and its write target, Amplitude, Atlassian).
+  agentgateway reaches each one through the permission service, which adds the connection's
+  credential and knows the server's address. So the permission service must be on a release
+  that carries vendor servers before the room names the second gateway. The servers move on
+  the room's first pass over its connections after every agent it writes can reach
+  agentgateway (below); until then they stay where they are, so no agent loses a tool on the
+  way. The first gateway keeps its own handlers, and the connections only it holds a token
+  for: a vendor connected as Other with a token, and Atlassian connected with a service
+  account's key. Each agent's grant is written to both, and each agent's bundle names both.
+  An agent that runs its team's own code is not waited for, and reaches a moved server only
+  once its own bundle names agentgateway.
+  Atlassian connected with an account's email and API token is the one connection to save
+  again first. The permission service keeps that pair itself, the room hands it over when
+  the connection is saved, and it cannot read back a token it stored earlier. Save the
+  connection again under Admin, Integrations before the room names the second gateway; in a
+  room that already names both, save it as soon as the room is upgraded.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

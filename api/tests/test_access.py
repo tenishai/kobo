@@ -6572,6 +6572,54 @@ def test_an_email_and_api_token_vendor_is_checked_then_served_as_basic_auth(tmp_
     assert r.status_code == 409 and "email and its API token" in r.json()["error"]
 
 
+def test_saving_an_atlassian_connection_hands_its_email_and_token_to_a_permission_service_that_keeps_them(tmp_path, fake_storage, monkeypatch):
+    """Gate (secrets): a permission service that carries Atlassian's server keeps the account's
+    email and API token itself, so a second tool gateway holds none. Saving the connection hands
+    the pair over, beside the joined copy the first gateway reads, and saving it again replaces
+    what is kept. The token is never echoed. A service that says it keeps the pair and then
+    refuses it fails the row with its sentence; one that does not say so is handed nothing and
+    the connection is made as it always was."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_basic_probe", lambda *a: None)
+    bab = FakeBab(integrations=[])
+    bab.keeps = {"atlassian"}
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+    body = {"vendor": "atlassian", "name": "Atlassian", "base_access": "read", "auth": "basic_token",
+            "identity": {"email": "bot@example.com"}, "secrets": {"TOKEN": "tok-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
+
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+
+    row = response.json()
+    assert row["state"] == "applied" and "the permission service keeps the email and API token as well" in row["state_detail"], row
+    assert bab.credentials == {"atlassian": {"email": "bot@example.com", "token": "tok-1"}}
+    assert sero.puts[-1][2] == {"TOKEN": "bot@example.com:tok-1"} and admin_integrations.carried_target(admin.targets["atlassian"])
+    trail = client.get("/api/admin/audit", headers=headers)
+    assert trail.status_code == 200 and "atlassian" in trail.text
+    assert "tok-1" not in response.text and "tok-1" not in trail.text
+    # Saved again with a new token: the kept pair is the new one.
+    response = client.post("/api/admin/integrations", json={**body, "secrets": {"TOKEN": "tok-2"}}, headers=headers)
+    assert response.json()["state"] == "applied" and bab.credentials["atlassian"]["token"] == "tok-2" and "tok-2" not in response.text
+    # The service refuses to keep it: the row says so, and the pair it kept before stays.
+    put = bab.put_integration
+
+    def no_store(integration, vendor, spec, ceiling, actor, parent=None, credential=None):
+        if credential is not None:
+            raise ClientError("the permission service refused connecting atlassian: it has no secret store")
+        return put(integration, vendor, spec, ceiling, actor, parent=parent)
+    monkeypatch.setattr(bab, "put_integration", no_store)
+    response = client.post("/api/admin/integrations", json={**body, "secrets": {"TOKEN": "tok-3"}}, headers=headers)
+    assert response.json()["state"] == "failed" and "no secret store" in response.json()["state_detail"]
+    assert bab.credentials["atlassian"]["token"] == "tok-2" and "tok-3" not in response.text
+    # A service that does not say it keeps the pair is asked for nothing new.
+    monkeypatch.setattr(bab, "put_integration", put)
+    bab.keeps, bab.credentials = set(), {}
+    row = client.post("/api/admin/integrations", json=body, headers=headers).json()
+    assert row["state"] == "applied" and "keeps the email" not in row["state_detail"] and bab.credentials == {}
+
+
 ATLASSIAN_CATALOGUE = {"atlassian": {"vendor": "atlassian", "groups": [{"name": "Jira", "permissions": [
     {"name": "atlassian_jira_issues_read", "tier": "read", "description": "Read issues and search with JQL"},
     {"name": "atlassian_jira_issues_write", "tier": "mutate", "label": "Write issues",

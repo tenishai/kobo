@@ -2696,6 +2696,9 @@ class FakeBab:
         # What the service keeps for a vendor it leases from a credential of its own
         # (bab 0.4.31): by integration, as the last PUT that carried one gave it.
         self.credentials: dict[str, dict] = {}
+        # Vendors whose rows the listing answers `credential_kept` for: a service that
+        # carries vendors' MCP servers says it of the ones it keeps a credential for.
+        self.keeps: set[str] = set()
         self.amplitude_probes: list[tuple[str, str]] = []
         self.signed_identity = True
         self.mcp_probes: list[dict] = []
@@ -2769,7 +2772,8 @@ class FakeBab:
         self._guard()
         # Listed the way the service lists them (0.4.12): a child's repository
         # set rides the row as `repositories`, beside the spec the fake keeps.
-        return [{**dict(i), "repositories": list(((i.get("spec") or {}).get("repositories")) or []) or None}
+        return [{**dict(i), "repositories": list(((i.get("spec") or {}).get("repositories")) or []) or None,
+                 **({"credential_kept": i["integration"] in self.credentials} if i["vendor"] in self.keeps else {})}
                 for i in self._integrations]
 
     def catalogue(self, vendor, actor):

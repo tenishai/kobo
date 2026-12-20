@@ -15974,9 +15974,9 @@ def build_default_app() -> FastAPI:
         if clients.liminal_admin is None:
             clients.liminal_admin = on_kubernetes
         else:
-            # The room names both gateways: every connected MCP server moves to
-            # this one, and what the first gateway alone serves stays on it
-            # (`kobo_api.gateway_pair`).
+            # The room names both gateways: every MCP server the permission
+            # service carries moves to this one, the vendors' own included, and
+            # the first gateway keeps its handlers (`kobo_api.gateway_pair`).
             from kobo_api.gateway_pair import GatewayPair
 
             def _agents_moved() -> bool:
@@ -15986,7 +15986,7 @@ def build_default_app() -> FastAPI:
                     return everyone_moved(session, config)
 
             clients.liminal_admin = GatewayPair(
-                clients.liminal_admin, on_kubernetes, is_server=admin_integrations_flow.is_server_target,
+                clients.liminal_admin, on_kubernetes, is_server=admin_integrations_flow.carried_target,
                 ready=_agents_moved)
     elif config.agentgateway_namespace and clients.kubectl is not None:
         from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
