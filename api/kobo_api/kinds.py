@@ -70,21 +70,21 @@ def is_contract(agent: Agent) -> bool:
 
 def writes_after_birth(agent: Agent) -> bool:
     """Whether the room rewrites this agent's bundle after birth. Not for
-    one that runs its team's code, and not yet for one delivered as a
-    contract: the room has no repository to write into, and republishing the
-    bundle from the row is the next step. A folder agent's files are a
-    repository the room keeps (`kobo_api.room_repos`), so it is written like
-    one on a git host."""
-    return agent.kind not in (KIND_CONNECTED, KIND_CONTRACT)
+    one that runs its team's code. A folder agent's files and a contract
+    agent's are a repository the room keeps (`kobo_api.room_repos`), so each
+    is written like one on a git host; a contract agent's push publishes
+    the bundle again and rolls the agent (issue #685)."""
+    return agent.kind != KIND_CONNECTED
 
 
 def owns_repo(agent: Agent) -> bool:
     """Whether the room wrote and keeps a repository for this agent: a
-    composed agent's on the git host, and a folder agent's in the room itself
-    (`kobo_api.room_repos`). A connected agent's repository is the team's, so
-    writes that assume a room-owned repo (the avatar commit, knowledge saves,
-    the allow list, the room's notes) ask this, not `is_connected`."""
-    return agent.kind in (KIND_COMPOSED, KIND_DIRECTORY)
+    composed agent's on the git host, and a folder or contract agent's in the
+    room itself (`kobo_api.room_repos`). A connected agent's repository is the
+    team's, so writes that assume a room-owned repo (the avatar commit,
+    knowledge saves, the allow list, the room's notes) ask this, not
+    `is_connected`."""
+    return agent.kind in (KIND_COMPOSED, KIND_DIRECTORY, KIND_CONTRACT)
 
 
 def is_connected(agent: Agent) -> bool:
