@@ -435,6 +435,8 @@ from kobo_api.steps import (
     _colleague_roster,
     _render_colleagues_md,
     _resolve_persona_body,
+    contract_delivery,
+    folder_delivery,
     refresh_after_capability_distill,
     refresh_colleague_rosters,
     resolve_persona_body,
@@ -1708,7 +1710,7 @@ def _room_edits_this_agent_or_409(agent: Agent) -> JSONResponse | None:
             },
             status_code=409,
         )
-    if is_contract(agent):
+    if _contract_without_files(agent):
         return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
     return None
 
@@ -1927,13 +1929,34 @@ PERSONA_FILE = "bundle/persona.md"
 PERSONA_NOT_READY_TO_READ = "this agent is not ready yet, so its persona can't be read here"
 AGENT_FILES_UNREADABLE = "couldn't reach your agent's files. Try again."
 # An agent the room composed and handed to the deploy platform (delivery_backend:
-# gojira) has no repository: its files went to the registry as a bundle, and the
-# room keeps no copy of them yet. The routes that read or edit an agent's files say
-# so, instead of asking GitHub about a repository named None (kobo#685).
+# gojira) made before the room kept the files it composes (kobo#685) has no
+# repository: its files went to the registry as a bundle and nothing else holds
+# them. The routes that read or edit an agent's files say so, instead of asking
+# GitHub about a repository named None.
 FILES_OF_A_CONTRACT_AGENT = (
-    "this agent's files were composed by the room and sent to the deploy platform; "
-    "the room keeps no copy to show or change here yet"
+    "this agent was made before the room kept a copy of the files it composes, so "
+    "there is nothing to show or change here; delete it and make it again for one "
+    "that can be edited"
 )
+# A contract agent's deploy settings (its runtime image, model, Secrets and
+# environment) are in the contract the room sent to the deploy platform, not in
+# files of its repository; changing them is sending the contract again, which
+# these panels do not do yet (kobo#685, the step after).
+SETTINGS_OF_A_CONTRACT_AGENT = (
+    "this agent's model, runtime, secrets and environment are in the settings the "
+    "room sent to the deploy platform; they can't be shown or changed here yet"
+)
+
+
+def _contract_without_files(agent: Agent) -> bool:
+    """A contract agent the room keeps no files for: one made before it did."""
+    return is_contract(agent) and not agent.repo_full_name
+
+
+def _settings_in_contract_or_409(agent: Agent) -> JSONResponse | None:
+    return (
+        JSONResponse({"error": SETTINGS_OF_A_CONTRACT_AGENT}, status_code=409) if is_contract(agent) else None
+    )
 PERSONA_IN_PARTS = "this persona is edited in its parts: who they are and what they do"
 PERSONA_AS_ONE_TEXT = (
     "this persona was not written with the persona form, so it is edited as one text"
@@ -9148,7 +9171,7 @@ def create_app(
         agent = _ready_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
-        if is_contract(agent):
+        if _contract_without_files(agent):
             return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
         try:
             text = read_guardrails(app.state.clients.github, agent.repo_full_name)
@@ -9921,7 +9944,7 @@ def create_app(
         agent = _ready_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
-        if is_contract(agent):
+        if _contract_without_files(agent):
             return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
 
         # Same namespace/deploy convention as knowledge_delivery above:
@@ -11577,6 +11600,9 @@ def create_app(
         blocked = _room_edits_this_agent_or_409(agent)
         if blocked is not None:
             return blocked
+        blocked = _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
         gate = _owner_or_operator_or_403(agent, request)
         if gate is not None:
             return gate
@@ -12436,6 +12462,9 @@ def create_app(
         agent = _secrets_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
+        blocked = _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
 
         sero = app.state.clients.sero
         email = _secrets_acting_email(agent, request)
@@ -12526,6 +12555,9 @@ def create_app(
         agent = _secrets_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
+        blocked = _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
 
         lane = _lane_or_error(agent, request)
         if isinstance(lane, JSONResponse):
@@ -12850,6 +12882,9 @@ def create_app(
         blocked = _connected_read_block(agent, request)
         if blocked is not None:
             return blocked
+        blocked = _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
 
         try:
             gojira_data = read_default_gojira(app.state.clients.github, agent.repo_full_name)
@@ -12911,6 +12946,9 @@ def create_app(
         if isinstance(agent, JSONResponse):
             return agent
         blocked = _connected_read_block(agent, request)
+        if blocked is not None:
+            return blocked
+        blocked = _settings_in_contract_or_409(agent)
         if blocked is not None:
             return blocked
 
@@ -13125,7 +13163,7 @@ def create_app(
             return agent
         if is_connected(agent):
             return JSONResponse({"error": PERSONA_OF_A_CONNECTED_AGENT}, status_code=409)
-        if is_contract(agent):
+        if _contract_without_files(agent):
             return JSONResponse({"error": FILES_OF_A_CONTRACT_AGENT}, status_code=409)
         try:
             text = app.state.clients.github.read_file(agent.repo_full_name, PERSONA_FILE) or ""
@@ -13288,6 +13326,9 @@ def create_app(
                 {"error": "a connected agent's model is its own repository's to change"},
                 status_code=409,
             )
+        blocked = _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
         cfg: Config = app.state.config
         model_id = body.model.strip()
         clients = app.state.clients
@@ -13487,6 +13528,9 @@ def create_app(
         if isinstance(agent, JSONResponse):
             return agent
         blocked = _room_edits_this_agent_or_409(agent)
+        if blocked is not None:
+            return blocked
+        blocked = _settings_in_contract_or_409(agent)
         if blocked is not None:
             return blocked
         gate = _owner_or_operator_or_403(agent, request)
@@ -15803,6 +15847,29 @@ def _fold_service_rows(session_factory, clients, config: Config) -> None:
         session.close()
 
 
+def keep_agent_files(clients: Clients, config: Config, session_factory) -> room_repos.RoomRepoStore | None:
+    """A room with no git host (agents delivered as folders, or to the deploy
+    platform as contracts) keeps each agent's files as a repository of its
+    own (`kobo_api.room_repos`), and the client answers for those, so every
+    read and edit works as it does on a host. A push hands the new tree to
+    what runs the agent: the folder and the running set, or the bundle
+    registry and a roll of the agent (issue #685). Folder agents from before
+    this get theirs here. Answers the store, or None for a room on a host."""
+    if config.delivery_backend == "directory":
+        on_push = folder_delivery(config)
+    elif config.delivery_backend == "gojira":
+        on_push = contract_delivery()
+    else:
+        return None
+    kept = room_repos.RoomRepoStore(session_factory, config.workdir / "room-repos", on_push=on_push)
+    clients.github = room_repos.RoomAwareGitHub(clients.github, kept)
+    if config.delivery_backend == "directory":
+        adopted = room_repos.adopt_folders(session_factory, kept, config.directory_root)
+        if adopted:
+            log.info("kept a repository for %d folder agent(s) that had none", adopted)
+    return kept
+
+
 def build_default_app() -> FastAPI:
     """Wire the real config, org config, database, and platform clients."""
     configure_room_logging()
@@ -15871,20 +15938,7 @@ def build_default_app() -> FastAPI:
     # Built from the MERGED config, same as the engine above — everything
     # downstream of boot sees org values as if they'd always been local.
     clients = Clients.real(config)
-    # A room that delivers agents as folders has no git host. It keeps each
-    # agent's files as a repository of its own (`kobo_api.room_repos`), and the
-    # client answers for those, so every read and edit works as it does on a
-    # host. Folder agents from before this get theirs here.
-    if config.delivery_backend == "directory":
-        from kobo_api.steps import folder_delivery
-
-        kept = room_repos.RoomRepoStore(
-            session_factory, config.workdir / "room-repos", on_push=folder_delivery(config)
-        )
-        clients.github = room_repos.RoomAwareGitHub(clients.github, kept)
-        adopted = room_repos.adopt_folders(session_factory, kept, config.directory_root)
-        if adopted:
-            log.info("kept a repository for %d folder agent(s) that had none", adopted)
+    keep_agent_files(clients, config, session_factory)
     # Who this room lets in, said once at boot (issue #198): the line always,
     # and an ERROR for each way the configuration leaves the room open by
     # accident rather than by choice.

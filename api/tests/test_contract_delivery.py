@@ -33,13 +33,16 @@ from kobo_api.kinds import (
 from kobo_api.main import (
     FILES_OF_A_CONTRACT_AGENT,
     OWN_SETTINGS_FILE,
+    SETTINGS_OF_A_CONTRACT_AGENT,
     _org_config_check,
     create_app,
+    keep_agent_files,
 )
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.org import load_org_config
 from kobo_api.provisioner import CONTRACT_PIPELINE, STEP_LABELS, Ctx, pipeline_for
 from kobo_api.roles import ROLE_API
+from kobo_api.room_repos import RoomAwareGitHub, repo_name
 from kobo_api.steps import (
     ComposeBundleStep,
     ContractStep,
@@ -127,7 +130,7 @@ def test_a_contract_agent_runs_its_own_pipeline_and_teardown(session_factory):
     assert destroy_steps_for(agent) == CONTRACT_DESTROY_STEPS
     assert not {"destroy-repo", "destroy-access", "destroy-files"} & set(CONTRACT_DESTROY_STEPS)
     assert "destroy-platform" in CONTRACT_DESTROY_STEPS
-    assert not writes_after_birth(agent)  # edits after birth are the next step
+    assert writes_after_birth(agent)  # into the repository the room keeps (#685)
 
 
 def test_the_contract_says_what_the_platform_needs(session_factory, cfg):
@@ -324,12 +327,14 @@ def test_the_directory_falls_back_to_the_composed_card_and_says_when_that_is_gon
 # --- teardown -------------------------------------------------------------------------
 
 
-def test_destroy_deletes_the_platforms_app_and_forgets_the_row(session_factory, cfg):
-    session, agent = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7)
+def test_destroy_deletes_the_platforms_app_and_forgets_the_row_and_the_kept_files(session_factory, cfg):
+    session, agent = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7, repo_full_name=repo_name(NAME))
     agent_id = agent.id
     session.close()
     gojira = FakeGojira()
     clients = Clients(github=FakeGitHub(), gojira=gojira, cloud=FakeCloud(), agent=None, kubectl=None)
+    kept = keep_agent_files(clients, cfg, session_factory)
+    kept.create_from_dir(repo_name(NAME), _tree(cfg.workdir / "tree"), delivered=True)
 
     thread = run_destroy(session_factory, agent_id, clients, cfg)
     thread.join(timeout=5)
@@ -337,6 +342,7 @@ def test_destroy_deletes_the_platforms_app_and_forgets_the_row(session_factory, 
     assert gojira.delete_calls == [(7, True)]
     with session_factory() as s:
         assert s.get(Agent, agent_id) is None
+    assert not kept.exists(repo_name(NAME))
 
 
 # --- the create route and the room's own file -------------------------------------------
@@ -422,19 +428,109 @@ def test_the_client_finds_the_apps_contract_row_not_a_repositorys():
 # --- the agent's page: the panels that read its files ------------------------------------
 
 
+def _tree(path: Path, persona: str = "Kind and brief.\n") -> Path:
+    """A composed tree as the room keeps it: enough for the routes to read."""
+    (path / "bundle").mkdir(parents=True)
+    (path / "Dockerfile").write_text(f"FROM {RUNTIME}\n")   # the runtime only, as the composer writes it
+    (path / "bundle" / "agent.yaml").write_text(f"name: {NAME}\n")
+    (path / "bundle" / "persona.md").write_text(persona)
+    return path
+
+
+def _room(session_factory, cfg, publisher, kubectl, **clients_more):
+    """A room on the contract backend with its kept repositories, and the
+    delivery its pushes go through: the fake publisher and kubectl given."""
+    clients = Clients(**{"github": FakeGitHub(), "gojira": FakeGojira(), "cloud": FakeCloud(), "agent": None,
+                         "kubectl": kubectl, **clients_more})
+    kept = keep_agent_files(clients, cfg, session_factory)
+    client = TestClient(create_app(session_factory, config=cfg, clients=clients, role=ROLE_API))
+    delivery.configure(delivery.Delivery(
+        kubectl=kubectl, publisher=publisher, registry=REGISTRY, runtime_image=RUNTIME, replica_bucket="",
+    ))
+    return client, kept
+
+
+def test_compose_keeps_the_files_as_a_repository_the_room_keeps(session_factory, cfg, fake_storage, publisher):
+    """#685 step two: the tree the compose published is kept, as a folder agent's
+    is, already delivered (nothing publishes twice), and the row names it."""
+    session, agent = _agent(session_factory)
+    clients = Clients(github=FakeGitHub(), gojira=FakeGojira(), cloud=None, agent=None, kubectl=FakeKubectl(),
+                      storage=fake_storage)
+    kept = keep_agent_files(clients, cfg, session_factory)
+    ctx = Ctx(agent=agent, session=session, config=cfg, clients=clients, workdir=cfg.workdir / NAME)
+    ctx.workdir.mkdir(parents=True)
+
+    ComposeBundleStep().run(ctx)
+    session.commit()
+
+    repo = repo_name(NAME)
+    assert agent.repo_full_name == repo and isinstance(clients.github, RoomAwareGitHub)
+    ((_, published),) = publisher.pushed
+    assert kept.read_file(repo, "bundle/persona.md") == published["persona.md"]
+    assert kept.delivered_head(repo) == kept.head(repo)
+
+
+def test_the_pages_file_panels_read_and_change_the_files_the_room_keeps(session_factory, cfg, publisher):
+    """#685 step two: a contract agent's persona reads from the kept copy, and a
+    guardrails save is pushed there, published to the registry under the agent's
+    pointer and delivered by a roll of the agent, which fetches the pointer at start."""
+    session, _ = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7, repo_full_name=repo_name(NAME))
+    session.close()
+    kubectl = FakeKubectl(deployments={(NAME, NAME)})
+    client, kept = _room(session_factory, cfg.model_copy(update={"guardrails": True}), publisher, kubectl)
+    kept.create_from_dir(repo_name(NAME), _tree(cfg.workdir / "tree"), delivered=True)
+
+    r = client.get(f"/api/agents/{NAME}/persona")
+    assert r.status_code == 200 and "Kind and brief." in r.text, r.text
+
+    r = client.put(f"/api/agents/{NAME}/guardrails", json={"rules": [{"text": "Never shout."}], "base_sha": None})
+
+    assert r.status_code == 200, r.text
+    assert kept.read_file(repo_name(NAME), "bundle/guardrails.md").strip().endswith("Never shout.")
+    reference, files = publisher.pushed[-1]
+    assert reference.startswith(f"{REGISTRY}/{NAME}-bundle:") and "Never shout." in files["guardrails.md"]
+    assert publisher.tagged[-1] == (reference, "current")
+    assert kubectl.restarts == [(NAME, NAME)]
+    assert kept.delivered_head(repo_name(NAME)) == kept.head(repo_name(NAME))
+    assert [rule["text"] for rule in client.get(f"/api/agents/{NAME}/guardrails").json()["rules"]] == ["Never shout."]
+
+
+def test_the_settings_in_the_contract_are_not_edited_as_files(session_factory, cfg, publisher):
+    """The runtime image, model, Secrets and environment of a contract agent are
+    in the contract the platform holds; the file panels for them say so instead
+    of changing a file the platform never reads."""
+    session, _ = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7, repo_full_name=repo_name(NAME))
+    session.close()
+    client, kept = _room(session_factory, cfg, publisher, FakeKubectl())
+    kept.create_from_dir(repo_name(NAME), _tree(cfg.workdir / "tree"), delivered=True)
+
+    answers = {
+        "GET env": client.get(f"/api/agents/{NAME}/env"),
+        "GET secrets": client.get(f"/api/agents/{NAME}/secrets"),
+        "PATCH runtime": client.patch(f"/api/agents/{NAME}/runtime", json={"runtime_image": "ghcr.io/x/runtime:v1"}),
+        "PATCH model": client.patch(f"/api/agents/{NAME}/model", json={"model": "vertex_ai/other"}),
+    }
+    for what, r in answers.items():
+        assert r.status_code == 409 and r.json()["error"] == SETTINGS_OF_A_CONTRACT_AGENT, (what, r.text)
+    assert publisher.pushed == []
+
+
 class _NoReads(FakeGitHub):
-    """A contract agent has no repository: any read of one is the bug (kobo#685)."""
+    """A contract agent from before the room kept files has no repository: any
+    read of one is the bug (kobo#685)."""
 
     def read_file(self, repo, path, ref=None):
         raise AssertionError(f"read {path} of {repo!r}")
 
 
-def test_the_pages_file_panels_say_the_room_keeps_no_copy_instead_of_asking_github(session_factory, cfg):
-    """kobo#685: persona 502, guardrails 502, intake 500 on a healthy agent's page, each
-    from asking GitHub about a repository named None. Each answers the sentence now."""
+def test_a_contract_agent_from_before_the_room_kept_files_says_so_instead_of_asking_github(session_factory, cfg):
+    """kobo#685 step one: persona 502, guardrails 502, intake 500 on a healthy agent's
+    page, each from asking GitHub about a repository named None. An agent with no
+    kept copy (made before step two) answers the sentence instead."""
     session, _ = _agent(session_factory, status=AgentStatus.READY, gojira_app_id=7)
     session.close()
     clients = Clients(github=_NoReads(), gojira=FakeGojira(), cloud=FakeCloud(), agent=None, kubectl=FakeKubectl())
+    keep_agent_files(clients, cfg, session_factory)
     client = TestClient(create_app(session_factory, config=cfg, clients=clients, role=ROLE_API))
 
     for path in ("persona", "guardrails", "intake"):

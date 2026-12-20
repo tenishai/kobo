@@ -1239,6 +1239,17 @@ def folder_delivery(config: Config):
     return deliver
 
 
+def contract_delivery():
+    """What a push to a room-kept repository does for a contract agent (issue
+    #685): the tree's bundle is published under the agent's pointer and the
+    agent is rolled; the platform's pod fetches the pointer at every start."""
+
+    def deliver(repo: str, tree: Path) -> None:
+        delivery.deliver_tree(tree, room_repos.agent_of(repo))
+
+    return deliver
+
+
 class ComposeDirectoryStep:
     """RepoStep's counterpart for the directory backend (issue #207): compose
     the same bundle RepoStep would push, validate it, and place it at
@@ -1520,6 +1531,15 @@ class ComposeBundleStep:
         ctx.session.commit()
 
         pointer = delivery.publish_tree(compose_dir, agent.name)
+        # The agent's files, kept by the room as a repository of its own
+        # (`kobo_api.room_repos`): what every later read and edit clones, and
+        # whose push publishes the bundle again (issue #685). Delivered: this
+        # step just published the same tree.
+        repos = getattr(ctx.clients.github, "room_repos", None)
+        if repos is not None:
+            repo = room_repos.repo_name(agent.name)
+            repos.create_from_dir(repo, compose_dir, delivered=True, session=ctx.session)
+            agent.repo_full_name = repo
         return f"published {pointer}"
 
 
