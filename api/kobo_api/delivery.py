@@ -354,15 +354,20 @@ def holds_gateway_token(dep: dict | None) -> bool:
     return False
 
 
-def gateway_token_held(name: str) -> bool | None:
-    """`holds_gateway_token` for the running agent `name`. None when the room
-    cannot say: it is not configured to read deployments, or the read failed."""
+def agent_deployment(name: str) -> dict | None:
+    """The running agent `name`'s Deployment. None when the room cannot say:
+    it is not configured to read deployments, or the read failed."""
     if _delivery is None:
         return None
     try:
-        return holds_gateway_token(_delivery.kubectl.deployment_status_json(name, name))
+        return _delivery.kubectl.deployment_status_json(name, name)
     except Exception:  # noqa: BLE001 -- unread is not "no"
         return None
+
+
+def scaled_to_nothing(dep: dict | None) -> bool:
+    """Whether the Deployment asks for no pods: an agent somebody stopped."""
+    return ((dep or {}).get("spec") or {}).get("replicas") == 0
 
 
 def _annotations(kubectl: KubectlClient, name: str, commit: str | None) -> dict[str, str] | None:

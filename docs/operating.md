@@ -362,7 +362,9 @@ each key stands alone.
   that knows that key: upgrade it before the room names `agentgateway_url`. An agent that
   already runs is asked for its token first and is pointed at the gateway only once its
   Deployment mounts it, on the worker's five-minute pass; until then it keeps the gateway it
-  has. If the room named the gateway before the deploy platform was upgraded, press Update
+  has. An agent on a runtime older than 0.16.0 also waits, because that runtime does not
+  know the gateway: press Update every agent to move it. An agent scaled to nothing is left
+  alone until it runs again. If the room named the gateway before the deploy platform was upgraded, press Update
   every agent after the upgrade so each Deployment is rendered again. The settings
   `agentgateway_url`, `agentgateway_namespace`, `agentgateway_gateway`, `agentgateway_listener`
   and `agentgateway_hostname` may be set in `org.yaml`.
