@@ -37,7 +37,11 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
 
     held = {"fred": False}
     asked, written = [], []
-    monkeypatch.setattr(delivery, "gateway_token_held", lambda name: held[name])
+    stopped = {"spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "app"}]}}}}
+    monkeypatch.setattr(
+        delivery, "agent_deployment",
+        lambda name: stopped if held[name] is None else _deployment(contract if held[name] else {}),
+    )
     monkeypatch.setattr(gateway_block, "ask_for_token", lambda github, repo: asked.append(repo))
     monkeypatch.setattr(gateway_block, "commit_gateway", lambda github, repo, config: written.append(repo) or True)
     config = Config(workdir=tmp_path / "work", agentgateway_url=URL)
@@ -48,7 +52,7 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         # No token in the pod: the platform is asked for it, the bundle is left alone,
         # and the room's connected servers stay on the gateway it had.
         assert gateway_block.everyone_moved(session, config) is False
-        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 1}
+        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 1, "stopped": 0}
         assert (asked, written) == (["acme/agent-fred"], [])
         # Still none (the platform has not deployed yet): looked at, not asked again.
         assert gateway_block.adopt_gateway(session, config, object())["waiting"] == 1
@@ -56,7 +60,7 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         # The Deployment mounts it: now the bundle names the gateway, once.
         held["fred"] = True
         assert gateway_block.adopt_gateway(session, config, object())["moved"] == 1
-        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 0}
+        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 0, "stopped": 0}
         assert (asked, written) == (["acme/agent-fred"], ["acme/agent-fred"])
         assert gateway_block.everyone_moved(session, config) is True
 
@@ -71,3 +75,23 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
             assert out["waiting"] == 1 and out["failed"] == 0
         assert resent == ["wilma"] and asked == ["acme/agent-fred"]
         assert gateway_block.everyone_moved(session, config) is False
+
+        # An agent somebody stopped is left alone: not asked, and not waited for.
+        held["wilma"] = None
+        out = gateway_block.adopt_gateway(session, config, object(), resend_contract=lambda a: resent.append(a.name))
+        assert (out["stopped"], out["waiting"], out["failed"]) == (1, 0, 0) and resent == ["wilma"]
+        assert gateway_block.everyone_moved(session, config) is True
+
+        # An agent on a runtime from before the gateway block holds its token and still waits:
+        # that runtime reads past the block, so the agent is not on the gateway yet.
+        session.add(Agent(name="barney", persona="p", model_id="m", status=AgentStatus.READY,
+                          repo_full_name="acme/agent-barney", built_runtime_image="r.example/daedalus-runtime:v0.15.0"))
+        session.commit()
+        held["barney"] = True
+        assert gateway_block.adopt_gateway(session, config, object())["waiting"] == 1
+        assert "acme/agent-barney" not in written and gateway_block.everyone_moved(session, config) is False
+        session.get(Agent, session.query(Agent).filter_by(name="barney").one().id).built_runtime_image = (
+            "r.example/daedalus-runtime:v0.16.1")
+        session.commit()
+        assert gateway_block.adopt_gateway(session, config, object())["moved"] == 1
+        assert written[-1] == "acme/agent-barney" and gateway_block.everyone_moved(session, config) is True

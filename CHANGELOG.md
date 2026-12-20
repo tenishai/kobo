@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stopped agent no longer holds a room's move to its second tool gateway.** An agent whose
+  Deployment is scaled to nothing is left alone by the pass that moves agents: it is not asked for
+  its token and not waited for, and it is picked up when it runs again. Before, one stopped agent
+  kept every connected server on the first gateway for good.
+- **An agent on a runtime from before the gateway block is not counted as moved.** A runtime older
+  than 0.16.0 reads past the block, so such an agent is asked for its token and then waits until
+  it is on a runtime that knows the gateway. Before, the room could move its connected servers
+  while that agent still had no way to reach them.
+
 ## [0.3.113] - 2026-12-20
 
 ### Fixed
