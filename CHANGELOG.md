@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.112] - 2026-12-20
+
 ### Added
 
 - **The room can configure an agentgateway that its controller runs on Kubernetes.** With
