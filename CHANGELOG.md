@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.114] - 2026-12-20
+
 ### Fixed
 
 - **A stopped agent no longer holds a room's move to its second tool gateway.** An agent whose
