@@ -333,6 +333,26 @@ each key stands alone.
   in that namespace for the stamp; without it the file is still read, a little later. Each
   connected MCP server is reached through the permission service, so set its
   `BAB_PROXY_TOKEN_AUDIENCE` to the gateway's audience.
+- *Tool gateway on Kubernetes.* Where agentgateway is run by its controller, also set
+  `agentgateway_gateway` to the Gateway the room uses, as `<namespace>/<name>`. The room then
+  writes no file. In `agentgateway_namespace` it keeps one route (to the path of
+  `agentgateway_url`), one backend holding the connected MCP servers, and its policies: one that
+  checks an agent's cluster token on that route, one rule that says nobody, and one per agent
+  with a grant. Each carries `app.kubernetes.io/managed-by: kobo`, and the room removes only
+  objects with that label. The Gateway can be one the install runs for the room or one the
+  cluster already has: the room never changes it. `agentgateway_listener` names one listener
+  on it and `agentgateway_hostname` keeps the room's route to one host name, for a Gateway
+  that serves other things. The Gateway has to accept routes from the room's namespace. The
+  room's service account needs to read the cluster's token signing keys
+  (`system:service-account-issuer-discovery`), and in `agentgateway_namespace` to read and
+  write Secrets, `httproutes`, `agentgatewaybackends` and `agentgatewaypolicies`. An agent
+  signs in with a service-account token for the audience `agentgateway`, read from
+  `/var/run/secrets/tool-gateway/token`; whatever runs the agent's pod has to mount it there.
+- *Two tool gateways.* A room on Kubernetes that also names the gateway it had
+  (`liminal_admin_url`) drives both. Every connected MCP server moves to agentgateway at once,
+  on the room's next pass over its connections (five minutes at most), and comes off the first
+  gateway. The vendors' own servers and the first gateway's handlers stay on it. Each agent's
+  grant is written to both, and each agent's bundle names both.
 - *Model gateway.* `agentgateway_admin_url` beside `models_gateway_url` makes the same
   gateway the model gateway. Limits follow the calendar month. The Usage page reads the
   gateway's request log, so keep that log for as long as the page should look back.

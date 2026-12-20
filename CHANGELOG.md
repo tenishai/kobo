@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The room can configure an agentgateway that its controller runs on Kubernetes.** With
+  `agentgateway_gateway` naming a Gateway, the room writes a route, a backend and policies of
+  its own beside it, and no file. The Gateway can be one installed for the room or one the
+  cluster already has, and the room never changes it. `agentgateway_listener` and
+  `agentgateway_hostname` keep the room's route to one listener and one host name.
+- **A room can run agentgateway beside the gateway it has.** A room that names both moves every
+  connected MCP server to agentgateway at once and leaves the vendors' own servers and the first
+  gateway's handlers where they are. Each agent's grant is kept on both.
+
 ## [0.3.111] - 2026-12-19
 
 ### Fixed

@@ -1,0 +1,150 @@
+"""Two tool gateways at once: the one the room has, and agentgateway beside it.
+
+A room moves to agentgateway one kind of tool at a time. Connected MCP servers
+go first, all of them at once: agentgateway reaches them through the permission
+service, which holds each one's credential. The vendors' own servers and the
+gateway's handlers stay where they are until the permission service carries
+them too. So for a while a room names both gateways, and an agent's bundle
+holds both blocks (`composer._tools_block`, `gateway_block.adopt_gateway`).
+
+The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
+`GatewayPair` answers it for the two:
+
+- **A target** goes to the gateway that serves its kind. A connected server's
+  goes to agentgateway and comes off the first gateway, which is where it was
+  before the room named a second. `list_targets` leaves out a server the first
+  gateway still serves and agentgateway does not, so the pass that fills in a
+  missing target (`admin_integrations.reconcile_targets`) is also the pass
+  that moves the servers a room already had.
+- **A grant** is written to both, whole. Each gateway reads the part it
+  serves: a scope or a target it does not know opens nothing there.
+- **Reading a grant back** answers with the first gateway's, except for the
+  scopes and targets agentgateway serves: those count as held only when
+  agentgateway holds them. A grant that one gateway has lost a part of is then
+  short of what the agent's permissions owe, and the heal pass writes both.
+- Handler cards, the audit trail and the cloud sign-in checks are the first
+  gateway's own.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from kobo_api.clients import ClientError
+from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
+
+log = logging.getLogger(__name__)
+
+
+class GatewayPair:
+    """`LiminalAdminClient` for a room with two gateways. `first` is the gateway
+    the room had, `servers` the one that serves connected MCP servers, and
+    `is_server(spec)` says whether a target's spec is a connected server's."""
+
+    def __init__(self, first, servers, *, is_server: Callable[[dict[str, Any]], bool]):
+        self._first = first
+        self._servers = servers
+        self._is_server = is_server
+
+    # ---- targets -----------------------------------------------------------
+
+    def list_targets(self) -> list[dict]:
+        moved = self._servers.list_targets()
+        names = {str(t.get("name")) for t in moved}
+        kept = [
+            t for t in self._first.list_targets()
+            if str(t.get("name")) not in names and not self._is_server(t.get("spec") or {})
+        ]
+        return sorted([*kept, *moved], key=lambda t: str(t.get("name")))
+
+    def put_target(self, name: str, spec: dict) -> dict:
+        if not self._is_server(spec):
+            return self._first.put_target(name, spec)
+        out = self._servers.put_target(name, spec)
+        # Served twice, an agent would be offered every one of its tools twice.
+        try:
+            self._first.delete_target(name)
+        except TargetNotFound:
+            pass
+        return out
+
+    def delete_target(self, name: str) -> dict:
+        found = None
+        for gateway in (self._servers, self._first):
+            try:
+                found = gateway.delete_target(name)
+            except TargetNotFound:
+                continue
+        if found is None:
+            raise TargetNotFound(f"neither gateway serves a {name} target")
+        return found
+
+    # ---- grants ------------------------------------------------------------
+
+    def _served(self) -> tuple[set[str], set[str]]:
+        """The (scopes, targets) agentgateway serves now."""
+        scopes: set[str] = set()
+        targets: set[str] = set()
+        for target in self._servers.list_targets():
+            spec = target.get("spec") or {}
+            targets.add(str(target.get("name")))
+            scopes.update(s for s in (spec.get("required_scope"), *(spec.get("tool_scopes") or {}).values()) if s)
+        return scopes, targets
+
+    def list_grants(self) -> list[GatewayGrant]:
+        scopes, targets = self._served()
+        theirs = {g.persona: g for g in self._servers.list_grants()}
+        out: list[GatewayGrant] = []
+        for grant in self._first.list_grants():
+            other = theirs.pop(grant.persona, None)
+            if other is None or other.issuer != grant.issuer:
+                other_scopes: set[str] = set()
+                other_targets: set[str] = set()
+            else:
+                other_scopes = set(other.scopes) & scopes
+                other_targets = targets if other.allowed_handlers is None else set(other.allowed_handlers) & targets
+            out.append(GatewayGrant(
+                issuer=grant.issuer, persona=grant.persona,
+                scopes=tuple(sorted((set(grant.scopes) - scopes) | other_scopes)),
+                allowed_handlers=None if grant.allowed_handlers is None else tuple(
+                    sorted((set(grant.allowed_handlers) - targets) | other_targets)),
+            ))
+        # One only agentgateway holds: shown, so it can be set right or taken away.
+        out.extend(theirs.values())
+        return out
+
+    def grant(self, grant: GatewayGrant) -> None:
+        self._both(lambda gateway: gateway.grant(grant))
+
+    def revoke(self, issuer: str, persona: str) -> None:
+        self._both(lambda gateway: gateway.revoke(issuer, persona))
+
+    def _both(self, write: Callable[[Any], None]) -> None:
+        """Write to each gateway even when the other refuses, then say the
+        first refusal: one gateway that is down must not leave the other
+        holding a grant the room has just taken away."""
+        refused: ClientError | None = None
+        for gateway in (self._first, self._servers):
+            try:
+                write(gateway)
+            except ClientError as exc:
+                refused = refused or exc
+        if refused is not None:
+            raise refused
+
+    # ---- the first gateway's own -------------------------------------------
+
+    def cards(self) -> list[dict]:
+        return self._first.cards()
+
+    def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
+        return self._first.audit(persona=persona, since=since, limit=limit)
+
+    def aws_identity(self, audience: str) -> dict[str, str]:
+        return self._first.aws_identity(audience)
+
+    def aws_probe(self, role_arn: str, audience: str) -> dict[str, str]:
+        return self._first.aws_probe(role_arn, audience)
+

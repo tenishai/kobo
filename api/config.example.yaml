@@ -331,6 +331,16 @@ mcp:
 # agentgateway_url: http://agentgateway.agentgateway.svc.cluster.local:3000/mcp
 # agentgateway_namespace: agentgateway
 
+# agentgateway run by its controller on Kubernetes: the Gateway the room's route
+# attaches to, as <namespace>/<name>. The room then writes a route, a backend and
+# policies into agentgateway_namespace, and never changes the Gateway. The listener
+# and host name keep the route to one of each, for a Gateway that serves other things.
+# With liminal_admin_url also set the room drives both gateways: connected MCP servers
+# move to this one, everything else stays on the first.
+# agentgateway_gateway: agentgateway-system/tools
+# agentgateway_listener: internal
+# agentgateway_hostname: tools.example.internal
+
 # agentgateway as the model gateway too: the address agents call for models,
 # and the gateway's admin address the room reads counts and its request log from.
 # models_gateway_url: http://agentgateway.agentgateway.svc.cluster.local:4000
