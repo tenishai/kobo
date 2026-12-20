@@ -47,6 +47,11 @@ without anyone granting again: the heal pass finds their gateway grant short
 of what the lanes now owe, sets it, and brings the bundle allow list in step
 in the same pass (`_heal_ready_agents`).
 
+`tool_rules` says the same thing to the permission service, for a connection
+every agent signs in to with one credential: which permissions open which of
+its tools. It is read off the connection's gateway target and these lanes,
+so the service and the gateway decide a call by one set of facts.
+
 Import-light on purpose: it takes the clients bag and the permission-service
 client it is handed, and never imports the app.
 """
@@ -58,6 +63,7 @@ import tempfile
 import threading
 import time
 import weakref
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
@@ -381,6 +387,33 @@ class Lanes:
     @property
     def managed_allow(self) -> frozenset[str]:
         return frozenset(self.allow_vendor)
+
+
+def tool_rules(target: dict[str, Any], vendor: str, permissions: Iterable[str], lanes: Lanes) -> dict[str, Any]:
+    """The rules the permission service decides a tool call by, for a
+    connection every agent signs in to with one credential. They are read off
+    the two things the gateway decides by: the connection's target (a tool
+    named in `tool_scopes` sits behind that scope, every other tool behind
+    `required_scope`) and the lanes (the scopes a permission earns). Nothing
+    is said twice, so the service's answer and the gateway's are one answer.
+
+    `vendor` is the name a grant on the connection is held under
+    (`connection_vendor`) and `permissions` every permission the service
+    offers there. `default` lists the permissions that earn `required_scope`:
+    any one of them opens a tool the target does not name, one the server
+    adds later included. `tools` lists, for each named tool, the permissions
+    that earn its scope; a scope no permission earns leaves an empty list,
+    which opens the tool to nobody. A permission counts when it earns the
+    scope for any agent, one that runs its team's own code included: the
+    rules name permissions, not kinds of agent."""
+    earned: dict[str, list[str]] = {}
+    for permission in sorted(set(permissions)):
+        lane = lanes.lane_for(vendor, permission, own_code=True)
+        for scope in lane.scopes if lane is not None else ():
+            earned.setdefault(scope, []).append(permission)
+    behind: dict[str, str] = target.get("tool_scopes") or {}
+    return {"default": list(earned.get(str(target.get("required_scope")), [])),
+            "tools": {tool: list(earned.get(scope, [])) for tool, scope in sorted(behind.items())}}
 
 
 # How long one ask for the cards serves a process before the next, answered or not. The heal
@@ -945,5 +978,6 @@ __all__ = [
     "server_scopes",
     "sync_allow",
     "tally",
+    "tool_rules",
     "withdraw_lane",
 ]

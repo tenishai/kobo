@@ -6,6 +6,22 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The room sends the permission service the same tool rules it gives the gateway.** A
+  connection every agent signs in to with one credential now tells the permission service which
+  permissions open which of its tools: an Atlassian connection, by an account's email and API
+  token or by a service account's key, and an MCP server connected with a single token. The
+  rules ride the connection's spec as `tool_rules`: `default` lists the permissions that open a
+  tool the connection does not name, and `tools` lists them for each tool it does, empty for a
+  tool no permission opens. They are read off the connection's gateway target and the lanes
+  (`gateway_lane.tool_rules`), so the service and the gateway decide a call by one set of facts.
+  Every put of such a connection carries them, the one that hands over an Atlassian email and
+  API token included. Saving an MCP server again sends the rules for the read tools it lists
+  now. A connection made before this release gets its rules when it is saved again. An MCP app
+  that issues its own tokens, GitHub, Datadog, Amplitude and the clouds are sent nothing new:
+  their credentials are made for each agent.
+
 ## [0.3.115] - 2026-12-20
 
 ### Changed

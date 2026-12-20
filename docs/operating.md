@@ -367,6 +367,11 @@ each key stands alone.
   the connection is saved, and it cannot read back a token it stored earlier. Save the
   connection again under Admin, Integrations before the room names the second gateway; in a
   room that already names both, save it as soon as the room is upgraded.
+  The same save sends the permission service the connection's tool rules: which permissions
+  open which of its tools. An Atlassian connection, or an MCP server connected with one token,
+  that was made before the room sent tool rules is saved again once, so the permission service
+  holds its rules (and, for Atlassian, its email and token); until then the permission service
+  opens none of an Atlassian connection's tools.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

@@ -108,6 +108,15 @@ the pair goes to the secrets service joined, for the first gateway, and to
 the permission service apart, to keep (`_keep_basic_credential`). The room
 cannot read a stored value back, so a connection made before that is handed
 over when it is saved again.
+
+A connection every agent signs in to with one credential (`shares_one_credential`:
+Atlassian, and an MCP server connected with a single token) also tells the
+permission service which permissions open which of its tools
+(`spec.tool_rules`), so the service decides each call it carries the way the
+gateway does. The rules are read off the connection's gateway target and the
+lanes (`gateway_lane.tool_rules`) and sent with every put of the connection
+(`service_spec`). Saving a connection is what sends them, so one made before
+the room sent any gets its rules when it is saved again.
 """
 
 from __future__ import annotations
@@ -370,6 +379,9 @@ LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH})
 LEASED_CREDENTIAL_KEY = "TOKEN"
 LEASE_CATALOG_PREFIX = "lease:"
 MCP_VENDOR = gateway_lane.MCP_VENDOR
+# The key of a connection's spec in the permission service that carries its tool rules
+# (`service_spec`): `{"default": [permission, ...], "tools": {tool: [permission, ...]}}`.
+TOOL_RULES = "tool_rules"
 AMPLITUDE_VENDOR = gateway_lane.AMPLITUDE_VENDOR
 AMPLITUDE_SECRET_KEY = "CLIENT_SECRET"
 AMPLITUDE_DEFAULT_REGION = "us"
@@ -1090,6 +1102,52 @@ def live_target_spec(row: AdminIntegration) -> dict[str, Any] | None:
     if auth in TOKEN_AUTHS:
         return target_spec(row)
     return None
+
+
+def shares_one_credential(row: AdminIntegration) -> bool:
+    """Whether every agent's call on this connection carries the same
+    credential: Atlassian, by an account's email and API token or by a service
+    account's key, and an MCP server connected with a single token. For these
+    the permission service is told which permissions open which tools
+    (`service_spec`) and decides each call by them. A connection whose
+    credential is made for each agent (GitHub, Datadog, Amplitude, the clouds,
+    an app that issues its own tokens) is not one: there the credential
+    itself carries what the agent may do."""
+    auth = (row.spec or {}).get("auth", "token")
+    if auth == MCP_SERVER_AUTH:
+        return not issues_its_own_tokens(row)
+    return row.vendor == ATLASSIAN_VENDOR and auth in TOKEN_AUTHS
+
+
+def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_lane.Lanes) -> dict[str, Any] | None:
+    """The whole `spec` the room writes to the permission service for a
+    connection every agent signs in to with one credential; None for any
+    other kind. A put replaces the spec the service holds, so every put of
+    such a connection sends this: a connect, and the hand-over of an
+    Atlassian pair (`_keep_basic_credential`).
+
+    It is what the service is told of the connection (an MCP server's name,
+    address and owner, `bab.mcp_connection`; nothing for Atlassian) plus
+    `tool_rules`, read off the target the gateway gets for the same row
+    (`gateway_lane.tool_rules`). `permissions` is every permission the
+    service offers the vendor. Never a credential."""
+    if not shares_one_credential(row):
+        return None
+    spec = row.spec or {}
+    out: dict[str, Any] = {}
+    if spec.get("auth") == MCP_SERVER_AUTH:
+        out, _ = bab_mod.mcp_connection(name=row.name, address=mcp_url(spec),
+                                        owner=str((spec.get("identity") or {}).get("owner") or ""))
+    out[TOOL_RULES] = gateway_lane.tool_rules(live_target_spec(row) or {}, gateway_lane.connection_vendor(row.vendor, row.id) or "",
+                                              permissions, lanes)
+    return out
+
+
+def _spec_for_service(session: Session, clients: Clients | None, bab, row: AdminIntegration, actor: str) -> dict[str, Any] | None:
+    """`service_spec` from what the service offers the vendor and the lanes as they stand now."""
+    if not shares_one_credential(row):
+        return None
+    return service_spec(row, bab_mod.all_permissions(bab, row.vendor, actor), gateway_lane.current(session, clients))
 
 
 def _render_stanza(row: AdminIntegration, name: str, spec: dict[str, Any]) -> str:
@@ -2421,7 +2479,10 @@ def _connect_mcp_server(
               f"{len(read)} marked read-only, {len(write)} not")
     try:
         ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
-        for_service, credential = bab_mod.mcp_connection(name=name, address=address, owner=owner, token=token)
+        _, credential = bab_mod.mcp_connection(name=name, address=address, owner=owner, token=token)
+        # Every agent's call carries this one token, so the service is told which permission opens
+        # which tool, from the target the gateway gets below.
+        for_service = _spec_for_service(session, clients, bab, row, actor)
         bab.put_integration(row.id, MCP_VENDOR, for_service, ceiling, actor, credential=credential)
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
@@ -2719,7 +2780,7 @@ def connect(session: Session, clients: Clients | None, config: Config, **fields)
     return row
 
 
-def _keep_basic_credential(bab, integration_id: str, vendor: str, ceiling: list[str], actor: str,
+def _keep_basic_credential(bab, integration_id: str, vendor: str, spec: dict[str, Any], ceiling: list[str], actor: str,
                            pair: dict[str, str]) -> str:
     """Hand an Atlassian connection's email and API token to the permission
     service to keep, and say so for the row's detail. The service needs the
@@ -2733,6 +2794,10 @@ def _keep_basic_credential(bab, integration_id: str, vendor: str, ceiling: list[
     before. A connection made earlier is handed over when an admin saves it
     again.
 
+    The hand-over is a put of the connection, and a put replaces the spec the
+    service holds, so it carries `spec`: the one the put before it sent, tool
+    rules included.
+
     Only a service that keeps this vendor's credential is handed one. Its
     listing says so by answering `credential_kept` for the row; a service that
     does not answer is left as it was and nothing is added to the detail. A
@@ -2741,7 +2806,7 @@ def _keep_basic_credential(bab, integration_id: str, vendor: str, ceiling: list[
     listed = next((i for i in bab.integrations(actor) if i.get("integration") == integration_id), {})
     if listed.get("credential_kept") is None:
         return ""
-    bab.put_integration(integration_id, vendor, {}, ceiling, actor, credential=dict(pair))
+    bab.put_integration(integration_id, vendor, spec, ceiling, actor, credential=dict(pair))
     return "; the permission service keeps the email and API token as well"
 
 
@@ -2890,9 +2955,11 @@ def _connect_cloud_or_token(
             # "Agents may read and write" on the sheet lifts the ceiling to every permission the
             # catalogue offers (its mutate tier too, with bab's shorter validity); "read" keeps
             # the read tier. The credential's own rights are the outer wall either way.
-            spec_for_bab = {}
             ceiling = (bab_mod.all_permissions(bab, vendor, actor) if base_access == "write"
                        else bab_mod.read_permissions(bab, vendor, actor))
+            # An Atlassian connection signs every agent in with the one credential, so its spec
+            # carries the tool rules (`service_spec`); any other vendor here sends an empty spec.
+            spec_for_bab = _spec_for_service(session, clients, bab, row, actor) or {}
         try:
             bab.put_integration(row.id, vendor, spec_for_bab, ceiling, actor, parent=parent_id)
             if auth == "aws_hub":
@@ -2902,7 +2969,7 @@ def _connect_cloud_or_token(
             else:
                 detail += "; connected in the permission service, agents may ask for its read permissions"
             if basic_pair is not None:
-                detail += _keep_basic_credential(bab, row.id, vendor, ceiling, actor, basic_pair)
+                detail += _keep_basic_credential(bab, row.id, vendor, spec_for_bab, ceiling, actor, basic_pair)
         except ClientError as exc:
             admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED, detail=f"{detail}; the permission service refused: {exc}")
             return row
