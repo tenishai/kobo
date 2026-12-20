@@ -16,7 +16,8 @@ What it changes in an agent's `tools` block, and nothing else:
 
 An agent is moved only once its pod holds the identity token the block
 names: the runtime fails every turn on a token file it cannot read. So the
-pass first asks for the token in the agent's gojira.yaml (`token_mounts`) and
+pass first asks for the token in the agent's gojira.yaml (`token_mounts`, or
+for a contract agent in the contract it sends the deploy platform again) and
 has the deploy platform render it, leaves the bundle as it is, and comes back
 (the worker's five-minute beat) to write the block when the Deployment mounts
 the token. A deploy platform that does not know the key never mounts it, and
@@ -42,7 +43,7 @@ from kobo_api.agent_env import GOJIRA_YAML
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_gateway, wire_gateway_token
 from kobo_api.config import Config
-from kobo_api.kinds import owns_repo
+from kobo_api.kinds import is_contract, owns_repo
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
 
@@ -105,12 +106,14 @@ def commit_gateway(github: GitHubClient, repo: str, config: Config) -> bool:
         return True
 
 
-def adopt_gateway(session, config: Config, github: GitHubClient) -> dict:
+def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contract=None) -> dict:
     """Move every ready agent the room writes onto the room's gateway, once.
     Each agent is its own commit to the database and nothing is raised past a
     single agent; one that failed is tried again on the next pass. `waiting`
     counts agents whose pod does not hold its gateway token yet: asked for on
-    the first pass that finds it missing, then only looked at."""
+    the first pass that finds it missing, then only looked at. A contract
+    agent keeps no gojira.yaml to ask in: its token is asked for by sending
+    its contract again (`resend_contract(agent)`, `steps.resend_contract`)."""
     out = {"moved": 0, "already": 0, "failed": 0, "waiting": 0}
     url = config.agentgateway_url
     if not url:
@@ -140,7 +143,12 @@ def adopt_gateway(session, config: Config, github: GitHubClient) -> dict:
             # None is a room that cannot read deployments: it moves as it always did.
             if delivery.gateway_token_held(name) is False:
                 if name not in asked:
-                    ask_for_token(github, agent.repo_full_name)
+                    if not is_contract(agent):
+                        ask_for_token(github, agent.repo_full_name)
+                    elif resend_contract is not None:
+                        resend_contract(agent)
+                    else:
+                        raise ClientError(f"nothing to send {name}'s contract with")
                     asked.add(name)
                     keep()
                     session.commit()

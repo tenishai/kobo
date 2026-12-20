@@ -1648,6 +1648,27 @@ class ContractWireStep:
         return _wait_active(ctx, agent.gojira_app_id)
 
 
+def resend_contract(agent: Agent, config: Config, clients) -> None:
+    """Send a contract agent's contract to the deploy platform again, as the
+    room would write it today, naming the Secrets `ContractWireStep` delivered
+    at birth and delivering none again. For a setting the contract gained
+    after the agent was made (its token for the room's tool gateway,
+    `kobo_api.gateway_block`). The platform provisions in the background;
+    nothing here waits for it. Raises ClientError when the agent has no app
+    or the platform refuses."""
+    gojira = getattr(clients, "gojira", None)
+    if gojira is None or agent.gojira_app_id is None:
+        raise ClientError(f"no deploy platform app to send {agent.name}'s contract to")
+    secrets_from: list[str] = []
+    if cabal_enabled(config) and getattr(clients, "cabal", None) is not None:
+        secrets_from.append(f"{agent.name}-cabal")
+    if gateway_on(config) and getattr(clients, "models_gateway", None) is not None:
+        secrets_from.append(models_secret_name(agent.name))
+    gojira.set_contract(
+        agent.gojira_app_id, contract=agent_contract(agent, config, secrets_from=secrets_from or None)
+    )
+
+
 def _wait_leaving_active(gojira, app_id: int) -> None:
     """After a contract is sent, the platform provisions in the background and
     its row can still read the last run's `active` for a moment. Wait a
