@@ -15,23 +15,24 @@ Where things live, all in the gateway's namespace, all written by the room:
   written from, and it survives a restart of the room.
 - Secret `agentgateway-config`, key `config.yaml`: the file the gateway runs.
 
-The gateway holds no credential. A connected server is reached through the
-permission service: the target's address is the service's own
-`/mcp/<integration>`, the gateway forwards the agent's token to it, and the
-service leases the agent the connection's credential and sends the call on
-(bab's `mcp_proxy`). So a credential is kept in one place, and a token that is
+The gateway holds no credential. A connected server, a vendor's own included,
+is reached through the permission service: the target's address is the
+service's own for that connection (`carried_address`), the gateway forwards
+the agent's token to it, and the service leases the agent the connection's
+credential, works out the server's address and sends the call on (bab's
+`mcp_proxy`). So a credential is kept in one place, and a token that is
 replaced there is in use on the next call.
 
 How the room's words map onto the gateway's:
 
 - **A target** is one MCP server: its address, and which of its tools sit
-  behind which scope (`required_scope` for all of them, `tool_scopes` for the
-  ones behind a lesser scope). It becomes one `mcp.targets[]` entry carrying
-  its own token.
+  behind which scope (`tool_scopes` for the tools it names, `required_scope`
+  for every other tool, one the server adds later included). It becomes one
+  `mcp.targets[]` entry carrying its own token.
 - **A grant** names an agent, the scopes it holds and the targets it may
-  reach. It becomes authorization rules: the agent, known by its own
-  service-account token, may call a tool of a target when it holds the scope
-  that tool sits behind. An agent with no rule is offered no tools.
+  reach. It becomes authorization rules (`rules_for`): the agent, known by
+  its own service-account token, may call a tool of a target when it holds
+  the scope that tool sits behind. An agent with no rule is offered no tools.
 - **Who the agent is**: the `sub` of its cluster token,
   `system:serviceaccount:<agent>:agent-<agent>`. Nothing is exchanged at a
   switchboard.
@@ -47,6 +48,7 @@ from typing import Any
 
 import yaml
 
+from kobo_api.admin_integrations import MCP_TARGET_SUFFIX, MCP_WRITE_TARGET_SUFFIX
 from kobo_api.clients import ClientError, KubectlClient
 from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
 
@@ -65,8 +67,8 @@ PORT = 3000
 AUDIENCE = "agentgateway"
 ISSUER = "https://kubernetes.default.svc.cluster.local"
 MCP_SUFFIX = "/mcp"
-# A connected server's target is named `<integration>-mcp` (`admin_integrations.mcp_target_name`).
-TARGET_SUFFIX = "-mcp"
+# The permission service's second lane for a connection: the same server, asked to do more than read.
+WRITE_LANE = "/write"
 
 
 def subject(agent: str) -> str:
@@ -78,10 +80,25 @@ def _quoted(value: str) -> str:
     return json.dumps(value)
 
 
+def _names(tools: list[str]) -> str:
+    return f"[{', '.join(_quoted(tool) for tool in tools)}]"
+
+
 def rules_for(grant: dict[str, Any], targets: dict[str, dict[str, Any]]) -> list[str]:
-    """The authorization rules one agent's grant earns: one per target it may
-    reach and holds a scope of. Every tool when it holds the target's own
-    scope; only the tools behind a lesser scope it holds otherwise."""
+    """The authorization rules one agent's grant earns: at most one per target
+    it may reach. They say what the room's first gateway says of a target. A
+    tool named in the target's `tool_scopes` sits behind that scope; every
+    other tool, one the server adds later included, behind `required_scope`.
+    The agent may call a tool when its grant holds the scope the tool sits
+    behind.
+
+    So an agent holding `required_scope` gets the target less the named tools
+    whose scope it does not hold, each refused by name; one that holds only
+    scopes of named tools gets those tools and no other; one that holds
+    neither gets no rule. Which scope is the stronger is the target's to say:
+    a connected server names its read tools and keeps the rest behind its
+    write scope, a vendor's writing target names its writing tools and keeps
+    the rest behind its read scope, and the one rule serves both."""
     scopes = set(grant.get("scopes") or [])
     allowed = grant.get("allowed_handlers")
     rules: list[str] = []
@@ -90,13 +107,29 @@ def rules_for(grant: dict[str, Any], targets: dict[str, dict[str, Any]]) -> list
             continue
         spec = targets[name]
         who = f"jwt.sub == {_quoted(subject(grant['persona']))} && mcp.tool.target == {_quoted(name)}"
+        behind: dict[str, str] = spec.get("tool_scopes") or {}
+        held = sorted(tool for tool, scope in behind.items() if scope in scopes)
         if spec.get("required_scope") in scopes:
-            rules.append(who)
-            continue
-        tools = sorted(tool for tool, scope in (spec.get("tool_scopes") or {}).items() if scope in scopes)
-        if tools:
-            rules.append(f"{who} && mcp.tool.name in [{', '.join(_quoted(t) for t in tools)}]")
+            closed = sorted(tool for tool, scope in behind.items() if scope not in scopes)
+            rules.append(f"{who} && !(mcp.tool.name in {_names(closed)})" if closed else who)
+        elif held:
+            rules.append(f"{who} && mcp.tool.name in {_names(held)}")
     return rules
+
+
+def carried_address(carrier: str, name: str) -> str:
+    """Where the permission service (`carrier`, its base URL) answers for the
+    target `name`. The service knows a connection by its id and the room names
+    a target after it (`admin_integrations.gateway_target_name`), so the path
+    is read off the name: `<id>-mcp` is the connection's own lane, `/mcp/<id>`;
+    `<id>-mcp-write` its second lane, `/mcp/<id>/write`, where the service
+    does not ask the server to read only; any other name is the id itself.
+    The service adds the credential and works out the server's address."""
+    if name.endswith(MCP_WRITE_TARGET_SUFFIX):
+        path = f"{name.removesuffix(MCP_WRITE_TARGET_SUFFIX)}{WRITE_LANE}"
+    else:
+        path = name.removesuffix(MCP_TARGET_SUFFIX)
+    return f"{carrier.rstrip('/')}{MCP_SUFFIX}/{path}"
 
 
 def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
@@ -104,9 +137,8 @@ def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
     (`carrier`, its base URL), the target is the service's own address for the
     connection and the gateway passes the agent's token on to it; without one,
     the server's own address, with no credential (a server that needs none)."""
-    integration = name.removesuffix(TARGET_SUFFIX)
     if carrier:
-        return {"name": name, "mcp": {"host": f"{carrier.rstrip('/')}{MCP_SUFFIX}/{integration}"},
+        return {"name": name, "mcp": {"host": carried_address(carrier, name)},
                 "policies": {"backendAuth": {"passthrough": {}}}}
     # A target's `url` is called as written; an older one's `address` gets its `/mcp` back.
     return {"name": name, "mcp": {"host": str(spec.get("url") or "") or _mcp_address(spec.get("address") or "")}}

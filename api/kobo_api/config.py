@@ -421,8 +421,8 @@ class Config(BaseModel):
     # `agentgateway_listener` names one listener on it, and `agentgateway_hostname` keeps
     # the room's route to one host name, for a Gateway that serves other things too.
     # A room that also names the gateway it had (`liminal_admin_url`) drives both: every
-    # connected MCP server moves to agentgateway at once, and the vendors' own servers and
-    # the first gateway's handlers stay where they are (`kobo_api.gateway_pair`).
+    # MCP server the permission service carries moves to agentgateway at once, the vendors'
+    # own included, and the first gateway keeps its own handlers (`kobo_api.gateway_pair`).
     agentgateway_gateway: str = ""
     agentgateway_listener: str = ""
     agentgateway_hostname: str = ""

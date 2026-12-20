@@ -1,33 +1,41 @@
 """Two tool gateways at once: the one the room has, and agentgateway beside it.
 
-A room moves to agentgateway one kind of tool at a time. Connected MCP servers
-go first, all of them at once: agentgateway reaches them through the permission
-service, which holds each one's credential. The vendors' own servers and the
-gateway's handlers stay where they are until the permission service carries
-them too. So for a while a room names both gateways, and an agent's bundle
-holds both blocks (`composer._tools_block`, `gateway_block.adopt_gateway`).
+A room moves to agentgateway by what the permission service carries. Every
+MCP server the room connects moves, all of them at once: a server an admin
+connected by its address, and the vendors' own servers (Datadog, GitHub's
+read target and its write target, Amplitude, Atlassian). agentgateway reaches
+each through the permission service, which holds its credential and knows its
+address (`admin_integrations.carried_target` says which targets those are).
+The first gateway keeps its own handlers, and a target only it holds the
+credential for (a vendor connected with a plain token). Nothing else stays.
+So a room names both gateways, and an agent's bundle holds both blocks
+(`composer._tools_block`, `gateway_block.adopt_gateway`).
 
 The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
 `GatewayPair` answers it for the two:
 
-- **A target** goes to the gateway that serves its kind. A connected server's
-  goes to agentgateway and comes off the first gateway, which is where it was
-  before the room named a second. `list_targets` leaves out a server the first
-  gateway still serves and agentgateway does not, so the pass that fills in a
-  missing target (`admin_integrations.reconcile_targets`) is also the pass
-  that moves the servers a room already had.
+- **A target** goes to the gateway that serves its kind. A server the
+  permission service carries goes to agentgateway and comes off the first
+  gateway, which is where it was before the room named a second.
+  `list_targets` leaves out a server the first gateway still serves and
+  agentgateway does not, so the pass that fills in a missing target
+  (`admin_integrations.reconcile_targets`) is also the pass that moves the
+  servers a room already had.
 - **The servers move after the agents.** An agent reaches agentgateway only
   once its pod holds its token and its bundle names the gateway
   (`gateway_block.adopt_gateway`). Until `ready()` says every agent does, a
-  connected server stays on the first gateway, new ones included, and is
-  listed there; then all of them move on one pass. Moved first, a server
-  would be out of reach of every agent still on its way.
+  server stays on the first gateway, new ones included, and is listed there;
+  then all of them move on one pass. Moved first, a server would be out of
+  reach of every agent still on its way.
 - **A grant** is written to both, whole. Each gateway reads the part it
   serves: a scope or a target it does not know opens nothing there.
 - **Reading a grant back** answers with the first gateway's, except for the
-  scopes and targets agentgateway serves: those count as held only when
-  agentgateway holds them. A grant that one gateway has lost a part of is then
-  short of what the agent's permissions owe, and the heal pass writes both.
+  scopes and targets agentgateway serves. A target counts as held only when
+  agentgateway holds it. A scope counts as held only when both gateways hold
+  it: the scope that opens a vendor's server on agentgateway also opens the
+  first gateway's handler for that vendor. A grant that either gateway has
+  lost a part of is then short of what the agent's permissions owe, and the
+  heal pass writes both.
 - Handler cards, the audit trail and the cloud sign-in checks are the first
   gateway's own.
 """
@@ -46,9 +54,11 @@ log = logging.getLogger(__name__)
 
 class GatewayPair:
     """`LiminalAdminClient` for a room with two gateways. `first` is the gateway
-    the room had, `servers` the one that serves connected MCP servers,
-    `is_server(spec)` says whether a target's spec is a connected server's, and
-    `ready()` whether the agents can reach `servers` yet (no `ready`: they can)."""
+    the room had, which keeps its own handlers; `servers` the one that serves
+    every MCP server the permission service carries, a vendor's own included;
+    `is_server(spec)` says whether a target's spec is such a server's
+    (`admin_integrations.carried_target`); and `ready()` whether the agents
+    can reach `servers` yet (no `ready`: they can)."""
 
     def __init__(
         self, first, servers, *, is_server: Callable[[dict[str, Any]], bool],
@@ -60,7 +70,7 @@ class GatewayPair:
         self._ready = ready
 
     def _moving(self) -> bool:
-        """Whether connected servers go to `servers` yet. Unanswerable is no:
+        """Whether carried servers go to `servers` yet. Unanswerable is no:
         a server left where it is still works."""
         if self._ready is None:
             return True
@@ -126,7 +136,8 @@ class GatewayPair:
                 other_scopes: set[str] = set()
                 other_targets: set[str] = set()
             else:
-                other_scopes = set(other.scopes) & scopes
+                # Held on both: the first gateway's handlers read some of these scopes too.
+                other_scopes = set(other.scopes) & scopes & set(grant.scopes)
                 other_targets = targets if other.allowed_handlers is None else set(other.allowed_handlers) & targets
             out.append(GatewayGrant(
                 issuer=grant.issuer, persona=grant.persona,
