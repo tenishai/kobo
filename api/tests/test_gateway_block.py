@@ -1,0 +1,57 @@
+"""The move onto the room's tool gateway waits for the agent's token.
+
+An agent's bundle names the file its identity token is read from. The runtime
+fails every turn when that file is not there, so the room asks the deploy
+platform for the token first and writes the gateway into a bundle only once
+the agent's Deployment mounts it."""
+
+from __future__ import annotations
+
+from kobo_api import delivery, gateway_block
+from kobo_api.composer import AGENTGATEWAY_TOKEN_FILE, wire_gateway_token
+from kobo_api.config import Config
+from kobo_api.models import Agent, AgentStatus
+
+URL = "http://tools.shared-gateway.svc:8080/mcp"
+
+
+def _deployment(contract: dict) -> dict:
+    """A Deployment as the deploy platform renders `token_mounts`."""
+    volumes, mounts = [], []
+    for i, m in enumerate(contract.get("token_mounts") or []):
+        source = {"serviceAccountToken": {"audience": m["audience"], "expirationSeconds": 3600, "path": "token"}}
+        volumes.append({"name": f"token-{i}", "projected": {"sources": [source]}})
+        mounts.append({"name": f"token-{i}", "mountPath": m["path"], "readOnly": True})
+    return {"spec": {"template": {"spec": {"volumes": volumes, "containers": [{"name": "app", "volumeMounts": mounts}]}}}}
+
+
+def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(session_factory, tmp_path, monkeypatch):
+    contract: dict = {"bundle_image": "r.example/agents/fred-bundle:current"}
+    assert wire_gateway_token(contract) is True
+    assert wire_gateway_token(contract) is False  # asked once, not twice
+    token_dir = contract["token_mounts"][0]["path"]
+    assert AGENTGATEWAY_TOKEN_FILE == f"{token_dir}/token"
+    assert delivery.holds_gateway_token(_deployment({})) is False
+    assert delivery.holds_gateway_token(_deployment(contract)) is True
+
+    held = {"fred": False}
+    asked, written = [], []
+    monkeypatch.setattr(delivery, "gateway_token_held", lambda name: held[name])
+    monkeypatch.setattr(gateway_block, "ask_for_token", lambda github, repo: asked.append(repo))
+    monkeypatch.setattr(gateway_block, "commit_gateway", lambda github, repo, config: written.append(repo) or True)
+    config = Config(workdir=tmp_path / "work", agentgateway_url=URL)
+    with session_factory() as session:
+        session.add(Agent(name="fred", persona="p", model_id="m", status=AgentStatus.READY, repo_full_name="acme/agent-fred"))
+        session.commit()
+
+        # No token in the pod: the platform is asked for it, the bundle is left alone.
+        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 1}
+        assert (asked, written) == (["acme/agent-fred"], [])
+        # Still none (the platform has not deployed yet): looked at, not asked again.
+        assert gateway_block.adopt_gateway(session, config, object())["waiting"] == 1
+        assert (asked, written) == (["acme/agent-fred"], [])
+        # The Deployment mounts it: now the bundle names the gateway, once.
+        held["fred"] = True
+        assert gateway_block.adopt_gateway(session, config, object())["moved"] == 1
+        assert gateway_block.adopt_gateway(session, config, object()) == {"moved": 0, "already": 0, "failed": 0, "waiting": 0}
+        assert (asked, written) == (["acme/agent-fred"], ["acme/agent-fred"])

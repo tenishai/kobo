@@ -61,6 +61,15 @@ ORG_KEYS = frozenset(
         # org names where. Empty keeps every model path as it was.
         "models_gateway_url",
         "liminal_url",
+        # The room's tool gateway on Kubernetes: where agents call it, the
+        # namespace the room keeps its own gateway objects in, and the Gateway
+        # they attach to. Where a room points is the org's to say, like the
+        # gateway before it.
+        "agentgateway_url",
+        "agentgateway_namespace",
+        "agentgateway_gateway",
+        "agentgateway_listener",
+        "agentgateway_hostname",
         "bab_url",
         "bab_service_account",
         "agents_group",

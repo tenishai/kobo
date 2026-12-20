@@ -353,6 +353,16 @@ each key stands alone.
   on the room's next pass over its connections (five minutes at most), and comes off the first
   gateway. The vendors' own servers and the first gateway's handlers stay on it. Each agent's
   grant is written to both, and each agent's bundle names both.
+- *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
+  cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
+  platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform
+  that knows that key: upgrade it before the room names `agentgateway_url`. An agent that
+  already runs is asked for its token first and is pointed at the gateway only once its
+  Deployment mounts it, on the worker's five-minute pass; until then it keeps the gateway it
+  has. If the room named the gateway before the deploy platform was upgraded, press Update
+  every agent after the upgrade so each Deployment is rendered again. The settings
+  `agentgateway_url`, `agentgateway_namespace`, `agentgateway_gateway`, `agentgateway_listener`
+  and `agentgateway_hostname` may be set in `org.yaml`.
 - *Model gateway.* `agentgateway_admin_url` beside `models_gateway_url` makes the same
   gateway the model gateway. Limits follow the calendar month. The Usage page reads the
   gateway's request log, so keep that log for as long as the page should look back.

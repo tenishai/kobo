@@ -258,6 +258,9 @@ def _seed_gojira_yaml(spec: BundleSpec) -> dict:
     if spec.memory_replica_bucket:
         data["env"]["MEMORY_REPLICA_BUCKET"] = spec.memory_replica_bucket
     data["secrets_from_optional"] = [f"{spec.name}-slack", f"{spec.name}-env"]
+    if spec.agentgateway_url:
+        # Born with the gateway block (`_tools_block`), so born with the token it names.
+        wire_gateway_token(data)
     return data
 
 
@@ -365,6 +368,33 @@ def colleague_tools_allow(mode: str) -> list[str]:
 # gateway: a service-account token for the gateway's audience, kept fresh by
 # the platform.
 AGENTGATEWAY_TOKEN_FILE = "/var/run/secrets/tool-gateway/token"
+# Who that token is for: the audience the gateway accepts
+# (`kobo_api.agentgateway_admin.AUDIENCE`, spelled here so the composer imports
+# nothing from the gateway's driver).
+AGENTGATEWAY_TOKEN_AUDIENCE = "agentgateway"
+# The gojira.yaml key that asks the deploy platform for it: the pod's own
+# service-account token for one audience, as the file `token` in a directory.
+TOKEN_MOUNTS_KEY = "token_mounts"
+
+
+def gateway_token_mount() -> dict[str, str]:
+    """The `token_mounts` entry behind `AGENTGATEWAY_TOKEN_FILE`."""
+    return {"audience": AGENTGATEWAY_TOKEN_AUDIENCE, "path": AGENTGATEWAY_TOKEN_FILE.rsplit("/", 1)[0]}
+
+
+def wire_gateway_token(data: dict) -> bool:
+    """Ask, in an agent's gojira.yaml `data`, for the token its gateway block
+    names. An agent whose bundle names the token file and whose pod does not
+    hold it fails every turn, so every writer of a contract for a room that
+    names the gateway calls this. Idempotent; returns whether anything
+    changed. An entry already at that path is made the room's; other entries
+    are left alone."""
+    wanted = gateway_token_mount()
+    mounts = [m for m in (data.get(TOKEN_MOUNTS_KEY) or []) if isinstance(m, dict)]
+    if wanted in mounts:
+        return False
+    data[TOKEN_MOUNTS_KEY] = [m for m in mounts if m.get("path") != wanted["path"]] + [wanted]
+    return True
 
 
 def _tools_block(spec: BundleSpec) -> _FlowDict:

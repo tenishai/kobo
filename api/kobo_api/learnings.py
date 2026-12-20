@@ -772,8 +772,11 @@ def _adopt_gateway(session, config, clients) -> None:
         session.rollback()
         log.warning("gateway: nightly move skipped: %s", exc)
         return
-    if out["moved"] or out["failed"]:
-        log.warning("gateway: moved %d agent(s) onto the room's gateway, %d failed", out["moved"], out["failed"])
+    if out["moved"] or out["failed"] or out["waiting"]:
+        log.warning(
+            "gateway: moved %d agent(s) onto the room's gateway, %d failed, %d waiting for their token",
+            out["moved"], out["failed"], out["waiting"],
+        )
 
 
 def _audit_prune(session, config) -> None:

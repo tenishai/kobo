@@ -100,6 +100,7 @@ from kobo_api.composer import (
     update_agent_yaml_context,
     update_agent_yaml_memory,
     validate_agent_yaml,
+    wire_gateway_token,
 )
 from kobo_api.config import Config, vertex_location_for
 from kobo_api.directory import (
@@ -1435,6 +1436,8 @@ def agent_contract(agent: Agent, config: Config, *, secrets_from: list[str] | No
     if secrets_from:
         data["secrets_from"] = list(secrets_from)
     data["secrets_from_optional"] = delivery.optional_secrets(agent.name)
+    if config.agentgateway_url:
+        wire_gateway_token(data)
     return yaml.safe_dump(data, sort_keys=False)
 
 
@@ -2437,6 +2440,9 @@ def _update_gojira_yaml(gojira_yaml_path, agent, config) -> None:
         delivery.wire_gojira_yaml(
             data, agent.name, registry=config.bundle_registry, replica_bucket=config.memory_replica_bucket
         )
+    if config.agentgateway_url:
+        # The token the bundle's gateway block names (`composer._tools_block`).
+        wire_gateway_token(data)
     gojira_yaml_path.write_text(yaml.safe_dump(data, sort_keys=False))
 
 
