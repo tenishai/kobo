@@ -6957,6 +6957,100 @@ def test_an_mcp_server_connects_by_address_with_its_token_kept_by_the_service_an
     assert gateway_lane.held_permissions(bab, "janus", "x") == [("mcp:acme-tools", "mcp_tools_read")]
 
 
+def test_an_atlassian_connections_tool_rules_are_read_off_its_gateway_target_and_the_lanes():
+    """Gate (authorization): the room sends the permission service the same tool rules it gives
+    the gateway. From Atlassian's own target and the lanes: a reading permission opens every
+    tool the target does not name, Write issues opens the Jira writing tools and no other named
+    tool, and a tool behind a scope no permission earns is open to nobody."""
+    from kobo_api import admin_integrations, gateway_lane
+    from kobo_api.bab import all_permissions
+    from kobo_api.models import AdminIntegration
+    row = AdminIntegration(id="atlassian", vendor="atlassian", name="Atlassian",
+                           spec={"auth": "basic_token", "url": "https://mcp.atlassian.com/v2/mcp"})
+    target = admin_integrations.target_spec(row)
+    offered = all_permissions(FakeBab(integrations=[], catalogue=ATLASSIAN_CATALOGUE), "atlassian", "x")
+
+    rules = gateway_lane.tool_rules(target, "atlassian", offered, _lanes())
+
+    assert rules["default"] == ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
+    assert set(rules["tools"]) == set(target["tool_scopes"]) and "getJiraIssue" not in rules["tools"]
+    assert ({tool for tool, allowed in rules["tools"].items() if allowed}
+            == set(admin_integrations.ATLASSIAN_JIRA_WRITE_TOOLS))
+    assert rules["tools"]["editJiraIssue"] == rules["tools"]["transitionJiraIssue"] == ["atlassian_jira_issues_write"]
+    for tool in (*admin_integrations.ATLASSIAN_CONFLUENCE_WRITE_TOOLS, *admin_integrations.ATLASSIAN_NEVER_TOOLS):
+        assert rules["tools"][tool] == []
+    assert admin_integrations.service_spec(row, offered, _lanes()) == {"tool_rules": rules}
+
+
+def test_both_puts_of_an_atlassian_connection_carry_the_same_tool_rules(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): saving an Atlassian connection by an account's email and API token
+    puts it in the permission service twice, the second time to hand the pair over. A put
+    replaces the spec the service holds, so both carry the same spec, tool rules included, and
+    the rules are the ones the gateway's target and the lanes give."""
+    from kobo_api import admin_integrations, gateway_lane
+    monkeypatch.setattr(admin_integrations, "_basic_probe", lambda *a: None)
+    bab = FakeBab(integrations=[], catalogue=ATLASSIAN_CATALOGUE)
+    bab.keeps = {"atlassian"}
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    puts: list[tuple] = []
+    put = bab.put_integration
+
+    def recorded(integration, vendor, spec, ceiling, actor, parent=None, credential=None):
+        puts.append((dict(spec), credential))
+        return put(integration, vendor, spec, ceiling, actor, parent=parent, credential=credential)
+    monkeypatch.setattr(bab, "put_integration", recorded)
+    body = {"vendor": "atlassian", "name": "Atlassian", "base_access": "write", "auth": "basic_token",
+            "identity": {"email": "bot@example.com"}, "secrets": {"TOKEN": "tok-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
+
+    row = client.post("/api/admin/integrations", json=body, headers=headers).json()
+
+    assert row["state"] == "applied", row
+    (plain, _), (handed, pair) = puts
+    assert plain == handed and pair == {"email": "bot@example.com", "token": "tok-1"}
+    assert plain["tool_rules"] == gateway_lane.tool_rules(
+        admin.targets["atlassian"], "atlassian", ["atlassian_jira_issues_read", "atlassian_jira_issues_write"], _lanes())
+    assert plain["tool_rules"]["tools"]["editJiraIssue"] == ["atlassian_jira_issues_write"]
+    (held,) = bab.integrations("x")
+    assert held["spec"] == plain
+
+
+def test_an_mcp_server_connected_with_one_token_sends_tool_rules_that_follow_its_read_tools(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): an MCP server connected with a single token tells the permission
+    service which permission opens which tool, beside its name, address and owner. Use its read
+    tools opens the tools the server marks read-only; Use every tool opens those and every
+    other tool. A save that lists other read tools sends the rules that go with them. An app
+    that issues a token for each agent is not such a connection."""
+    from kobo_api import admin_integrations
+    from kobo_api.models import AdminIntegration
+    tools = list(ACME_TOOLS)
+    monkeypatch.setattr(admin_integrations, "_mcp_tools", lambda name, address, token: tools)
+    bab = FakeBab(integrations=[], catalogue=LEASED_CATALOGUE)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    client.app.state.clients.liminal_admin = FakeLiminalAdmin()
+
+    row = client.post("/api/admin/integrations", json=_mcp_server_body(base_access="write"), headers=headers).json()
+
+    assert row["state"] == "applied", row
+    (held,) = bab.integrations("x")
+    assert held["spec"] == {
+        "name": "Acme Tools", "address": "https://tools.acme.test/mcp/reports", "owner": "dana@example.com",
+        "url": "https://tools.acme.test/mcp/reports",
+        "tool_rules": {"default": ["mcp_tools_write"],
+                       "tools": {"get_order": ["mcp_tools_read", "mcp_tools_write"],
+                                 "search_orders": ["mcp_tools_read", "mcp_tools_write"]}},
+    }
+    # Saved again once the server marks another tool read-only: the rules name it on that save.
+    tools.append({"name": "list_refunds", "annotations": {"readOnlyHint": True}})
+    client.post("/api/admin/integrations", json=_mcp_server_body(base_access="write"), headers=headers)
+    (held,) = bab.integrations("x")
+    assert sorted(held["spec"]["tool_rules"]["tools"]) == ["get_order", "list_refunds", "search_orders"]
+    app = AdminIntegration(id="acme-app", vendor="mcp", name="Acme App", spec={"auth": "mcp_server", "sign_in": "identity"})
+    assert not admin_integrations.shares_one_credential(app)
+    assert admin_integrations.service_spec(app, ["mcp_tools_read", "mcp_tools_write"], _lanes()) is None
+
+
 def test_an_mcp_server_kept_to_some_groups_is_offered_to_their_agents_alone(tmp_path, fake_storage, monkeypatch):
     """Gate (authorization): the admin who connects an MCP server may keep it to some of the
     room's groups. Only agents in those groups see it on their Access tab and only they may ask
