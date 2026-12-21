@@ -27,20 +27,6 @@ All notable changes to kobo are documented here. The format follows
   gateway lanes, handler cards and allow lists follow a level as they follow the permissions
   under it. A permission service that sends no `covers` changes nothing.
 
-### Changed
-
-- **An agent's owner can give a permission back.** `DELETE /api/agents/{name}/access/grants/{id}`
-  was for room admins only. It now takes the request route's gate: the agent's owner, a person
-  who manages it (not for agent-to-agent asks), or an operator, and only for a grant that agent
-  holds. The room asks the permission service as itself and names the person
-  (`on_behalf_of`), which needs bab 0.4.44; an admin revokes under their own name as before. The
-  audit row names the person either way.
-- **One wording for access states**: "Granted" and "Pending review" on the Access tab, in the
-  repository step, in Admin's Agent connections pane and in audit summaries, in place of "held"
-  and "waiting for review".
-
-### Added
-
 - **A table of what the room's MCP server offers of the room's API, and a test that keeps it.**
   `api/kobo_api/mcp/coverage.py` accounts for every `/api` route: a tool calls it (read off the
   tools' own code), a tool stands in for it without calling it (`STAND_INS`, nine tools today),
@@ -52,6 +38,18 @@ All notable changes to kobo are documented here. The format follows
   tool's `readOnlyHint` disagrees with the routes it calls, and when `tools/list` grows more
   than 5% past its recorded size (63,843 characters). No tool does or returns anything
   different, and nothing in the table runs in the room. If you add a route, see `AGENTS.md`.
+
+### Changed
+
+- **An agent's owner can give a permission back.** `DELETE /api/agents/{name}/access/grants/{id}`
+  was for room admins only. It now takes the request route's gate: the agent's owner, a person
+  who manages it (not for agent-to-agent asks), or an operator, and only for a grant that agent
+  holds. The room asks the permission service as itself and names the person
+  (`on_behalf_of`), which needs bab 0.4.44; an admin revokes under their own name as before. The
+  audit row names the person either way.
+- **One wording for access states**: "Granted" and "Pending review" on the Access tab, in the
+  repository step, in Admin's Agent connections pane and in audit summaries, in place of "held"
+  and "waiting for review".
 
 ## [0.3.118] - 2026-12-21
 
