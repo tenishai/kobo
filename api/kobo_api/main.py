@@ -134,6 +134,7 @@ from kobo_api.avatars import (
 from kobo_api.bab import A2A_ASK as BAB_A2A_ASK
 from kobo_api.bab import AGENTS_VENDOR as BAB_AGENTS_VENDOR
 from kobo_api.bab import ROOM_ACTOR as BAB_ROOM_ACTOR
+from kobo_api.bab import TOOL_CALLED as BAB_TOOL_CALLED
 from kobo_api.bab import active_leases as bab_active_leases
 from kobo_api.bab import actor_for as bab_actor_for
 from kobo_api.bab import agent_access_summary as bab_agent_access_summary
@@ -262,7 +263,7 @@ from kobo_api.learnings import (
     system_task_status,
 )
 from kobo_api.learnings import nightly_loop as learnings_nightly_loop
-from kobo_api.liminal_admin import build_liminal_admin
+from kobo_api.liminal_admin import build_liminal_admin, last_audited_call
 from kobo_api.marketplace import BASELINE_TOOL_PREFIX
 from kobo_api.mcp import identity as mcp_identity
 from kobo_api.mcp import rate_limit
@@ -2444,6 +2445,7 @@ def _conversation_activity(clients, config: Config, agent: str, since: float, mi
         rows.append({
             "ts": ts, "handler": "messages", "tool": tool, "outcome": _CONVERSATION_OUTCOMES.get(state, state or "ok"),
             "args": "", "ms": None, "detail": str(conv.get("result_snippet") or ""),
+            "connection": None, "args_kept": True,
         })
     return rows
 
@@ -10362,7 +10364,18 @@ def create_app(
         live from both; a source that is not there or does not answer is
         named in `note`, so an empty list is never read as "it did nothing"
         (an agent that answered people all day showed nothing here,
-        2026-12-01). `available` is false only when neither could be read."""
+        2026-12-01). `available` is false only when neither could be read.
+
+        A call row says the tool by the name the agent calls it, how it ended
+        (`outcome`: `ok`, `error`, or `denied` for a call that was refused)
+        and, in `detail`, why in words. `connection` is the connection the
+        call ran on where the record names one. A call the permission service
+        recorded on its way through the room's second gateway keeps no
+        arguments (`args_kept` false): `args` is then the operation, when the
+        record names one. Those rows arrive in the first gateway's row shape
+        with their words already written (`agentgateway_admin.call_row`), so
+        every row is read here the same way, and the page and the room's MCP
+        server show what this route answers."""
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
@@ -10396,32 +10409,38 @@ def create_app(
                 "ts": r.get("ts"), "handler": handler, "tool": tool, "outcome": outcome,
                 "args": d.get("args") or "", "ms": d.get("ms"),
                 "detail": d.get("error") or d.get("reason") or ("" if d.get("kind") == "call" else _deny_words(d)),
+                "connection": d.get("integration") or None, "args_kept": d.get("args_kept") is not False,
             })
+        # Messages and calls are read from different places: one list, newest first.
+        rows.sort(key=lambda row: row["ts"] if isinstance(row.get("ts"), (int, float)) else float("-inf"), reverse=True)
         return JSONResponse({"available": True, "note": "; ".join(missing) or None, "rows": rows})
 
     def _last_gateway_call(agent: Agent) -> object:
-        """When the gateway last saw a call from `agent` (admitted or
-        refused) in `connected_checks.LAST_CALL_DAYS` days, None when it saw
-        none, `UNREAD` when the room has no admin plane or it did not answer.
-        The gateway hands back its newest rows of every kind and cannot be
-        asked for calls alone, so a full page with no call in it is `UNREAD`
-        too: there may be one further back."""
+        """When a gateway last saw a call from `agent` (admitted or refused)
+        in `connected_checks.LAST_CALL_DAYS` days, None when it saw none,
+        `UNREAD` when the room has no admin plane or it could not say.
+
+        A gateway whose calls the permission service records answers
+        `last_call` itself: one question to that service, never a read of its
+        events, and for a room with two gateways the newer of the two sides
+        (`agentgateway_admin.AgentGatewayAdmin.last_call`,
+        `gateway_pair.GatewayPair.last_call`). A gateway that keeps its own
+        audit is read one page back (`liminal_admin.last_audited_call`); it
+        cannot be asked for calls alone, so a full page with no call in it is
+        `UNREAD` too: there may be one further back."""
         admin = getattr(app.state.clients, "liminal_admin", None)
         if admin is None:
             return connected_checks.UNREAD
         since = time.time() - connected_checks.LAST_CALL_DAYS * 86400
-        page = 200
+        ask = getattr(admin, "last_call", None)
         try:
-            raw = admin.audit(persona=agent.name, since=since, limit=page)
+            if ask is not None:
+                at = ask(persona=agent.name, since=since)
+            else:
+                at = last_audited_call(admin, persona=agent.name, since=since)
         except ClientError:
             return connected_checks.UNREAD
-        seen = [
-            r["ts"] for r in raw
-            if r.get("action") in ("access_allow", "access_deny") and isinstance(r.get("ts"), (int, float))
-        ]
-        if not seen:
-            return connected_checks.UNREAD if len(raw) >= page else None
-        return rfc3339(datetime.fromtimestamp(max(seen), UTC))
+        return None if at is None else rfc3339(datetime.fromtimestamp(at, UTC))
 
     @app.get("/api/agents/{name}/checks")
     def agent_checks(
@@ -16036,6 +16055,17 @@ def build_default_app() -> FastAPI:
         bab = getattr(clients, "bab", None)
         return bab.tool_cards(BAB_ROOM_ACTOR) if bab is not None else []
 
+    def _service_tool_calls(agent: str, since: datetime | None, limit: int) -> list[dict]:
+        # What agentgateway answers for an agent's audit: the calls the permission service
+        # recorded on their way through it, newest first.
+        bab = getattr(clients, "bab", None)
+        return bab.events(since, None, [BAB_TOOL_CALLED], agent, limit, BAB_ROOM_ACTOR) if bab is not None else []
+
+    def _service_last_call(agent: str) -> dict | None:
+        # The newest of those calls, asked for alone.
+        bab = getattr(clients, "bab", None)
+        return bab.last_call(agent, BAB_ROOM_ACTOR) if bab is not None else None
+
     if config.agentgateway_namespace and config.agentgateway_gateway and clients.kubectl is not None:
         # The gateway is run by its controller: the room writes resources, not a
         # file (`kobo_api.agentgateway_resources`). Tools only; the model side
@@ -16050,7 +16080,7 @@ def build_default_app() -> FastAPI:
             clients.kubectl, config.agentgateway_namespace, gateway=config.agentgateway_gateway,
             path=urlsplit(config.agentgateway_url).path or "/", carrier=config.bab_url,
             listener=config.agentgateway_listener, hostname=config.agentgateway_hostname,
-        ), cards=_service_tool_cards)
+        ), cards=_service_tool_cards, calls=_service_tool_calls, last_call=_service_last_call)
         if clients.liminal_admin is None:
             clients.liminal_admin = on_kubernetes
         else:
@@ -16075,7 +16105,8 @@ def build_default_app() -> FastAPI:
             clients.kubectl, config.agentgateway_namespace, carrier=config.bab_url,
             models=bool(config.agentgateway_admin_url),
         )
-        clients.liminal_admin = AgentGatewayAdmin(gateway_file, cards=_service_tool_cards)
+        clients.liminal_admin = AgentGatewayAdmin(
+            gateway_file, cards=_service_tool_cards, calls=_service_tool_calls, last_call=_service_last_call)
         # The same gateway for models (`kobo_api.agentgateway_models`): the
         # room's model gateway client is then the one that writes that file.
         if config.agentgateway_admin_url:

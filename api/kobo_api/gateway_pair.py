@@ -51,7 +51,13 @@ The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
   does, as for any target, so the heal pass finds nothing to write. When the
   target goes, the name reads as missing, and the heal pass writes it back
   to both.
-- The audit trail and the cloud sign-in checks are the first gateway's own.
+- **What an agent did** is read from both. The first gateway keeps an audit
+  of its own; a call through agentgateway is recorded by the permission
+  service, and `AgentGatewayAdmin.audit` answers it in the first gateway's
+  row shape. `audit` is the two lists as one, newest first, and a side that
+  does not answer leaves the other's rows. `last_call` is the newer of the
+  two sides' newest calls.
+- The cloud sign-in checks are the first gateway's own.
 """
 
 from __future__ import annotations
@@ -61,7 +67,12 @@ from collections.abc import Callable
 from typing import Any
 
 from kobo_api.clients import ClientError
-from kobo_api.liminal_admin import SERVICE_PATH, GatewayGrant, TargetNotFound
+from kobo_api.liminal_admin import (
+    SERVICE_PATH,
+    GatewayGrant,
+    TargetNotFound,
+    last_audited_call,
+)
 
 log = logging.getLogger(__name__)
 
@@ -277,10 +288,55 @@ class GatewayPair:
         theirs = [card for card in self._servers.cards() if card.get("name") in own]
         return [card for card in cards if card.get("name") not in own] + theirs
 
-    # ---- the first gateway's own -------------------------------------------
+    # ---- what an agent did ---------------------------------------------------
 
     def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
-        return self._first.audit(persona=persona, since=since, limit=limit)
+        """The first gateway's audit rows and the calls the permission service
+        recorded on the way through agentgateway, as one list, newest first,
+        cut to `limit`. Each side is asked for `limit`, so the cut loses
+        nothing newer than what it keeps. One side that does not answer
+        (`AgentGatewayAdmin.audit` raises when the permission service does
+        not) leaves the other's rows and a line in the log: a list has no
+        place to carry what was missed beside the rows. With no row to show
+        its refusal is raised, so the page says what it could not read."""
+        rows: list[dict] = []
+        refused: list[ClientError] = []
+        for gateway in (self._first, self._servers):
+            try:
+                rows.extend(gateway.audit(persona=persona, since=since, limit=limit))
+            except ClientError as exc:
+                refused.append(exc)
+        if refused and not rows:
+            raise refused[0]
+        for exc in refused:
+            log.warning("one gateway did not say what %s did; the other's rows stand: %s", persona, exc)
+        return sorted(rows, key=_when, reverse=True)[:limit]
+
+    def last_call(self, *, persona: str, since: float) -> float | None:
+        """When either gateway last saw a call from `persona` since `since`,
+        in seconds since the epoch: the newer of the first gateway's newest
+        audited call (`liminal_admin.last_audited_call`) and the newest the
+        permission service recorded (`AgentGatewayAdmin.last_call`). None
+        when both saw none. A side that cannot say raises here unless the
+        other saw a call, since "none" would claim more than the room read."""
+        seen: list[float] = []
+        refused: ClientError | None = None
+        for ask in (lambda: last_audited_call(self._first, persona=persona, since=since),
+                    lambda: self._servers.last_call(persona=persona, since=since)):
+            try:
+                at = ask()
+            except ClientError as exc:
+                refused = refused or exc
+                continue
+            if at is not None:
+                seen.append(at)
+        if seen:
+            return max(seen)
+        if refused is not None:
+            raise refused
+        return None
+
+    # ---- the first gateway's own -------------------------------------------
 
     def aws_identity(self, audience: str) -> dict[str, str]:
         return self._first.aws_identity(audience)
@@ -288,3 +344,8 @@ class GatewayPair:
     def aws_probe(self, role_arn: str, audience: str) -> dict[str, str]:
         return self._first.aws_probe(role_arn, audience)
 
+
+def _when(row: dict) -> float:
+    """An audit row's time for ordering; a row with none goes last."""
+    ts = row.get("ts")
+    return float(ts) if isinstance(ts, (int, float)) else float("-inf")

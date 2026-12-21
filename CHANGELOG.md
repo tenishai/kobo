@@ -43,6 +43,28 @@ All notable changes to kobo are documented here. The format follows
 - **The address Slack reaches the room at has a key of its own, `slack_relay_url`.** It was read
   from `mcp.issuer_base_url`, and still is when the new key is empty, so a room that set it
   there changes nothing. The MCP server never reads it.
+- **Activity lists the calls an agent makes through agentgateway.** Those calls pass through
+  the permission service, which records each one (bab 0.4.45): the tool, the connection, how it
+  ended and how long it took, never the arguments or the answer. `AgentGatewayAdmin.audit`
+  answers them in the row shape of the first gateway's audit (`agentgateway_admin.call_row`),
+  the tool under the name the agent calls it (`aws.call`, `github-mcp.create_issue`), and
+  `GatewayPair.audit` merges them with the first gateway's rows, newest first; one side that
+  does not answer leaves the other's rows, and with no row to list Activity says what it could
+  not read, as it does in a room on agentgateway alone when the permission service does not
+  answer. Each row of `GET /api/agents/{name}/activity` now
+  carries `connection` (the connection the call ran on, where the record names one) and
+  `args_kept` (false for a call whose arguments were not recorded; `args` is then the
+  operation, where there is one), and the rows come back newest first. How a call ended is
+  said in `detail`, in words written once on the server and read by the page and by
+  `kobo_agent_activity`: Refused by the room's rules, Refused by the service (both counted as
+  refused), The call was not valid, Could not be completed, The service was busy, The tool
+  returned an error (all counted as errors). The page shows the connection under the tool and
+  says when a call's arguments were not recorded. A connected agent's "last used a tool" line
+  asks the permission service for the newest call alone (`BabClient.last_call`,
+  `GET /agents/{agent}/last-call`) and says the newer of that and the first gateway's.
+  **Upgrading:** calls through agentgateway appear once the permission service is on 0.4.45;
+  in front of an older one Activity and the last-call line show what they showed. The first
+  gateway's rows read as they did.
 
 ### Changed
 

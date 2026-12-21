@@ -44,6 +44,11 @@ How the room's words map onto the gateway's:
 - **Who the agent is**: the `sub` of its cluster token,
   `system:serviceaccount:<agent>:agent-<agent>`. Nothing is exchanged at a
   switchboard.
+- **What an agent did** is the permission service's to say, since every
+  call through this gateway passes through it and it records each one
+  (`bab.TOOL_CALLED`). `AgentGatewayAdmin.audit` answers those records as
+  rows of the first gateway's audit (`call_row`), so the agent's page reads
+  both the same way, and `last_call` asks the service for the newest alone.
 """
 
 from __future__ import annotations
@@ -52,7 +57,8 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from datetime import UTC, datetime
 from typing import Any
 
 import yaml
@@ -203,6 +209,83 @@ def render(state: dict[str, Any], *, carrier: str = "", issuer: str = ISSUER, au
     )
 
 
+# How a call the permission service recorded ended, as the first gateway's audit says it:
+# whether the call was let through or refused (the row's `action`), its `outcome` when it was
+# let through, and the words the agent's page shows beside it. The words are written here and
+# nowhere else: the page and the room's MCP server both read them from the Activity route.
+_ALLOWED, _REFUSED = "access_allow", "access_deny"
+CALL_ENDINGS: dict[str, tuple[str, str, str]] = {
+    "ok": (_ALLOWED, "ok", ""),
+    "refused": (_REFUSED, "", "Refused by the room's rules"),
+    "denied": (_REFUSED, "", "Refused by the service"),
+    "invalid": (_ALLOWED, "error", "The call was not valid"),
+    "failed": (_ALLOWED, "error", "Could not be completed"),
+    "busy": (_ALLOWED, "error", "The service was busy"),
+    "error": (_ALLOWED, "error", "The tool returned an error"),
+}
+
+
+def _epoch(value: Any) -> float | None:
+    """An instant the permission service wrote (UTC, with or without its
+    offset) as seconds since the epoch; None for anything else."""
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return (at.replace(tzinfo=UTC) if at.tzinfo is None else at).timestamp()
+
+
+def connection_target(integration: str, served: Collection[str]) -> str:
+    """The target a call carried to the connection `integration` is named
+    after, among the targets the gateway serves: `<id>-mcp`, the connection's
+    own lane, or the id itself for a connection the room put there under its
+    id alone (`admin_integrations.gateway_target_name`). The service's record
+    names the connection and not the lane the call came through, so a call
+    through a connection's second lane (`<id>-mcp-write`) is named after the
+    first as well."""
+    lane = f"{integration}{MCP_TARGET_SUFFIX}"
+    return integration if integration in served and lane not in served else lane
+
+
+def call_row(event: dict[str, Any], target_of: Callable[[str], str]) -> dict[str, Any] | None:
+    """One `tool.called` event of the permission service as a row of the
+    first gateway's audit (`HttpxLiminalAdminClient.audit`), which is what the
+    agent's page reads: `ts` in seconds since the epoch, `action` saying
+    whether the call was let through, and a `detail` with the tool under the
+    name the agent calls it by, `<target>.<tool>`, where the target is the
+    toolset for a tool the service serves itself and the connection's target
+    (`target_of`) for a call it carried to a vendor's own server.
+
+    How the call ended is `CALL_ENDINGS`: a word it does not list reads as a
+    call that failed, with the word itself. The service keeps no arguments and
+    no answer, so `args` is the operation when the record names one and empty
+    otherwise, and `args_kept` says so. `integration` is the connection the
+    call ran on. None for an event with no time to place it by."""
+    detail = event.get("detail")
+    ts = _epoch(event.get("at"))
+    if ts is None or not isinstance(detail, dict):
+        return None
+    integration = str(detail.get("integration") or "")
+    if detail.get("via") == "proxy":
+        target = target_of(integration) if integration else ""
+    else:
+        target = str(detail.get("toolset") or integration)
+    tool = ".".join(part for part in (target, str(detail.get("tool") or "")) if part)
+    ended = str(detail.get("outcome") or "ok")
+    action, outcome, words = CALL_ENDINGS.get(ended, (_ALLOWED, "error", ended))
+    row: dict[str, Any] = {
+        "handler": target, "tool": tool, "args": str(detail.get("operation") or ""), "args_kept": False,
+        "ms": detail.get("ms"), "integration": integration or None,
+    }
+    if action == _ALLOWED:
+        row.update({"kind": "call", "outcome": outcome})
+        if words:
+            row["error"] = words
+    else:
+        row["reason"] = words
+    return {"ts": ts, "action": action, "persona": detail.get("agent"), "agent": None, "detail": row}
+
+
 def _mcp_address(address: str) -> str:
     address = address.rstrip("/")
     return address if address.endswith(MCP_SUFFIX) else f"{address}{MCP_SUFFIX}"
@@ -268,11 +351,22 @@ class AgentGatewayAdmin:
     objects in the cluster). Either keeps the state and writes from it.
     `cards` is how it asks the permission service for the toolsets that
     service serves itself (`bab.BabClient.tool_cards`); without it, it has no
-    card to answer."""
+    card to answer. `calls(agent, since, limit)` is how it asks that service
+    for the tool calls it recorded for an agent, newest first
+    (`bab.BabClient.events`, kind `bab.TOOL_CALLED`), and `last_call(agent)`
+    for the newest alone (`bab.BabClient.last_call`); without them it has no
+    call to answer, and one that fails raises, so what could not be read is
+    never taken for "no call"."""
 
-    def __init__(self, file: GatewayFile, *, cards: Callable[[], list[dict]] | None = None):
+    def __init__(
+        self, file: GatewayFile, *, cards: Callable[[], list[dict]] | None = None,
+        calls: Callable[[str, datetime | None, int], list[dict]] | None = None,
+        last_call: Callable[[str], dict | None] | None = None,
+    ):
         self._file = file
         self._cards = cards
+        self._calls = calls
+        self._last_call = last_call
 
     # ---- what the room asks ------------------------------------------------
 
@@ -342,7 +436,42 @@ class AgentGatewayAdmin:
         return [] if self._cards is None else [card for card in self._cards() if isinstance(card, dict)]
 
     def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
-        return []
+        """The calls the permission service recorded for `persona`, newest
+        first, as rows of the first gateway's audit (`call_row`). The gateway
+        keeps no audit of its own, and every call through it passes through
+        that service. A service from before it recorded calls lists none, and
+        with no way to ask there are no rows. A service that does not answer
+        raises `ClientError`, never an empty list: the agent's page then says
+        what it could not read."""
+        if self._calls is None:
+            return []
+        events = self._calls(persona, None if since is None else datetime.fromtimestamp(since, UTC), limit)
+        served: set[str] | None = None
+
+        def target_of(integration: str) -> str:
+            # Read once, and only when a call was carried to a connection.
+            nonlocal served
+            if served is None:
+                try:
+                    served = set(self._file.state()["targets"])
+                except ClientError as exc:
+                    log.warning("could not read the gateway's targets to name %s's calls by: %s", persona, exc)
+                    served = set()
+            return connection_target(integration, served)
+
+        rows = [row for row in (call_row(event, target_of) for event in events if isinstance(event, dict)) if row]
+        return sorted(rows, key=lambda row: row["ts"], reverse=True)[:limit]
+
+    def last_call(self, *, persona: str, since: float) -> float | None:
+        """When the permission service last recorded a call from `persona`
+        since `since`, in seconds since the epoch: one question to the
+        service, not a read of its events. None when it recorded none, or has
+        no way to say. A service that does not answer raises `ClientError`,
+        so it is never read as "no call"."""
+        if self._last_call is None:
+            return None
+        at = _epoch((self._last_call(persona) or {}).get("at"))
+        return at if at is not None and at >= since else None
 
     def aws_identity(self, audience: str) -> dict[str, str]:
         raise ClientError("this gateway does not sign in to AWS; that lane is the permission service's")

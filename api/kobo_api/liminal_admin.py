@@ -89,6 +89,29 @@ def _url_unknown(detail: str) -> bool:
     return "unknown key" in unknown and "'url'" in unknown
 
 
+# The two audit actions that are a call: one the gateway let through and one it refused.
+CALL_ACTIONS = ("access_allow", "access_deny")
+
+# How many of its newest audit rows a gateway is asked for when the question is its last call.
+LAST_CALL_PAGE = 200
+
+
+def last_audited_call(admin, *, persona: str, since: float) -> float | None:
+    """When a gateway that keeps its own audit last saw a call from `persona`
+    (let through or refused) since `since`, in seconds since the epoch; None
+    when it saw none. The gateway hands back its newest rows of every kind
+    and cannot be asked for calls alone, so a full page with no call in it
+    raises `ClientError`: there may be one further back, and "none" would
+    claim more than the room read."""
+    rows = admin.audit(persona=persona, since=since, limit=LAST_CALL_PAGE)
+    seen = [r["ts"] for r in rows if r.get("action") in CALL_ACTIONS and isinstance(r.get("ts"), (int, float))]
+    if seen:
+        return max(seen)
+    if len(rows) >= LAST_CALL_PAGE:
+        raise ClientError(f"the gateway's newest {LAST_CALL_PAGE} audit rows for {persona} hold no call")
+    return None
+
+
 @dataclass(frozen=True)
 class GatewayGrant:
     issuer: str
@@ -316,6 +339,7 @@ def build_liminal_admin(config, cabal: CabalClient | None) -> LiminalAdminClient
 
 
 __all__ = [
-    "ADMIN_SCOPE", "CARDS_UNSUPPORTED", "ISSUER", "ROOM_PERSONA", "SERVICE_PATH", "TARGETS_UNSUPPORTED", "CabalError", "GatewayGrant",
-    "HttpxLiminalAdminClient", "LiminalAdminClient", "RoomAdminToken", "TargetNotFound", "build_liminal_admin", "targets_unsupported",
+    "ADMIN_SCOPE", "CALL_ACTIONS", "CARDS_UNSUPPORTED", "ISSUER", "LAST_CALL_PAGE", "ROOM_PERSONA", "SERVICE_PATH",
+    "TARGETS_UNSUPPORTED", "CabalError", "GatewayGrant", "HttpxLiminalAdminClient", "LiminalAdminClient", "RoomAdminToken",
+    "TargetNotFound", "build_liminal_admin", "last_audited_call", "targets_unsupported",
 ]
