@@ -2365,6 +2365,16 @@ export type AccessPermission = {
    * False greys the row: a grant that would open nothing is not asked for.
    * Absent on an older server, which reads as true. */
   tool?: boolean;
+  /** A level, from the permission service's catalogue: `all` is every read
+   * permission on the connection in one (at most one per vendor), `area` is
+   * one part of it. Absent for an ordinary permission, and on a permission
+   * service that has no levels: the Access tab then draws its earlier list. */
+  level?: "all" | "area" | string | null;
+  /** The read permissions a level includes, by name. Holding the level
+   * counts as holding these; the permission service decides that. */
+  covers?: string[];
+  /** True for a permission that is no longer offered but may still be held. */
+  hidden?: boolean;
 };
 
 /** One account, project or subscription of a cloud vendor, or the single
@@ -2388,6 +2398,50 @@ export type AccessAccount = {
   /** A GitHub set that is every repository the room's GitHub app can see,
    * for Read alone, instead of `repositories`. */
   all_repositories?: boolean;
+  /** This connection's read access as the room works it out for this agent
+   * (`bab.connection_access`), and its write permissions, one row each.
+   * Present when the permission service has levels and the two blocks fit
+   * the vendor; absent otherwise, and the Access tab draws its earlier list. */
+  read?: AccessRead;
+  write?: AccessRow[];
+};
+
+/** Where one row of a connection stands, the first that applies:
+ * `granted`, `pending` (waiting for a reviewer), `no_tool` (no tool uses it
+ * yet), `repositories_required` (GitHub: needs picked repositories),
+ * `not_permitted` (above the connection's ceiling), `included` (reached
+ * through a level the agent holds, named in `included_in`; it can still be
+ * requested by itself), or `available`. */
+export type AccessRowStatus = "granted" | "pending" | "no_tool" | "repositories_required" | "not_permitted" | "included" | "available";
+export type AccessRow = {
+  name: string;
+  label: string | null;
+  description: string | null;
+  tier: "read" | "mutate" | "destroy" | string;
+  status: AccessRowStatus | string;
+  /** The grant behind a `granted` row: what Revoke takes. */
+  grant_id: number | null;
+  /** RFC 3339, or null for a standing grant and for a row not granted. */
+  expires_at: string | null;
+  included_in: string | null;
+  /** On a row of `areas`: whether the `all` level includes it. */
+  covered_by_all?: boolean;
+};
+export type AccessRead = {
+  /** `all` when the agent holds or has asked for the `all` level, `areas`
+   * when it holds or has asked for part, else `none`. */
+  state: "none" | "areas" | "all" | string;
+  /** The level that is every read permission; null for a vendor without one. */
+  all: AccessRow | null;
+  /** The rows to choose in place of the level: the vendor's areas, or its
+   * read permissions when it has no areas (`areas_kind`). */
+  areas: AccessRow[];
+  areas_kind: "areas" | "permissions" | string;
+  /** Read rows outside that choice: a read permission no level covers, or
+   * every read row of a vendor with no `all` level. */
+  other: AccessRow[];
+  /** Permissions no longer offered that the agent still holds. */
+  individual: { name: string; label: string | null; tier: string; grant_id: number; expires_at: string | null }[];
 };
 
 /** One vendor in the picker: a cloud (accounts underneath) or a service (one
@@ -2476,6 +2530,10 @@ export type AgentAccess = {
   vendors: AccessVendor[];
   can_request: boolean;
   can_decide: boolean;
+  /** Whether this person may remove a permission the agent holds: the
+   * owner, a manager or an operator. Absent on an older server, where
+   * removing was a room admin's (`can_decide`). */
+  can_revoke?: boolean;
   /** Only for an agent that runs its team's own code, in a room with a
    * gateway: whether its repository carries the room's wiring yet. Until
    * it does, the agent cannot use what it holds here. */
@@ -2590,6 +2648,14 @@ export async function fetchAccessRequests(status: "pending" | "all"): Promise<Ac
   const res = await fetch(`/api/admin/access/requests?status=${status}`);
   const body = await parse<{ requests: AccessRequest[] }>(res);
   return body.requests;
+}
+
+/** Every vendor the room knows with its accounts and its permission tree,
+ * for no agent in particular: the Review pane reads it to name a level. */
+export async function fetchAccessPicker(): Promise<AccessVendor[]> {
+  const res = await fetch("/api/access/picker");
+  const body = await parse<{ vendors: AccessVendor[] }>(res);
+  return body.vendors;
 }
 
 export type AccessDecision = { id: number; status: string; outcome?: Record<string, string>; reason?: string | null };

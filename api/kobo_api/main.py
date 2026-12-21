@@ -143,10 +143,12 @@ from kobo_api.bab import child_every as github_access_child_every
 from kobo_api.bab import child_repositories as github_access_child_repositories
 from kobo_api.bab import ensure_agent_integrations as bab_ensure_agent_integrations
 from kobo_api.bab import last_failures as bab_last_failures
+from kobo_api.bab import levels_known as bab_levels_known
 from kobo_api.bab import picker as bab_picker
 from kobo_api.bab import push_reviewers as bab_push_reviewers
 from kobo_api.bab import push_topology as bab_push_topology
 from kobo_api.bab import since_days as bab_since_days
+from kobo_api.bab import with_access_blocks as bab_with_access_blocks
 from kobo_api.bundle_publish import RegistryPublisher
 from kobo_api.catalog import RESERVED_NAMES, validate_name
 from kobo_api.clients import (
@@ -5267,6 +5269,9 @@ def create_app(
             vendors = bab_picker(bab, actor, agent=agent.name, lanes=gateway_lane.current(session, app.state.clients))
         except ClientError as exc:
             return _bab_refused(exc)
+        # Whether the permission service knows levels, read off its whole answer before
+        # any vendor is filtered out of this agent's list.
+        levels = bab_levels_known(vendors)
         # A connection kept to certain groups is offered to their agents alone.
         holds = {str(row.get("integration")) for row in [*grants, *pending]}
         vendors = admin_integrations_flow.offered_in_group(session, vendors, agent.group_name, holds)
@@ -5283,6 +5288,10 @@ def create_app(
         failures = bab_last_failures(bab, agent.name, vendors, actor)
         for v in vendors:
             v["last_failure"] = failures.get(v["id"])
+        # Each connection as two blocks, read access and write access, worked out once
+        # here for the page and for an assistant alike (`bab.connection_access`). A
+        # permission service with no levels gets none, and the page keeps its list.
+        vendors = bab_with_access_blocks(vendors, grants, pending, known=levels)
         # An agent that runs its team's own code reaches what it is granted
         # only once its repository carries the room's wiring; say where
         # that stands. Never a reason to fail the tab.
@@ -5292,6 +5301,7 @@ def create_app(
                 wiring = connected_wiring.state(app.state.clients.github, agent, app.state.config)
             except ClientError as exc:
                 log.warning("wiring state of %s could not be read: %s", agent.name, exc)
+        may_ask = _owner_or_operator_or_403(agent, request) is None
         return JSONResponse({
             "agent": agent.name,
             "team": agent.team,
@@ -5299,7 +5309,9 @@ def create_app(
             "pending": pending,
             "vendors": vendors,
             "wiring": wiring,
-            "can_request": _owner_or_operator_or_403(agent, request) is None,
+            "can_request": may_ask,
+            # Giving a permission up needs no review: whoever may ask may remove.
+            "can_revoke": may_ask,
             "can_decide": _is_admin(request),
         })
 
@@ -5366,26 +5378,46 @@ def create_app(
         name: str, grant_id: int, request: Request, background_tasks: BackgroundTasks,
         session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
-        """Revoke now: a room admin takes a granted permission back; bab stops
-        the next lease (open sessions run out on their own within the hour).
-        The agent's access note is rewritten behind the reply (`room_notes`)."""
+        """Revoke now: a granted permission is taken back; bab stops the next
+        lease (open sessions run out on their own within the hour). Giving
+        access up needs no review, so the gate is the request route's own:
+        the agent's owner, a person who manages it (never for `a2a_ask`), or
+        a room operator. A room admin revokes as before. Anyone else may
+        remove only a grant this agent holds, and the room then asks the
+        permission service as itself, since that service takes a revoke from
+        its reviewers and knows nothing of who owns an agent; the audit row
+        names the person. The agent's access note is rewritten behind the
+        reply (`room_notes`)."""
         bab, blocked = _bab_or_404()
         if blocked is not None:
             return blocked
-        if not _is_admin(request):
-            return JSONResponse({"error": "revoking a permission is for the room's admins"}, status_code=403)
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
         # What is being taken back, read before it is gone: the service's
         # answer to a revoke names only the grant's number, and the audit row
         # and the agent's own access note both say which permission it was.
+        unread: ClientError | None = None
         try:
             taken = next((g for g in bab.grants(agent.name, _bab_actor(request)) if g.get("id") == grant_id), {})
-        except ClientError:
-            taken = {}
+        except ClientError as exc:
+            taken, unread = {}, exc
+        block = _owner_or_operator_or_403(agent, request, managers=taken.get("permission") != BAB_A2A_ASK)
+        if block is not None:
+            return block
+        actor = _bab_actor(request)
+        if not _is_admin(request):
+            # The path names the agent the caller may change; the number must be one of
+            # that agent's own grants, or an owner could remove another agent's.
+            if unread is not None:
+                return _bab_refused(unread)
+            if not taken:
+                return JSONResponse({"error": "this agent holds no such permission"}, status_code=404)
+            actor = BAB_ROOM_ACTOR
         try:
-            out = bab.revoke(grant_id, _bab_actor(request))
+            # The room asks as itself for an owner, and says who the owner is.
+            out = bab.revoke(grant_id, actor,
+                             on_behalf_of=_bab_actor(request) if actor == BAB_ROOM_ACTOR else None)
         except ClientError as exc:
             return _bab_refused(exc)
         # A revoked `a2a_ask` ends a dispatch pair (kobo#310); the set is
@@ -5532,7 +5564,7 @@ def create_app(
                      + (f" and remove {', '.join(removed)}" if removed else ""))
             audit.record(
                 session, request=request, action="access.repositories", target_kind="agent", target_id=agent.name,
-                agent_name=agent.name, detail=detail, summary=f"{audit.who(request)} {asked}; waiting for review",
+                agent_name=agent.name, detail=detail, summary=f"{audit.who(request)} {asked}; pending review",
             )
             session.commit()
             return JSONResponse({"integration": integration, "repositories": saved.repositories, "all": saved.every,

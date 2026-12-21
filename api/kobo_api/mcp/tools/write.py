@@ -2198,9 +2198,18 @@ def register(mcp: FastMCP, app: Any) -> None:
         ctx: Context, agent: str, integration: str, permissions: list[str], note: str | None = None
     ) -> dict:
         """Ask for `agent` to be allowed something outside the room: the
-        Access tab's request, from chat. `integration` and `permissions` are
-        ids from `kobo_get_agent_access` (a vendor's `id` and the ids in its
-        permission tree). `note` tells the reviewer why.
+        Access tab's request, from chat. `integration` and `permissions`
+        come from `kobo_get_agent_access`: the `id` of one of a vendor's
+        `accounts`, and the `name` of each permission in that vendor's
+        tree. `note` tells the reviewer why.
+
+        A level is asked for by its `name`, alone or beside other
+        permissions: the one with `level` `all` is full read access on the
+        connection, one with `level` `area` is one part of it, and each
+        stands for the read permissions in its `covers`. Ask for the level
+        rather than the permissions under it. A write permission is never
+        part of a level and is named by itself. Do not name a permission
+        marked `hidden`: it is no longer offered.
 
         Nothing is granted by asking. The request waits for a reviewer in
         Admin, Review, and the agent can use the permission only once it is

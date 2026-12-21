@@ -165,6 +165,7 @@ import {
   disconnectAdminIntegration,
   draftPersona,
   fetchAccessLeases,
+  fetchAccessPicker,
   fetchAccessRequests,
   fetchAccessSummary,
   fetchAgentConnections,
@@ -1164,6 +1165,18 @@ export function accessRequestsQuery(status: "pending" | "all") {
     queryFn: () => fetchAccessRequests(status),
     staleTime: 15_000,
     retry: shouldRetry,
+  });
+}
+
+/** The room's permission tree (vendors, accounts, permissions), which the
+ * Review pane reads to show a level by what it is called. It changes only
+ * when the permission service or a connection does. */
+export function accessPickerQuery() {
+  return queryOptions({
+    queryKey: ["admin", "access", "picker"] as const,
+    queryFn: fetchAccessPicker,
+    staleTime: 5 * 60_000,
+    retry: false,
   });
 }
 

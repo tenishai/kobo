@@ -2,8 +2,8 @@
   // What this agent can reach (the Access tab, issue #365; opened on the
   // vendors by issue #368; compacted by issue #382). One row per vendor the
   // room is connected to (VendorRow), closed by default: the logo, the name,
-  // one line that says where things stand ("2 held, 1 waiting for review",
-  // "Nothing held yet", or the last failed attempt with its reason) and the
+  // one line that says where things stand ("2 granted, 1 pending review",
+  // "Nothing granted yet", or the last failed attempt with its reason) and the
   // one action. A row opens on click, one at a time, to show what the agent
   // holds there (each grant with its tier, expiry, who granted it and
   // Revoke), what is waiting for review, and the picker to ask for more.
@@ -18,6 +18,14 @@
   // last opened stays open for the session, and `?vendor=<id>` on the hash
   // opens a row from a link (the Slack install lands with `?vendor=slack`).
   //
+  // When the room sends a connection's `read` and `write` blocks (it does
+  // when the permission service has levels), the permissions step for that
+  // connection is AccessLevels: a Read access block (None, Full read access,
+  // Selected areas) and a Write access block, with one button that says what
+  // it will request and remove. A connection with no blocks, from a
+  // permission service without levels, keeps the searchable list below,
+  // unchanged.
+  //
   // GitHub is the one vendor with a step of its own. An agent reaches
   // GitHub through its own repository set (one set per agent, written here
   // and replaced here), so opening GitHub lists repositories first; Save
@@ -27,11 +35,13 @@
   // room can see: the ones already picked come first, then the best matches
   // for what was typed, the way the connect-a-repo field works.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import { permissionName } from "../lib/accessLevels";
   import { errorMessage, type AccessAccount, type AccessFailure, type AccessGrant, type AccessPermission, type AccessRequest, type AccessVendor, type GithubRepository } from "../lib/api";
   import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, requestAgentAccessMutation, revokeAgentAccessMutation, whoamiQuery } from "../lib/queries";
   import { clearHashQuery, formatHash, hashQuery } from "../lib/router.svelte";
   import { serverDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
+  import AccessLevels from "./AccessLevels.svelte";
   import SlackVendor from "./SlackVendor.svelte";
   import VendorRow, { type Tone } from "./VendorRow.svelte";
 
@@ -131,6 +141,9 @@
   // connect more under Integrations, more appear here.
   const vendors = $derived((access.data?.vendors ?? []).filter((v) => v.connected));
   const vendor = $derived(vendors.find((v) => v.id === openId) ?? null);
+  // Who may remove a permission the agent holds: whoever may ask, on a
+  // room that says so; a room admin on an older one.
+  const canRevoke = $derived(Boolean(access.data?.can_revoke ?? access.data?.can_decide));
   const account = $derived(vendor?.accounts.find((a) => a.id === accountId) ?? null);
   const isGithub = $derived(vendor?.id === GITHUB);
   /** GitHub's one account: the agent's repository set, or the placeholder
@@ -149,7 +162,8 @@
     for (const v of vendors) {
       for (const g of v.groups) {
         for (const p of g.permissions) {
-          if (p.label) map.set(p.name, p.label);
+          // The `all` level goes by the page's own words wherever it is named.
+          if (p.label || p.level === "all") map.set(p.name, permissionName(p));
         }
       }
     }
@@ -181,6 +195,15 @@
   }
   function pendingAt(v: AccessVendor): AccessRequest[] {
     return pending.filter((r) => vendorOf.get(r.integration) === v.id);
+  }
+  /** The held rows a vendor's table draws. For someone who can ask, the
+   * permissions no longer offered are left to the Read access block, which
+   * counts them in one line; a reader has no picker and sees every row. */
+  function tableGrants(v: AccessVendor, canAsk: boolean): AccessGrant[] {
+    const rows = grantsAt(v);
+    if (!canAsk) return rows;
+    const folded = new Set(v.accounts.flatMap((a) => (a.read?.individual ?? []).map((i) => i.grant_id)));
+    return folded.size > 0 ? rows.filter((g) => !folded.has(g.id)) : rows;
   }
   /** Grants and requests naming an account no vendor claims any more: shown
    * at the end rather than lost. */
@@ -265,19 +288,21 @@
     if (!a.ceiling.includes(p.name)) return "above";
     return "open";
   }
-  const NO_TOOL = "no tool uses this yet";
+  // One wording for a row's state on the whole tab: the same words the
+  // Read access and Write access blocks use (AccessLevels).
+  const NO_TOOL = "No tool uses this permission yet";
   const WHY: Record<RowState, string> = {
-    held: "held",
-    waiting: "waiting for review",
+    held: "Granted",
+    waiting: "Pending review",
     notool: NO_TOOL,
-    readonly: "every repository is Read only; pick repositories for this",
-    above: "the connection does not allow this",
+    readonly: "Requires selected repositories",
+    above: "Not permitted on this connection",
     open: "",
   };
   /** A permission held or asked for before the room knew it opens nothing
    * still says so, beside its state. */
   function why(st: RowState, p: AccessPermission): string {
-    return p.tool === false && (st === "held" || st === "waiting") ? `${WHY[st]}; ${NO_TOOL}` : WHY[st];
+    return p.tool === false && (st === "held" || st === "waiting") ? `${WHY[st]}. ${NO_TOOL}` : WHY[st];
   }
 
   // Every row of the vendor's tree, read and write tiers alike: a row the
@@ -291,11 +316,13 @@
         name: g.name,
         permissions: g.permissions.filter(
           (p) =>
-            !q ||
-            p.name.includes(q) ||
-            (p.label ?? "").toLowerCase().includes(q) ||
-            g.name.toLowerCase().includes(q) ||
-            (p.description ?? "").toLowerCase().includes(q),
+            // A permission no longer offered is not a row to ask for.
+            !p.hidden &&
+            (!q ||
+              p.name.includes(q) ||
+              (p.label ?? "").toLowerCase().includes(q) ||
+              g.name.toLowerCase().includes(q) ||
+              (p.description ?? "").toLowerCase().includes(q)),
         ),
       }))
       .filter((g) => g.permissions.length > 0);
@@ -531,9 +558,9 @@
   function heldLine(rows: AccessGrant[], asked: AccessRequest[]): Line {
     const held = rows.filter((g) => g.state !== "expired").length;
     const parts: string[] = [];
-    if (held) parts.push(`${held} held`);
-    if (asked.length) parts.push(`${asked.length} waiting for review`);
-    return { text: parts.length ? parts.join(", ") : "Nothing held yet", tone: "ink", title: null };
+    if (held) parts.push(`${held} granted`);
+    if (asked.length) parts.push(`${asked.length} pending review`);
+    return { text: parts.length ? parts.join(", ") : "Nothing granted yet", tone: "ink", title: null };
   }
   /** What the row says while closed: the last failed attempt when there is
    * one, else what is held and waiting. */
@@ -562,9 +589,13 @@
 
 <!-- What the agent holds at one vendor and what is waiting there: one table,
      held rows then waiting rows, or one quiet line when there is nothing. -->
-{#snippet heldTable(rows: AccessGrant[], asked: AccessRequest[], canDecide: boolean)}
+{#snippet heldTable(rows: AccessGrant[], asked: AccessRequest[], canDecide: boolean, folded: number = 0)}
   {#if rows.length === 0 && asked.length === 0}
-    <p class="vendor__none">Nothing held yet.</p>
+    {#if folded > 0}
+      <p class="vendor__none">{count(folded, "individual permission", "individual permissions")} granted, listed under Read access.</p>
+    {:else}
+      <p class="vendor__none">Nothing granted yet.</p>
+    {/if}
   {:else}
     <table class="panel__table vendor__table">
       <thead><tr><th scope="col">Permission</th><th scope="col">Where</th><th scope="col">Tier</th><th scope="col">Expires</th><th scope="col">Granted by</th><th scope="col" class="panel__cell--right"><span class="panel__sr">Revoke</span></th></tr></thead>
@@ -601,7 +632,7 @@
               {#if !pick && everyAt(r.integration)}<span class="quiet repos__every">every repository</span>{:else if set}{@render repoList(set)}{/if}
             </td>
             <td><span class="tier tier--{requestTier(r)}">{requestTier(r)}</span></td>
-            <td><span class="quiet">waiting for review</span></td>
+            <td>Pending review</td>
             <td class="quiet">asked by {r.requested_by}{#if r.note}: “{r.note}”{/if}</td>
             <td></td>
           </tr>
@@ -671,7 +702,8 @@
             </button>
           </p>
         {/if}
-        {@render heldTable(grantsAt(v), pendingAt(v), access.data.can_decide)}
+        {@const held = tableGrants(v, canAsk)}
+        {@render heldTable(held, pendingAt(v), canRevoke, grantsAt(v).length - held.length)}
 
         {#if open && vendor && canAsk}
           <div class="vendor__picker">
@@ -691,7 +723,7 @@
                 </p>
                 {#if repoWaiting}
                   <p class="vendor__copy" role="status">
-                    Waiting for review: {repoWaiting.all ? "every repository" : repoWaiting.added.join(", ")}. The agent
+                    Pending review: {repoWaiting.all ? "every repository" : repoWaiting.added.join(", ")}. The agent
                     keeps its current repositories until a reviewer allows the change.
                   </p>
                 {/if}
@@ -720,7 +752,7 @@
                         <label class="svc svc--repo">
                           <input type="checkbox" checked={true} disabled={frozen || saveRepos.isPending} onchange={() => toggleRepo(r.full_name)} />
                           <span class="svc__name">{r.full_name}</span>
-                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}{#if repoWaiting?.added.includes(r.full_name)} · waiting for review{/if}</span>
+                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}{#if repoWaiting?.added.includes(r.full_name)} · pending review{/if}</span>
                         </label>
                       {/each}
                     {/if}
@@ -767,7 +799,7 @@
                 {#each vendor.accounts as a (a.id)}
                   <button type="button" class="row-link" disabled={!a.connected || frozen} onclick={() => openAccount(a)} title={a.connected ? "" : "Not connected yet; a room admin connects it on Admin › Integrations"}>
                     <span class="row-link__name">{a.name}{#if a.organization}<span class="quiet org"> · {vendor.organizations.find((o) => o.id === a.organization)?.name ?? a.organization}</span>{/if}</span>
-                    <span class="row-link__note">{a.connected ? `${heldAt(a.id)} held` : "not connected yet"}</span>
+                    <span class="row-link__note">{a.connected ? `${heldAt(a.id)} granted` : "not connected yet"}</span>
                     <span class="row-link__chevron" aria-hidden="true">›</span>
                   </button>
                 {/each}
@@ -795,6 +827,11 @@
                   agent can never approve a pull request it opened.
                 </p>
               {/if}
+              {#if account.read}
+                {#key account.id}
+                  <AccessLevels {agentName} {account} {frozen} />
+                {/key}
+              {:else}
               <div class="search">
                 <input class="field__input" type="search" placeholder={`Find a permission (${offeredCount} this connection allows)`} bind:value={query} aria-label="Find a permission" disabled={frozen} />
               </div>
@@ -822,6 +859,7 @@
                 <button type="button" class="btn btn--primary" disabled={frozen || ask.isPending || picked.length === 0} onclick={confirm}>Confirm request</button>
               </div>
               <p class="panel__note">Read access means configuration and listings, never the data a service holds. Requests go to the room's reviewers (Admin › Review).</p>
+              {/if}
             {/if}
           </div>
         {/if}
@@ -838,7 +876,7 @@
         open={openId === ELSEWHERE}
         onToggle={() => setOpen(ELSEWHERE, openId !== ELSEWHERE)}
       >
-        {@render heldTable(strayGrants, strayPending, access.data.can_decide)}
+        {@render heldTable(strayGrants, strayPending, canRevoke)}
       </VendorRow>
     {/if}
 

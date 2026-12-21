@@ -647,19 +647,84 @@ def connection_vendor(vendor: str | None, integration_id: str | None) -> str | N
     return vendor
 
 
-def held_permissions(bab, agent_name: str, actor: str) -> list[tuple[str, str]]:
-    """(vendor, permission) for every active grant the agent holds. A grant on
+# The covers each permission service last gave, by vendor: what a level stands for when
+# the catalogue cannot be read for a moment. Without it one failed read would look like a
+# level that covers nothing, and the heal pass would withdraw the tools of an agent that
+# holds only that level. Memory only; a room that has never read a vendor's catalogue
+# treats its levels as covering nothing, which is what it did before it knew of levels.
+_COVERS_KEPT: weakref.WeakKeyDictionary[Any, dict[str, dict[str, tuple[str, ...]]]] = weakref.WeakKeyDictionary()
+
+
+class Covered:
+    """What each level stands for. The permission service's catalogue may mark a
+    permission as a level and name the read permissions it `covers` (the field the
+    Access tab's picker reads); holding the level counts as holding those, so the
+    lanes, the handler cards and the allow list all see the covered names.
+
+    One of these reads a vendor's catalogue at most once, and only for a vendor
+    some agent holds a grant on: the heal pass makes one for the whole pass, not
+    one per agent. A catalogue with no `covers` yields nothing, and so does one
+    that cannot be read and never was (`_COVERS_KEPT` otherwise)."""
+
+    def __init__(self, bab, actor: str):
+        self._bab, self._actor = bab, actor
+        self._by_vendor: dict[str, dict[str, tuple[str, ...]]] = {}
+
+    def _levels(self, vendor: str) -> dict[str, tuple[str, ...]]:
+        if vendor not in self._by_vendor:
+            try:
+                kept = _COVERS_KEPT.setdefault(self._bab, {})
+            except TypeError:  # a client that cannot be weakly referenced keeps nothing
+                kept = {}
+            try:
+                tree = self._bab.catalogue(vendor, self._actor)
+                kept[vendor] = {str(p["name"]): tuple(str(c) for c in p["covers"])
+                                for g in tree.get("groups", []) for p in g.get("permissions", [])
+                                if p.get("name") and p.get("covers")}
+            except ClientError as exc:
+                log.info("the %s catalogue could not be read for what its levels cover: %s", vendor, exc)
+            self._by_vendor[vendor] = kept.get(vendor, {})
+        return self._by_vendor[vendor]
+
+    def by(self, vendor: str | None, permission: str) -> tuple[str, ...]:
+        """Every permission a holder of `permission` at `vendor` also holds, in the
+        catalogue's order, the permission itself left out. () for an ordinary one."""
+        if not vendor:
+            return ()
+        levels = self._levels(vendor)
+        out: list[str] = []
+        seen, todo = {permission}, [permission]
+        while todo:
+            for name in levels.get(todo.pop(0), ()):
+                if name not in seen:
+                    seen.add(name)
+                    out.append(name)
+                    todo.append(name)
+        return tuple(out)
+
+
+def held_permissions(bab, agent_name: str, actor: str, *, covered: Covered | None = None) -> list[tuple[str, str]]:
+    """(vendor, permission) for every active grant the agent holds, and for every
+    permission a held level covers (`Covered`): an agent holding only a vendor's
+    `all` level earns what one holding each covered permission earns. A grant on
     an integration the permission service no longer lists counts for nothing.
     A grant on an MCP server connected by its address names that connection
     (`mcp:<id>`): each has a lane of its own. So does a grant on the Amplitude
-    connection of a second region (`amplitude:<id>`)."""
-    vendor_of = {i.get("integration"): connection_vendor(i.get("vendor"), i.get("integration"))
-                 for i in bab.integrations(actor)}
+    connection of a second region (`amplitude:<id>`). `covered` is the caller's
+    when it asks for many agents in one pass; without one the vendors this agent
+    holds something on are read for this call."""
+    rows = {i.get("integration"): i for i in bab.integrations(actor)}
+    covered = covered if covered is not None else Covered(bab, actor)
     held: list[tuple[str, str]] = []
     for g in bab.grants(agent_name, actor):
-        vendor = vendor_of.get(g.get("integration"))
-        if g.get("state", "active") == "active" and vendor and (str(vendor), str(g.get("permission") or "")) not in held:
-            held.append((str(vendor), str(g.get("permission") or "")))
+        row = rows.get(g.get("integration"))
+        vendor = connection_vendor(row.get("vendor"), row.get("integration")) if row is not None else None
+        if g.get("state", "active") != "active" or not vendor:
+            continue
+        permission = str(g.get("permission") or "")
+        for name in (permission, *covered.by(row.get("vendor"), permission)):
+            if (str(vendor), name) not in held:
+                held.append((str(vendor), name))
     return held
 
 
@@ -673,10 +738,12 @@ def lanes_of(held: list[tuple[str, str]], lanes: Lanes, *, own_code: bool = Fals
     return out
 
 
-def held_lanes(bab, agent_name: str, actor: str, *, lanes: Lanes, own_code: bool = False) -> list[Lane]:
+def held_lanes(bab, agent_name: str, actor: str, *, lanes: Lanes, own_code: bool = False,
+               covered: Covered | None = None) -> list[Lane]:
     """The lanes of every (vendor, permission) the agent holds an active grant
-    on. `own_code` adds the handlers kept to agents that run their own code."""
-    return lanes_of(held_permissions(bab, agent_name, actor), lanes, own_code=own_code)
+    on, a held level's covered permissions included (`held_permissions`).
+    `own_code` adds the handlers kept to agents that run their own code."""
+    return lanes_of(held_permissions(bab, agent_name, actor, covered=covered), lanes, own_code=own_code)
 
 
 def desired_allow(lanes: list[Lane]) -> set[str]:
@@ -808,7 +875,7 @@ HEAL_INTERVAL_S = 300.0
 
 
 def heal(clients, bab, agent_names: list[str], actor: str, *, lanes: Lanes,
-         own_code: frozenset[str] = frozenset()) -> list[str]:
+         own_code: frozenset[str] = frozenset(), covered: Covered | None = None) -> list[str]:
     """Set each agent's gateway grant back to what its permissions owe when
     something else has changed it, or the lanes have, and name the agents it
     set back. Only the gateway grant: the bundle allow list lives in the
@@ -818,11 +885,14 @@ def heal(clients, bab, agent_names: list[str], actor: str, *, lanes: Lanes,
     in the gateway's own file keeps it; one whose permissions open nothing
     any more (its handler left the cards) is set back like any other.
     `own_code` names the agents that run their team's own code, which the
-    same permissions open a little more for (`OWN_CODE`). Best effort: one
-    agent's failure never stops the rest."""
+    same permissions open a little more for (`OWN_CODE`). What a level covers
+    is read once per vendor for the whole pass (`covered`, the caller's when it
+    goes on to use it), never once per agent. Best effort: one agent's failure
+    never stops the rest."""
     admin = getattr(clients, "liminal_admin", None) if clients is not None else None
     if admin is None or bab is None:
         return []
+    covered = covered if covered is not None else Covered(bab, actor)
     try:
         live = {g.persona: g for g in admin.list_grants() if g.issuer == ISSUER}
     except ClientError as exc:
@@ -831,7 +901,7 @@ def heal(clients, bab, agent_names: list[str], actor: str, *, lanes: Lanes,
     healed: list[str] = []
     for name in agent_names:
         try:
-            held = held_permissions(bab, name, actor)
+            held = held_permissions(bab, name, actor, covered=covered)
             if not held:
                 continue
             existing = live.get(name)
@@ -880,7 +950,9 @@ def _heal_ready_agents(app) -> list[str]:
         except SQLAlchemyError as exc:  # another replica kept the same read a moment before
             session.rollback()
             log.info("the gateway cards were not kept this pass: %s", exc)
-    healed = heal(clients, bab, names, ROOM_ACTOR, lanes=lanes, own_code=own_code)
+    # One read of each vendor's catalogue for the pass: what its levels cover.
+    covered = Covered(bab, ROOM_ACTOR)
+    healed = heal(clients, bab, names, ROOM_ACTOR, lanes=lanes, own_code=own_code, covered=covered)
     # A grant that was short is also how a lane new to the cards shows up on an agent
     # that already held its vendor (AWS, 2026-11-13): the bundle has to admit the lane's
     # tools too, or the agent holds a permission it has no tool for. An agent whose
@@ -888,7 +960,7 @@ def _heal_ready_agents(app) -> list[str]:
     owed: set[str] = (getattr(app.state, "allow_owed", None) or set()) & set(names) | set(healed)
     for name in sorted(owed):
         try:
-            held = held_permissions(bab, name, ROOM_ACTOR)
+            held = held_permissions(bab, name, ROOM_ACTOR, covered=covered)
             if not held:
                 owed.discard(name)  # as `heal`: an agent holding nothing is left alone
                 continue
@@ -1021,6 +1093,7 @@ __all__ = [
     "TARGET_PERMISSION_LANES",
     "TARGET_TOOLED",
     "CardTool",
+    "Covered",
     "HandlerCard",
     "Lane",
     "Lanes",
