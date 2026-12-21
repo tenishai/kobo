@@ -16,6 +16,7 @@
   // section can be linked to.
   import { createQuery } from "@tanstack/svelte-query";
   import { ArrowLeft, ArrowRight, CaretDown, CaretLeft, CaretRight, Info } from "phosphor-svelte";
+  import ConnectAssistantCard from "../components/ConnectAssistantCard.svelte";
   import ErrorState from "../components/ErrorState.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import { errorMessage } from "../lib/api";
@@ -28,6 +29,9 @@
   let sections = $derived(guide.data?.sections ?? []);
   // A page that was renamed still opens from the link people were sent before.
   const FORMER_IDS: Record<string, string> = { "for-app-owners": "custom-app-mcp-access" };
+  // The section about a person's own assistant opens with where this room's
+  // server for assistants is, as the room itself answers it.
+  const ASSISTANT_SECTION = "from-your-own-assistant";
   // The hash names the section; an unknown or missing id opens the first.
   let wanted = $derived(FORMER_IDS[route.section ?? ""] ?? route.section);
   let current = $derived(
@@ -140,6 +144,10 @@
         <h1 id="guide-title">{current.title}</h1>
         <p class="guide__summary">{current.summary}</p>
       </header>
+
+      {#if current.id === ASSISTANT_SECTION}
+        <ConnectAssistantCard />
+      {/if}
 
       <div class="guide__prose">
         <!-- eslint-disable-next-line svelte/no-at-html-tags -- renderMarkdown escapes its input -->

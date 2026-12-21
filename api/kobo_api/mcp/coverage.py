@@ -269,6 +269,8 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/catalog/observability"): Reason.PLUMBING,
     ("GET", "/api/agents/{name}/knowledge/delivery/{sha}"): Reason.PLUMBING,
     ("GET", "/api/healthz"): Reason.PLUMBING,
+    # Where a person's assistant connects. One that can call a tool has already found it.
+    ("GET", "/api/mcp/connection"): Reason.PLUMBING,
     ("GET", "/api/org/status"): Reason.PLUMBING,
     # No page calls these three today. `kobo_get_agent_access` carries the
     # picker's tree as `vendors`, and `kobo_feed` reads the same conversations.

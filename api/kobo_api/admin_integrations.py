@@ -522,7 +522,9 @@ def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
 
     The room's address is the one a person's browser opens: the one its own
     sign-in names (`sign_in.room_url`), else the one it declares to the
-    outside (`mcp.issuer_base_url`). Only an https address makes a link."""
+    outside (`slack_relay_url`, else `mcp.issuer_base_url`, where that
+    address lived before it had a key of its own). Only an https address
+    makes a link."""
     serves = getattr(admin, "serves", None)
     if serves is None or not config.bab_url:
         return None
@@ -533,7 +535,11 @@ def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
         with session_factory() as session:
             return confirmed_signs(session)
 
-    room_url = (config.sign_in.room_url if config.sign_in_enabled else "") or config.mcp.issuer_base_url
+    room_url = (
+        (config.sign_in.room_url if config.sign_in_enabled else "")
+        or config.slack_relay_url
+        or config.mcp.issuer_base_url
+    )
     room_url = room_url.strip().rstrip("/")
     return Signing(carries=serves, github_org=config.github_org.strip(),
                    room_url=room_url if room_url.startswith("https://") else "", confirmed=confirmed,

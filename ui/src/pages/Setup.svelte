@@ -1,3 +1,11 @@
+<script module lang="ts">
+  // What the first finish offered, kept outside any one instance of the form:
+  // the Agents page shows the form only while the room has no model, so the
+  // instance that finished is gone the moment it succeeds, and the page
+  // `#/setup` picks the done state up from here.
+  let ready = $state<string[] | null>(null);
+</script>
+
 <script lang="ts">
   // The room's setup form: the one thing a new room needs before anyone can
   // make an agent is a model, so this asks where it comes from. There are
@@ -11,7 +19,12 @@
   // The Agents page shows this in place of an empty list while the room has
   // no model (`setupQuery`), and it is also its own page, `#/setup`, so an
   // admin can open it again to add a model.
+  //
+  // The first finish ends on a done state, on `#/setup`: the room is ready,
+  // one button goes on to the first agent, and under it is where the
+  // person's own assistant connects (`ConnectAssistantCard`).
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
+  import ConnectAssistantCard from "../components/ConnectAssistantCard.svelte";
   import ErrorState from "../components/ErrorState.svelte";
   import Skeleton from "../components/Skeleton.svelte";
   import { errorMessage, findSetupModels, finishSetup, lookForLocalModels, type SetupPlace } from "../lib/api";
@@ -150,9 +163,13 @@
         queryClient.invalidateQueries({ queryKey: ["catalog", "models"] }),
         queryClient.invalidateQueries({ queryKey: ["admin"] }),
       ]);
-      if (first) toast.success("Your room is ready", `${out.offered.join(", ")} can now run agents. Make your first one.`);
-      else toast.success("Model added", `${out.offered.join(", ")} can now run agents.`);
-      if (first || !setup.data?.admin_panel) navigate({ page: "dashboard" });
+      if (first) {
+        ready = out.offered;
+        navigate({ page: "setup" });
+        return;
+      }
+      toast.success("Model added", `${out.offered.join(", ")} can now run agents.`);
+      if (!setup.data?.admin_panel) navigate({ page: "dashboard" });
       else navigate({ page: "admin", pane: "models" });
     } catch (err) {
       problem = errorMessage(err, "The room could not finish. Try again.");
@@ -160,10 +177,22 @@
       busy = "";
     }
   }
+
+  function firstAgent(): void {
+    ready = null;
+    navigate({ page: "dashboard" });
+  }
 </script>
 
 <div class="setup">
-  {#if setup.isPending}
+  {#if ready}
+    <h1 class="setup__title">Your room is ready</h1>
+    <p class="setup__lead">{ready.join(", ")} can now run agents.</p>
+    <div>
+      <button type="button" class="btn btn--primary" onclick={firstAgent}>Make your first agent</button>
+    </div>
+    <ConnectAssistantCard />
+  {:else if setup.isPending}
     <Skeleton rows={4} />
   {:else if setup.isError}
     <ErrorState message={errorMessage(setup.error, "Couldn't load the setup form.")} onretry={() => setup.refetch()} />

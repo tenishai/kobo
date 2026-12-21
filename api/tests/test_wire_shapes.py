@@ -5215,6 +5215,7 @@ def test_render_org_yaml_golden_with_computed_defaults():
         "admin_groups": [],
         "admin_panel": False,
         "slack_relay": False,
+        "slack_relay_url": "",
         "logout_url": None,
         "gateway_config_repo": "",
         "gateway_namespace": "",
@@ -6487,3 +6488,88 @@ def test_a_long_task_is_trimmed_at_a_share_of_the_models_limit(tmp_path):
         "Set the room's long tasks to be trimmed at 65% of the model's limit",
         "Set clio's long tasks to be trimmed at 50% of the model's limit",
     ]
+
+
+def test_the_room_says_where_an_assistant_connects_in_each_mode(session_factory, config, monkeypatch):
+    """Wire shape: `GET /api/mcp/connection`, which the Getting started page
+    and the setup page show as a card. The mode, a sentence, and the address
+    with the one command when the caller can use them from where they are.
+    Nothing in it is a secret."""
+    import base64
+
+    from kobo_api.sign_in import mint_session, session_cookie_name
+
+    def answer(cfg: Config, *, base_url: str, headers: dict | None = None, cookies: dict | None = None, **more) -> dict:
+        client = TestClient(create_app(session_factory, config=cfg, **more), base_url=base_url)
+        for name, value in (cookies or {}).items():
+            client.cookies.set(name, value)
+        found = client.get("/api/mcp/connection", headers=headers)
+        assert found.status_code == 200, found.text
+        return found.json()
+
+    def with_command(mode: str, url: str, note: str) -> dict:
+        return {"mode": mode, "url": url, "command": f"claude mcp add --transport http kobo {url}", "note": note}
+
+    # A room nothing was said about, and one that turned the server off.
+    off = {"mode": "off", "note": "This room does not serve assistants. Whoever runs the room can turn that on."}
+    assert answer(config, base_url="http://localhost:8080") == off
+
+    # No sign-in: the address is the one the page was opened at, when that is this machine.
+    home = config.model_copy(update={"allow_unauthenticated": True, "home_person": "me@home.lan"})
+    local_note = "This room has no sign-in, so your assistant connects from this computer and acts as you."
+    assert answer(home, base_url="http://localhost:8080") == with_command(
+        "local", "http://localhost:8080/mcp", local_note
+    )
+    assert answer(home, base_url="http://127.0.0.1:8100") == with_command(
+        "local", "http://127.0.0.1:8100/mcp", local_note
+    )
+    assert answer(home, base_url="http://homeserver:8080") == {
+        "mode": "local",
+        "note": "This room has no sign-in, so it answers an assistant only on the computer it runs on. "
+                "Open the room there to see its address.",
+    }
+    assert answer(home.model_copy(update={"mcp": MCPConfig(enabled=False)}), base_url="http://localhost:8080") == off
+
+    # The room's own sign-in: the room's address.
+    monkeypatch.setenv("KOBO_SESSION_KEY", base64.b64encode(b"k" * 32).decode())
+    signed_in = Config.model_validate({
+        **config.model_dump(), "operators": ["boss@example.com"],
+        "sign_in": {"issuer": "https://id.example.com", "client_id": "room-client", "room_url": "https://room.example.com"},
+    })
+    session = {session_cookie_name(signed_in): mint_session(signed_in, "person@example.com")}
+    assert answer(signed_in, base_url="https://room.example.com", cookies=session) == with_command(
+        "session", "https://room.example.com/mcp",
+        "Your assistant opens a page of this room. Sign in if it asks, then press Allow.",
+    )
+
+    # Behind an identity proxy alone, asked for.
+    monkeypatch.setenv("KOBO_MCP_JWT_KEY", base64.b64encode(b"p" * 32).decode())
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = jwt.algorithms.ECAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+    jwk.update({"kid": "k1", "use": "sig", "alg": "ES256"})
+    now = int(time.time())
+    assertion = jwt.encode(
+        {"aud": "aud-1", "iss": IAP_ISSUER, "iat": now, "exp": now + 600, "sub": "s", "email": "person@example.com"},
+        private_key, algorithm="ES256", headers={"kid": "k1"},
+    )
+    behind = config.model_copy(update={
+        "iap_audience": "aud-1", "operators": ["boss@example.com"],
+        "mcp": MCPConfig(enabled=True, issuer_base_url="https://room.example.com"),
+    })
+    assert answer(
+        behind, base_url="https://room.example.com", headers={ASSERTION_HEADER: assertion},
+        iap_jwks_fetcher=lambda: {"keys": [jwk]},
+    ) == with_command(
+        "proxy", "https://room.example.com/mcp",
+        "Your assistant opens a page of this room behind your organisation's sign-in. Press Allow there.",
+    )
+
+    # A sign-in client of the room's own for assistants.
+    external = config.model_copy(update={"mcp": MCPConfig(
+        allow_without_iap=True, oauth_client_id="cid", workspace_domain="example.com",
+        issuer_base_url="https://kobo.example.org",
+    )})
+    assert answer(external, base_url="https://kobo.example.org") == with_command(
+        "external", "https://kobo.example.org/mcp",
+        "Your assistant sends you to your organisation's sign-in, then connects as you.",
+    )

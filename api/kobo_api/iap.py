@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import posixpath
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -197,12 +198,28 @@ class HttpsOnlyMiddleware(BaseHTTPMiddleware):
     it runs before any CORS middleware could add those headers, and the case
     is moot in practice once the load balancer's own redirect-to-https is in
     place, since a browser would never reach this app over plain http at all.
+
+    `plain_http_ok` names roots this room answers over plain http all the
+    same. Empty for every room but one: a room with no sign-in serves its
+    MCP server to its own machine only (`kobo_api.mcp.server.
+    local_transport_security` refuses every other `Host`), there is no
+    certificate on `localhost`, and a proxy on that machine in front of the
+    room reports `http` truthfully. `create_app` passes `("/mcp",)` for that
+    room and nothing for any other.
     """
+
+    def __init__(self, app: ASGIApp, *, plain_http_ok: tuple[str, ...] = ()):
+        super().__init__(app)
+        self._plain_http_ok = plain_http_ok
+
+    def _answers_plain_http(self, path: str) -> bool:
+        path = _normalize(path)
+        return any(path == p or path.startswith(p + "/") for p in self._plain_http_ok)
 
     async def dispatch(self, request: Request, call_next):
         if not _is_plain_http(request):
             return await call_next(request)
-        if not _requires_https(request.url.path):
+        if not _requires_https(request.url.path) or self._answers_plain_http(request.url.path):
             return await call_next(request)
 
         if request.method.upper() in _REDIRECTABLE_METHODS:
@@ -389,6 +406,55 @@ class IapMiddleware(BaseHTTPMiddleware):
 
         request.state.iap_email = claims.get("email")
         return await call_next(request)
+
+
+# This machine as a browser names it in an `Origin` header. The pattern is
+# also what the room's CORS layer allows in a room with no sign-in.
+LOOPBACK_ORIGIN = r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?"
+_LOOPBACK_ORIGIN = re.compile(LOOPBACK_ORIGIN)
+_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+NOT_FROM_THE_ROOM_BODY = {"error": "this request did not come from the room"}
+
+
+class OpenRoomOriginMiddleware(BaseHTTPMiddleware):
+    """A room with no sign-in (`Config.perimeter` false, said on purpose)
+    has no session to tell its own pages from a page on another site, so it
+    reads where a request that changes something says it came from. A
+    browser names the origin on every such request. One that names this
+    machine, or the very address this request arrived on (the room's own
+    page, opened at whatever name the room is reached by), goes on; one that
+    names anything else is refused. A request that names no origin is not a
+    page (a command-line client, another service) and goes on.
+
+    `/mcp` is left to the MCP transport, which holds a stricter list of its
+    own (`kobo_api.mcp.server.local_transport_security`). Registered by
+    `create_app` only for a room with no sign-in; a room with one checks the
+    origin against its own address in `SessionMiddleware`.
+    """
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method.upper() not in _CHANGING_METHODS:
+            return await call_next(request)
+        path = _normalize(request.url.path)
+        if path == "/mcp" or path.startswith("/mcp/"):
+            return await call_next(request)
+        origin = request.headers.get("origin")
+        if origin is None or _LOOPBACK_ORIGIN.fullmatch(origin) or self._own_address(request, origin):
+            return await call_next(request)
+        log.warning("refused a %s to %s from another origin", request.method, path)
+        return JSONResponse(NOT_FROM_THE_ROOM_BODY, status_code=403)
+
+    @staticmethod
+    def _own_address(request: Request, origin: str) -> bool:
+        scheme, sep, host = origin.partition("://")
+        if not sep or scheme not in ("http", "https") or not host:
+            return False
+        arrived_on = {
+            value.strip().lower()
+            for value in (request.headers.get("host"), request.headers.get("x-forwarded-host"))
+            if value
+        }
+        return host.lower() in arrived_on
 
 
 class HomePersonMiddleware(BaseHTTPMiddleware):

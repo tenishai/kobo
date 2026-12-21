@@ -14,6 +14,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
+import logging
+import re
 import time
 from urllib.parse import parse_qs, urlparse
 
@@ -45,14 +48,14 @@ from kobo_api.iap import (
     _is_exempt,
 )
 from kobo_api.main import create_app
-from kobo_api.mcp import audit, oauth_as, rate_limit
+from kobo_api.mcp import audit, identity, oauth_as, rate_limit
 from kobo_api.mcp import jwt as mcp_jwt
 from kobo_api.mcp import refresh_tokens as rt
 from kobo_api.mcp import server as mcp_server
 from kobo_api.mcp.jwt import ACCESS_TTL_S, mint, verify
 from kobo_api.mcp.refresh_tokens import consume, create_family
 from kobo_api.mcp.server import _KoboTokenVerifier
-from kobo_api.models import Base, MCPRefreshToken
+from kobo_api.models import Base, MCPRefreshToken, MCPToolCallLog
 from kobo_api.sign_in import OidcProvider, _safe_next
 from tests.fakes import FakeAgent, FakeCloud, FakeGitHub, FakeGojira, FakeKubectl
 
@@ -2527,3 +2530,541 @@ def test_the_mcp_sign_in_can_use_the_orgs_own_provider(session_factory__mcp_oaut
     fake_google.set_claims("c", {"email": "person@example.com", "email_verified": True})
     done = client.get("/oauth/callback", params={"code": "c", "state": asked["state_jwt"]})
     assert done.status_code == 302 and "code=" in done.headers["location"]
+
+
+# --- the MCP server knows a person the way the room does ---------------------
+
+HOME_PERSON = "me@home.lan"
+PROXY_PERSON = "named-by-proxy@example.com"
+SESSION_PERSON = "person@example.com"
+MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+INITIALIZE = {
+    "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "contract-test", "version": "0"},
+}
+
+
+def _rpc(client, method, params, *, headers=None):
+    return client.post(
+        "/mcp/", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+        headers={**MCP_HEADERS, **(headers or {})},
+    )
+
+
+def _whoami(client, *, headers=None) -> dict:
+    """Call the `kobo_whoami` tool over the wire and return what it answered."""
+    response = _rpc(client, "tools/call", {"name": "kobo_whoami", "arguments": {}}, headers=headers)
+    assert response.status_code == 200, response.text
+    answers = [line[len("data: "):] for line in response.text.splitlines() if line.startswith("data: ")]
+    return json.loads(json.loads(answers[-1])["result"]["content"][0]["text"])
+
+
+def _audited_as(session_factory) -> list[str]:
+    with session_factory() as session:
+        return [row.email for row in session.query(MCPToolCallLog).all()]
+
+
+def _asking(redirect_uri: str = CLAUDE_REDIRECT_URI, **changed) -> tuple[str, dict]:
+    """(verifier, the query an assistant sends a person's browser to the room with)."""
+    verifier, challenge = _pkce_pair()
+    return verifier, {
+        "response_type": "code", "client_id": identity.CLIENT_ID, "redirect_uri": redirect_uri,
+        "code_challenge": challenge, "code_challenge_method": "S256", "state": "client-state-1", **changed,
+    }
+
+
+def _form_value(page) -> str:
+    return re.search(r'name="consent" value="([^"]+)"', page.text).group(1)
+
+
+def _sign_in_and_open(client, provider, params):
+    """Sign in on the way to the consent page, as a browser with no session does."""
+    turned_away = client.get("/assistant/authorize", params=params)
+    assert turned_away.status_code == 302
+    wanted = parse_qs(urlparse(turned_away.headers["location"]).query)["next"][0]
+    back = _sign_in(client, provider, next_path=wanted)
+    assert back.status_code == 302 and back.headers["location"] == wanted
+    return client.get(back.headers["location"])
+
+
+def _token_for(client, location: str, verifier: str, redirect_uri: str = CLAUDE_REDIRECT_URI):
+    return client.post("/oauth/token", data={
+        "grant_type": "authorization_code", "code": _code_from_redirect(location), "code_verifier": verifier,
+        "redirect_uri": redirect_uri, "client_id": identity.CLIENT_ID,
+    })
+
+
+def _proxy_room(session_factory, config, monkeypatch, **mcp):
+    """A room behind an identity proxy alone that asked for its MCP server."""
+    monkeypatch.setenv("KOBO_MCP_JWT_KEY", base64.b64encode(b"p" * 32).decode())
+    private_key, jwk = _generate_jwk()
+    cfg = Config.model_validate({
+        **config.model_dump(), "iap_audience": AUDIENCE, "operators": ["boss@example.com"],
+        "mcp": {"enabled": True, "issuer_base_url": ROOM_URL, **mcp},
+    })
+    app = create_app(session_factory, config=cfg, iap_jwks_fetcher=_counting_fetcher({"keys": [jwk]}))
+    client = TestClient(app, base_url=ROOM_URL, follow_redirects=False)
+    return client, {ASSERTION_HEADER: _sign(private_key, email=PROXY_PERSON)}
+
+
+def _local_room(session_factory, tmp_path, **settings):
+    cfg = Config(workdir=tmp_path / "work", allow_unauthenticated=True, home_person=HOME_PERSON, **settings)
+    return TestClient(create_app(session_factory, config=cfg), base_url="http://localhost:8080", follow_redirects=False)
+
+
+def test_the_mcp_mode_follows_how_the_room_knows_a_person(monkeypatch):
+    """Gate (authentication): the first row that applies decides who a caller
+    of the MCP server is, and a room nothing was said about serves nobody."""
+    sign_in = {"issuer": PROVIDER_ISSUER, "client_id": SIGN_IN_CLIENT_ID, "room_url": ROOM_URL}
+    external = {"oauth_client_id": "cid", "workspace_domain": "example.com", "issuer_base_url": ROOM_URL}
+    proxy = {"enabled": True, "issuer_base_url": ROOM_URL}
+    key = {"KOBO_MCP_JWT_KEY": "c2V0"}
+    ops = ["boss@example.com"]
+    groups = [{"name": "SRE", "kind": "engineering", "okta_group": "sre"}]
+
+    def mode(environ=None, resolver=False, **settings):
+        return identity.mode(Config(**settings), environ or {}, resolver_configured=resolver)
+
+    # A config nobody wrote, as the suite builds it by the hundred.
+    assert mode() == "off"
+    # `enabled: false` wins over every way of being on.
+    assert mode(mcp={**external, "enabled": False}, iap_audience=AUDIENCE) == "off"
+    assert mode(mcp={"enabled": False}, sign_in=sign_in, operators=ops) == "off"
+    assert mode(mcp={"enabled": False}, allow_unauthenticated=True) == "off"
+    assert mode(key, mcp={**proxy, "enabled": False}, iap_audience=AUDIENCE) == "off"
+    # A sign-in client of the room's own for assistants: as before, whatever else is set.
+    assert mode(mcp=external, iap_audience=AUDIENCE) == "external"
+    assert mode(mcp=external, sign_in=sign_in, operators=ops) == "external"
+    # The room's own sign-in, once its regime has no problems.
+    assert mode(sign_in=sign_in, operators=ops) == "session"
+    assert mode(sign_in=sign_in, admin_groups=["SRE"], groups=groups, resolver=True) == "session"
+    assert mode(sign_in=sign_in, operators=ops, iap_audience=AUDIENCE) == "session"
+    assert mode(sign_in=sign_in) == "off"
+    assert mode(sign_in=sign_in, operators=ops, groups=groups, resolver=False) == "off"
+    # A room with its own sign-in is never handed to the proxy's row.
+    assert mode(key, sign_in=sign_in, iap_audience=AUDIENCE, mcp=proxy) == "off"
+    # Behind an identity proxy alone: asked for, with all of what it needs.
+    assert mode(key, iap_audience=AUDIENCE, mcp=proxy) == "proxy"
+    assert mode(key, mcp=proxy) == "off"
+    assert mode(key, iap_audience=AUDIENCE, mcp={"issuer_base_url": ROOM_URL}) == "off"
+    assert mode(key, iap_audience=AUDIENCE, mcp={"enabled": True}) == "off"
+    assert mode({}, iap_audience=AUDIENCE, mcp=proxy) == "off"
+    named = {**proxy, "jwt_key_env": "ROOM_OWN_MCP_KEY"}
+    assert mode(key, iap_audience=AUDIENCE, mcp=named) == "off"
+    assert mode({"ROOM_OWN_MCP_KEY": "c2V0"}, iap_audience=AUDIENCE, mcp=named) == "proxy"
+    # No sign-in, said on purpose, in the file or the environment.
+    assert mode(allow_unauthenticated=True) == "local"
+    assert mode({"KOBO_ALLOW_UNAUTHENTICATED": "1"}) == "local"
+    assert mode({"KOBO_ALLOW_UNAUTHENTICATED": "0"}) == "off"
+    # Asking for the server does not make a room with no way to know a person serve one.
+    assert mode(mcp={"enabled": True, "issuer_base_url": ROOM_URL}) == "off"
+
+
+def test_a_person_signed_in_to_the_room_allows_their_assistant_and_it_acts_as_them(
+    session_factory, sign_in_config
+):
+    """Gate (authentication): a room with its own sign-in is its own
+    authorization server with nothing more configured. A browser with no
+    session is sent to sign in and comes back; the page says who the person
+    is and what is asking; Allow mints a code for that person; the token it
+    buys is one the server verifies; and a tool call and its audit row carry
+    the person's address."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    cfg = client.app.state.config
+    assert client.app.state.mcp_mode == "session"
+    verifier, params = _asking()
+
+    with client:
+        documents = client.get("/.well-known/oauth-authorization-server").json()
+        assert documents["issuer"] == ROOM_URL
+        assert documents["authorization_endpoint"] == f"{ROOM_URL}/assistant/authorize"
+        assert documents["token_endpoint"] == f"{ROOM_URL}/oauth/token"
+        assert client.get("/.well-known/oauth-protected-resource/mcp").json() == {
+            "resource": f"{ROOM_URL}/mcp", "authorization_servers": [ROOM_URL],
+        }
+        registered = client.post("/oauth/register", json={"redirect_uris": [CLAUDE_REDIRECT_URI]})
+        assert registered.json()["client_id"] == "kobo-mcp"
+        # The sign-in through a client of the room's own is not this room's.
+        assert client.get("/oauth/authorize", params=params).status_code == 404
+        # No session: the decision is refused, and the page sends the browser to sign in.
+        assert client.post(
+            "/assistant/authorize", data={"consent": "x", "decision": "allow"}, headers={"origin": ROOM_URL}
+        ).status_code == 401
+        assert _rpc(client, "initialize", INITIALIZE).status_code == 401
+
+        page = _sign_in_and_open(client, provider, params)
+        assert page.status_code == 200
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert f"<strong>{SESSION_PERSON}</strong>" in page.text
+        assert "<strong>claude.ai</strong> is asking to use this room as you." in page.text
+        assert ">Allow</button>" in page.text and ">Cancel</button>" in page.text
+
+        allowed = client.post(
+            "/assistant/authorize", data={"consent": _form_value(page), "decision": "allow"},
+            headers={"origin": ROOM_URL},
+        )
+        assert allowed.status_code == 303
+        location = allowed.headers["location"]
+        assert location.startswith(f"{CLAUDE_REDIRECT_URI}?code=") and location.endswith("&state=client-state-1")
+
+        tokens = _token_for(client, location, verifier)
+        assert tokens.status_code == 200
+        access = tokens.json()["access_token"]
+        claims = verify(access, "access_token", "kobo-mcp", key=identity.signing_key_for(cfg))
+        assert claims["sub"] == SESSION_PERSON
+
+        bearer = {"Authorization": f"Bearer {access}"}
+        assert _rpc(client, "initialize", INITIALIZE, headers=bearer).status_code == 200
+        assert _whoami(client, headers=bearer)["email"] == SESSION_PERSON
+    assert _audited_as(session_factory) == [SESSION_PERSON]
+
+
+def test_the_decision_must_come_from_the_rooms_own_page_made_out_to_that_person(
+    session_factory, sign_in_config
+):
+    """Gate (authentication): Allow is a press on the room's own page by the
+    person it was shown to. A post that names no origin, a null one or
+    another site's mints nothing, and neither does a form value the room did
+    not sign or one made out to somebody else. Cancel tells the client no."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    cfg = client.app.state.config
+    _, params = _asking()
+    page = _sign_in_and_open(client, provider, params)
+    value = _form_value(page)
+
+    def decide(consent=value, decision="allow", **headers):
+        return client.post("/assistant/authorize", data={"consent": consent, "decision": decision}, headers=headers)
+
+    for refused in (decide(), decide(origin="null"), decide(origin="https://evil.example.net"),
+                    decide(origin=f"{ROOM_URL}.evil.example.net"), decide(origin="http://room.example.com")):
+        assert refused.status_code == 403 and "location" not in refused.headers
+
+    assert decide(consent="not-a-form-value", origin=ROOM_URL).status_code == 400
+    another = mint(
+        "consent", "someone-else@example.com", "kobo-mcp", 600, key=identity.signing_key_for(cfg),
+        code_challenge=params["code_challenge"], redirect_uri=CLAUDE_REDIRECT_URI, client_state="s",
+    )
+    assert decide(consent=another, origin=ROOM_URL).status_code == 403
+    # A session cookie is not a form value, though the room signed both.
+    cookie = client.cookies.get("__Host-kobo-session")
+    assert cookie and decide(consent=cookie, origin=ROOM_URL).status_code == 400
+
+    cancelled = decide(decision="cancel", origin=ROOM_URL)
+    assert cancelled.status_code == 303
+    assert cancelled.headers["location"] == f"{CLAUDE_REDIRECT_URI}?error=access_denied&state=client-state-1"
+
+
+def test_a_person_the_directory_no_longer_has_cannot_allow_an_assistant(session_factory, sign_in_config):
+    """Gate (authentication): a session is checked against the directory about
+    once an hour, so the page asks again at the moment of the decision. A
+    person who has gone since they signed in mints nothing."""
+    directory = _Directory(True)
+    client, provider = _signed_in_room(session_factory, sign_in_config, directory=directory)
+    page = _sign_in_and_open(client, provider, _asking()[1])
+    directory.answer = False
+
+    refused = client.post(
+        "/assistant/authorize", data={"consent": _form_value(page), "decision": "allow"},
+        headers={"origin": ROOM_URL},
+    )
+    assert refused.status_code == 403 and "location" not in refused.headers
+
+
+def test_an_assistant_is_sent_back_only_where_the_room_allows(session_factory, sign_in_config):
+    """Gate (authentication): the code goes to an address the room's settings
+    list, or to an app on the person's own machine, and nowhere else. The
+    list is exact: no other host, no other scheme, no user name in front."""
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    page = _sign_in_and_open(client, provider, _asking()[1])
+    assert page.status_code == 200
+
+    for elsewhere in (
+        "https://evil.example.net/api/mcp/auth_callback",
+        "https://claude.ai.evil.example.net/api/mcp/auth_callback",
+        "https://claude.ai@evil.example.net/api/mcp/auth_callback",
+        "https://claude.ai/somewhere/else",
+        "http://claude.ai/api/mcp/auth_callback",
+        "https://claude.ai:8443/api/mcp/auth_callback",
+        "https://claude.ai/api/mcp/auth_callback#fragment",
+        "http://localhost.evil.example.net/cb",
+        "http://user@localhost:3334/cb",
+        "http://localhost:3334/cb#fragment",
+        "file://localhost/etc/passwd",
+        "",
+    ):
+        refused = client.get("/assistant/authorize", params=_asking(elsewhere)[1])
+        assert refused.status_code == 400 and "consent" not in refused.text, elsewhere
+        assert client.post("/oauth/register", json={"redirect_uris": [elsewhere]}).status_code == 400, elsewhere
+
+    for own_machine in ("http://localhost:3334/cb", "http://127.0.0.1:51000/callback", "http://[::1]:8123/cb"):
+        local = client.get("/assistant/authorize", params=_asking(own_machine)[1])
+        assert local.status_code == 200, own_machine
+        assert "<strong>An app on this computer</strong> is asking to use this room as you." in local.text
+
+    # What the room's settings add is allowed, as exactly as the default is.
+    listed = sign_in_config.model_copy(update={"mcp": MCPConfig(redirect_hosts=["assistant.example.com"])})
+    assert identity.redirect_allowed(listed, "https://assistant.example.com/any/path?x=1")
+    assert not identity.redirect_allowed(listed, "https://sub.assistant.example.com/any/path")
+    assert not identity.redirect_allowed(listed, "http://assistant.example.com/any/path")
+    assert not identity.redirect_allowed(listed, "https://assistant.example.com:8443/any/path")
+    assert not identity.redirect_allowed(listed, CLAUDE_REDIRECT_URI)
+    for entry in ("https://assistant.example.com", "*.example.com", "user@assistant.example.com",
+                  "assistant.example.com/cb?x=1", "Assistant.example.com", "assistant.example.com:99999", ""):
+        with pytest.raises(ValidationError):
+            MCPConfig(redirect_hosts=[entry])
+
+
+def test_a_session_cookie_is_not_an_mcp_token_and_an_mcp_token_is_not_a_session(
+    session_factory, sign_in_config, monkeypatch
+):
+    """Gate (authentication): the room signs both, and neither stands in for
+    the other. The MCP key is derived from the session key under a label of
+    its own, and where a room sets the two keys to one value the audience
+    and the type still keep them apart."""
+    from kobo_api import sign_in
+
+    session_key = base64.b64decode(base64.b64encode(b"k" * 32))
+    assert identity.signing_key_for(sign_in_config) == identity.derived_key(session_key)
+    assert identity.signing_key_for(sign_in_config) != session_key
+    assert identity.CLIENT_ID != sign_in._AUDIENCE
+
+    def both_ways():
+        client, provider = _signed_in_room(session_factory, sign_in_config)
+        cfg = client.app.state.config
+        with client:
+            assert _sign_in(client, provider).status_code == 302
+            cookie = client.cookies.get("__Host-kobo-session")
+            assert client.get("/api/whoami").json()["email"] == SESSION_PERSON
+            as_token = _rpc(client, "initialize", INITIALIZE, headers={"Authorization": f"Bearer {cookie}"})
+            assert as_token.status_code == 401
+
+            access = mint("access_token", SESSION_PERSON, "kobo-mcp", 900, key=identity.signing_key_for(cfg), scope="mcp")
+            good = _rpc(client, "initialize", INITIALIZE, headers={"Authorization": f"Bearer {access}"})
+            assert good.status_code == 200
+            client.cookies.clear()
+            client.cookies.set("__Host-kobo-session", access, domain="room.example.com", path="/")
+            assert client.get("/api/whoami").status_code == 401
+
+    both_ways()
+    # One key for both, which a room may set: the audience and the type remain.
+    monkeypatch.setenv("KOBO_MCP_JWT_KEY", base64.b64encode(b"k" * 32).decode())
+    assert identity.signing_key_for(sign_in_config) == session_key
+    both_ways()
+
+
+def test_a_restart_signs_no_assistant_out_and_every_replica_agrees(session_factory, sign_in_config, monkeypatch):
+    """Integrity: a room with its own sign-in stores no MCP key. The key comes
+    from the session key every replica already holds, so a token one process
+    minted is good in another, and in the same one after it restarts."""
+    first, _ = _signed_in_room(session_factory, sign_in_config)
+    access = mint(
+        "access_token", SESSION_PERSON, "kobo-mcp", 900,
+        key=identity.signing_key_for(first.app.state.config), scope="mcp",
+    )
+    # A new process: nothing kept in memory, the same environment.
+    monkeypatch.setattr(mcp_jwt, "_ephemeral_key", None)
+    second, _ = _signed_in_room(session_factory, sign_in_config)
+    with second:
+        again = _rpc(second, "initialize", INITIALIZE, headers={"Authorization": f"Bearer {access}"})
+    assert again.status_code == 200
+
+
+def test_a_room_whose_sign_in_has_problems_serves_no_assistant_and_says_why(
+    session_factory, sign_in_config, caplog
+):
+    """Gate (authentication): the server comes on by itself only where the
+    room's own regime is sound. People who sign in to a room with no
+    operators and no admin groups get no MCP server, and one log line says
+    so; `mcp.enabled: false` turns it off in a room that would serve one."""
+    no_admins = sign_in_config.model_copy(update={"operators": []})
+    with caplog.at_level(logging.INFO, logger="kobo_api.mcp.identity"):
+        client, _ = _signed_in_room(session_factory, no_admins)
+    said = [r for r in caplog.records if r.name == "kobo_api.mcp.identity"]
+    assert len(said) == 1 and said[0].levelno == logging.WARNING
+    assert "mcp: off" in said[0].getMessage() and "operators and admin_groups are both empty" in said[0].getMessage()
+
+    turned_off = sign_in_config.model_copy(update={"mcp": MCPConfig(enabled=False)})
+    off, _ = _signed_in_room(session_factory, turned_off)
+    for room in (client, off):
+        assert room.app.state.mcp_mode == "off"
+        with room:
+            assert _rpc(room, "initialize", INITIALIZE).status_code == 404
+            assert room.get("/.well-known/oauth-authorization-server").status_code == 404
+            assert room.post("/oauth/token", data={"grant_type": "refresh_token"}).status_code == 404
+        mounted = {getattr(route, "path", "") for route in room.app.routes}
+        assert not {p for p in mounted if p.startswith(("/mcp", "/oauth", "/assistant", "/.well-known"))}
+
+
+def test_behind_an_identity_proxy_the_person_the_proxy_names_allows_their_assistant(
+    session_factory, config, monkeypatch
+):
+    """Gate (authentication): a room behind an identity proxy alone serves
+    assistants when it is asked to, and the person is the one the proxy
+    names at the consent page. Without the proxy's word there is no page;
+    a decision posted from another site mints nothing."""
+    client, proxied = _proxy_room(session_factory, config, monkeypatch)
+    assert client.app.state.mcp_mode == "proxy"
+    verifier, params = _asking()
+
+    with client:
+        assert client.get("/assistant/authorize", params=params).status_code == 401
+        page = client.get("/assistant/authorize", params=params, headers=proxied)
+        assert page.status_code == 200 and f"<strong>{PROXY_PERSON}</strong>" in page.text
+        value = _form_value(page)
+
+        def decide(**headers):
+            return client.post(
+                "/assistant/authorize", data={"consent": value, "decision": "allow"}, headers=headers
+            )
+
+        assert decide(origin=ROOM_URL).status_code == 401
+        assert decide(**proxied).status_code == 403
+        assert decide(**proxied, origin="https://evil.example.net").status_code == 403
+        allowed = decide(**proxied, origin=ROOM_URL)
+        assert allowed.status_code == 303
+
+        tokens = _token_for(client, allowed.headers["location"], verifier)
+        assert tokens.status_code == 200
+        bearer = {"Authorization": f"Bearer {tokens.json()['access_token']}"}
+        # The server's own paths carry no word from the proxy: the token is the identity.
+        assert _whoami(client, headers=bearer)["email"] == PROXY_PERSON
+    assert _audited_as(session_factory) == [PROXY_PERSON]
+
+
+def test_a_room_with_no_sign_in_serves_its_mcp_server_to_its_own_machine_only(session_factory, tmp_path):
+    """Gate (authentication): a room with no sign-in has no token to ask for,
+    so what it checks is where a request says it is going and where it says
+    it came from. This machine, by any of its names and on any port, is
+    answered, plain http included; any other host is refused, and so is a
+    page on another site. The list comes from nothing in the room's
+    settings: an address the room declares to the outside is not on it."""
+    client = _local_room(
+        session_factory, tmp_path,
+        slack_relay_url="https://slack.example.org", mcp=MCPConfig(issuer_base_url="https://public.example.org"),
+    )
+    assert client.app.state.mcp_mode == "local"
+
+    def initialize(**headers):
+        return _rpc(client, "initialize", INITIALIZE, headers=headers).status_code
+
+    with client:
+        # A command-line client names no origin; a packaged install's proxy says plain http.
+        assert initialize() == 200
+        assert initialize(**{"host": "localhost:8080", "x-forwarded-proto": "http"}) == 200
+        for own in ("localhost", "127.0.0.1", "127.0.0.1:9000", "[::1]:8080"):
+            assert initialize(host=own) == 200, own
+        assert initialize(origin="http://localhost:5173") == 200
+
+        for other in ("public.example.org", "slack.example.org", "kobo.internal:8080", "localhost.evil.example.net",
+                      "192.168.1.20:8080"):
+            assert initialize(host=other) == 421, other
+        for elsewhere in ("https://evil.example.net", "https://public.example.org", "null",
+                          "http://localhost.evil.example.net"):
+            assert initialize(origin=elsewhere) == 403, elsewhere
+
+        assert _whoami(client)["email"] == HOME_PERSON
+    assert _audited_as(session_factory) == [HOME_PERSON]
+
+    # No token, so nothing to get one from.
+    mounted = {getattr(route, "path", "") for route in client.app.routes}
+    assert not {p for p in mounted if p.startswith(("/oauth", "/assistant", "/.well-known"))}
+    assert client.post("/oauth/token", data={"grant_type": "refresh_token"}).status_code == 404
+
+
+def test_only_a_room_with_no_sign_in_answers_its_mcp_server_over_plain_http(
+    session_factory, sign_in_config, tmp_path
+):
+    """Gate (authentication): the https guard stands for every room that
+    mints tokens. The one root it lets through, in the one room that has no
+    token to protect, is `/mcp`."""
+    signed_in, _ = _signed_in_room(session_factory, sign_in_config)
+    with signed_in:
+        refused = _rpc(signed_in, "initialize", INITIALIZE, headers=HTTP_PROTO)
+    assert refused.status_code == 400 and refused.json() == HTTPS_REQUIRED_BODY
+
+    local = _local_room(session_factory, tmp_path)
+    with local:
+        assert _rpc(local, "initialize", INITIALIZE, headers=HTTP_PROTO).status_code == 200
+        # Only that root: the others have nothing to serve in this room and stay guarded.
+        assert local.post("/oauth/token", headers=HTTP_PROTO).status_code == 400
+        assert local.post("/slack/relay/x", headers=HTTP_PROTO).status_code == 400
+
+
+def test_a_page_on_another_site_cannot_change_a_room_with_no_sign_in(session_factory, tmp_path, client):
+    """Gate (authentication): a room with no sign-in trusts every caller, so
+    it reads where a request that changes something came from. Its own
+    pages, a page on this machine and a client that is not a page go on; a
+    page on another site is refused, and may not read the room either."""
+    room = _local_room(session_factory, tmp_path)
+
+    def change(**headers):
+        return room.post("/api/catalogs/refresh", headers=headers).status_code
+
+    assert change(origin="https://evil.example.net") == 403
+    assert change(origin="null") == 403
+    assert change(origin="http://localhost.evil.example.net") == 403
+    for own in ({}, {"origin": "http://localhost:8080"}, {"origin": "http://localhost:5173"},
+                {"origin": "http://homeserver:8080", "host": "homeserver:8080"},
+                {"origin": "https://room.example.net", "host": "kobo:8100", "x-forwarded-host": "room.example.net"}):
+        assert change(**own) != 403, own
+    assert room.get("/api/agents", headers={"origin": "https://evil.example.net"}).status_code == 200
+
+    def may_read(origin: str) -> bool:
+        asked = room.options("/api/agents", headers={"origin": origin, "access-control-request-method": "GET"})
+        return asked.headers.get("access-control-allow-origin") == origin
+
+    assert may_read("http://localhost:5173") and may_read("http://127.0.0.1:8080")
+    assert not may_read("https://evil.example.net") and not may_read("http://localhost.evil.example.net")
+    answered = room.get("/api/agents", headers={"origin": "https://evil.example.net"})
+    assert "access-control-allow-origin" not in answered.headers
+
+    # A room nothing was said about (every other test's room) is as it was.
+    assert client.post("/api/catalogs/refresh", headers={"origin": "https://evil.example.net"}).status_code != 403
+
+
+def test_the_token_and_registration_routes_have_a_speed_bump(client__mcp_oauth):
+    """Gate (authentication): anyone can post to the two routes, so each
+    address gets so many posts a minute and then a 429; another address is
+    not counted against the first."""
+    def register(address: str):
+        return client__mcp_oauth.post(
+            "/oauth/register", json={"redirect_uris": []}, headers={"x-forwarded-for": address}
+        ).status_code
+
+    assert [register("203.0.113.5") for _ in range(oauth_as.REGISTER_LIMIT)] == [200] * oauth_as.REGISTER_LIMIT
+    assert register("203.0.113.5") == 429
+    assert register("203.0.113.6") == 200
+
+    def token(address: str):
+        return client__mcp_oauth.post(
+            "/oauth/token", data={"grant_type": "nothing"}, headers={"x-forwarded-for": address}
+        ).status_code
+
+    assert {token("203.0.113.5") for _ in range(oauth_as.TOKEN_LIMIT)} == {400}
+    assert token("203.0.113.5") == 429
+
+
+def test_slack_is_given_the_address_named_for_it_before_the_mcp_one(tmp_path):
+    """Wire shape: the address Slack reaches the room at has a key of its own.
+    A room that named it under the MCP server's address before the key
+    existed changes nothing; one that sets the new key is read from there."""
+    from types import SimpleNamespace
+
+    from kobo_api import admin_integrations, slack_relay
+    from kobo_api.org import ORG_KEYS
+
+    asked_on = SimpleNamespace(base_url="http://localhost:8100/")
+    old = Config(mcp=MCPConfig(issuer_base_url="https://mcp.example.org"))
+    new = Config(mcp=MCPConfig(issuer_base_url="https://mcp.example.org"), slack_relay_url="https://slack.example.org/")
+    assert slack_relay.public_base_url(asked_on, old) == "https://mcp.example.org"
+    assert slack_relay.public_base_url(asked_on, new) == "https://slack.example.org"
+    assert slack_relay.public_base_url(asked_on, Config()) == "http://localhost:8100"
+
+    gateway = SimpleNamespace(serves=lambda: set())
+
+    def link(cfg: Config) -> str:
+        return admin_integrations.signing_for(cfg.model_copy(update={"bab_url": "http://bab:8080"}), gateway).room_url
+
+    assert link(old) == "https://mcp.example.org" and link(new) == "https://slack.example.org"
+    assert "slack_relay_url" in ORG_KEYS
+    with pytest.raises(ValidationError):
+        Config(slack_relay_url="http://slack.example.org")

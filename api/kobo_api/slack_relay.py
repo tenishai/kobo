@@ -134,13 +134,14 @@ def new_relay_secret() -> str:
 
 
 def public_base_url(request: Request, cfg: Config) -> str:
-    """The room's address as the world sees it: the OAuth issuer the room
-    already declares (`mcp.issuer_base_url`), else the request's own base.
-    The same rule `kobo_api.mcp.oauth_as` uses for its Google redirect, so
-    the relay URL and the install callback are on the one host the identity
-    proxy leaves open."""
-    if cfg.mcp.issuer_base_url:
-        return cfg.mcp.issuer_base_url.rstrip("/")
+    """The room's address as Slack reaches it: `slack_relay_url`, else the
+    address the room declares to the outside for its MCP server
+    (`mcp.issuer_base_url`, where this address lived before it had a key of
+    its own), else the request's own base. The relay URL and the install
+    callback are on the one host the identity proxy leaves open."""
+    declared = cfg.slack_relay_url or cfg.mcp.issuer_base_url
+    if declared:
+        return declared.rstrip("/")
     return str(request.base_url).rstrip("/")
 
 

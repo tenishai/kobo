@@ -1,8 +1,10 @@
 """Mounts kobo's MCP surface onto the real app (MCP server arc, Task 9):
 the `/mcp` streamable-HTTP sub-app and the `/oauth` + `/.well-known` AS
-router built by Tasks 4-8, flag-gated on `config.mcp_enabled`, plus the
-one piece of ASGI plumbing that makes a MOUNTED FastMCP app actually work:
-its session manager's lifespan.
+router built by Tasks 4-8, gated on the room's mode
+(`kobo_api.mcp.identity`: how the room knows a person decides whether the
+server is on and which sign-in it carries), plus the one piece of ASGI
+plumbing that makes a MOUNTED FastMCP app actually work: its session
+manager's lifespan.
 
 **Why `mount_mcp` alone isn't enough -- the lifespan gotcha, verified
 against the installed SDK, not just the design doc's prose.**
@@ -75,8 +77,9 @@ they were handed exists). So by the time `mcp_lifespan` actually executes,
 nothing yet to capture.
 
 **Why this is byte-identical for a flag-off room.** `mount_mcp` returns
-`False` without ever setting `app.state.mcp_asgi_app` when `config.
-mcp_enabled` is `False` (the default) -- the deferred-import branch below.
+`False` without ever setting `app.state.mcp_asgi_app` when the room's mode
+is `off` (what a default `Config()` reads as) -- the deferred-import branch
+below.
 `mcp_lifespan` then finds nothing on `app.state` and immediately `yield`s
 with no side effect at all: no task group, no sub-app, nothing entered.
 A FastAPI app already runs an ASGI lifespan handshake even with NO
@@ -107,12 +110,15 @@ from typing import Any
 
 from fastapi.responses import RedirectResponse
 
+from kobo_api.mcp import identity
+
 
 def mount_mcp(app: Any) -> bool:
-    """Wires kobo's MCP surface onto `app` iff `app.state.config.mcp_
-    enabled`. Returns whether it did.
+    """Wires kobo's MCP surface onto `app` unless the room's mode
+    (`identity.mode_of`, settled by `create_app`) is `off`. Returns whether
+    it did.
 
-    Flag off (the default -- `config.mcp.oauth_client_id` unset): returns
+    Off (what a default `Config()` reads as): returns
     `False` immediately, having imported nothing beyond this module's own
     top-level imports (plain FastAPI/Starlette pieces the rest of `kobo_
     api.main` already imports anyway). In particular, `kobo_api.mcp.
@@ -124,10 +130,15 @@ def mount_mcp(app: Any) -> bool:
     MCP pays nothing for it: no extra import time, no extra memory, no
     extra attack surface from a dependency it never asked to run.
 
-    Flag on: mounts the OAuth AS router (`kobo_api.mcp.oauth_as.router`,
-    Task 4's `/oauth/*` + `/.well-known/*` routes) directly onto `app`
-    (same origin, no separate app needed -- the design's ingress split
-    happens at the load balancer, not here); builds the real MCP server
+    On: mounts the sign-in the mode carries directly onto `app` (same
+    origin, no separate app needed -- the design's ingress split happens at
+    the load balancer, not here). `external`: the OAuth AS router
+    (`kobo_api.mcp.oauth_as.router`, Task 4's `/oauth/*` + `/.well-known/*`
+    routes). `session` and `proxy`: the same server's token half
+    (`oauth_as.token_router`) and the room's consent page
+    (`kobo_api.mcp.consent`) in place of the sign-in. `local`: no OAuth
+    route at all, and every request is the room's home person's
+    (`identity.LocalCaller`). Then, in every mode: builds the real MCP server
     (`kobo_api.mcp.server.build_mcp_server`, Tasks 6-8's tools + audit +
     token verifier); gets its streamable-HTTP ASGI app; stashes that ASGI
     app on `app.state.mcp_asgi_app` (the ONE thing `mcp_lifespan` below
@@ -135,19 +146,25 @@ def mount_mcp(app: Any) -> bool:
     state holder rather than a closure); mounts it at `/mcp`; and adds the
     bare-`/mcp` 308 redirect route (also documented at length above).
     """
-    config = app.state.config
-    if not config.mcp_enabled:
+    mode = identity.mode_of(app)
+    if mode == identity.OFF:
         return False
 
     from kobo_api.mcp import oauth_as
     from kobo_api.mcp.server import build_mcp_server
 
-    app.include_router(oauth_as.router)
+    if mode == identity.EXTERNAL:
+        app.include_router(oauth_as.router)
+    elif mode in identity.OWN_MODES:
+        from kobo_api.mcp import consent
+
+        app.include_router(oauth_as.token_router)
+        app.include_router(consent.router)
 
     mcp = build_mcp_server(app)
     mcp_asgi_app = mcp.streamable_http_app()
     app.state.mcp_asgi_app = mcp_asgi_app
-    app.mount("/mcp", mcp_asgi_app)
+    app.mount("/mcp", identity.LocalCaller(mcp_asgi_app, app) if mode == identity.LOCAL else mcp_asgi_app)
 
     @app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
     def _redirect_bare_mcp_to_trailing_slash() -> RedirectResponse:

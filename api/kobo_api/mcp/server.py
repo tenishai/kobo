@@ -71,8 +71,8 @@ from mcp.server.fastmcp.server import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from kobo_api.config import Config
-from kobo_api.mcp import audit
-from kobo_api.mcp.jwt import TokenError, signing_key, verify
+from kobo_api.mcp import audit, identity
+from kobo_api.mcp.jwt import TokenError, verify
 from kobo_api.mcp.refresh_tokens import email_revoked_at
 
 
@@ -115,13 +115,14 @@ class _KoboTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         cfg: Config = self._app.state.config
         try:
-            # The key the authorization server signed with (`oauth_as._key`):
-            # a room that names its own key variable must verify with it too.
+            # The key and audience the authorization server signed with
+            # (`identity`, which `oauth_as` reads too): a room that names its
+            # own key variable, or derives its key, must verify with the same.
             claims = verify(
                 token,
                 "access_token",
-                aud=cfg.mcp.oauth_client_id,
-                key=signing_key(cfg.mcp.jwt_key_env),
+                aud=identity.client_id(cfg),
+                key=identity.signing_key_for(cfg),
             )
         except TokenError:
             return None
@@ -134,7 +135,7 @@ class _KoboTokenVerifier(TokenVerifier):
 
         return _KoboAccessToken(
             token=token,
-            client_id=cfg.mcp.oauth_client_id,
+            client_id=identity.client_id(cfg),
             scopes=[],
             expires_at=claims.get("exp"),
             subject=email,
@@ -179,27 +180,16 @@ def forget_revocation_cache() -> None:
 
 
 def get_user_email(ctx: Any) -> str:
-    """THE one place any MCP tool reads its caller's verified email:
-    `ctx.request_context.request.user.access_token.user_email` -- see this
-    module's own docstring for exactly why that chain is what 1.29 hands a
-    tool. A defensive `getattr` chain, not a straight-line attribute
-    access, on purpose: a malformed or stubbed `ctx` (a test double, SDK
-    version drift) must never raise here and crash a tool call before the
-    tool itself even runs -- it resolves to `""`, the same "caller
-    unknown" value a genuinely unauthenticated request would produce.
-
-    `kobo_api.mcp.audit._email_from_ctx` holds its OWN private copy of
-    this exact chain, deliberately -- Task 6 shipped before this module
-    existed, and the two are kept independently defensive rather than one
-    importing the other, so a change to either one can never silently
-    regress the other's fail-open-to-empty-string safety net.
+    """The name every MCP tool reads its caller by. The reading itself is
+    `kobo_api.mcp.identity.caller`, which the audit layer reads too, so a
+    tool and its audit row always name the same person: the verified email
+    at `ctx.request_context.request.user.access_token.user_email` (see this
+    module's own docstring for why that chain is what the SDK hands a
+    tool), or the room's home person in a room with no sign-in. Never
+    raises: a malformed or stubbed `ctx` resolves to `""`, the same "caller
+    unknown" value a request with no identity would produce.
     """
-    request_context = getattr(ctx, "request_context", None)
-    request = getattr(request_context, "request", None)
-    user = getattr(request, "user", None)
-    access_token = getattr(user, "access_token", None)
-    email = getattr(access_token, "user_email", None)
-    return email or ""
+    return identity.caller(ctx)
 
 
 def _transport_security_for(issuer_base_url: str) -> TransportSecuritySettings | None:
@@ -260,6 +250,28 @@ def _transport_security_for(issuer_base_url: str) -> TransportSecuritySettings |
     )
 
 
+def local_transport_security() -> TransportSecuritySettings:
+    """What a room with no sign-in answers its MCP server on: this machine,
+    by the three names a client can call it, bare and with any port. Any
+    other `Host` is refused with a 421 and any other `Origin` with a 403,
+    before a tool is reached; a request with no `Origin` at all (a
+    command-line client) passes. The list is built from nothing in the
+    room's settings: no address a room declares to the outside is ever on
+    it, so a room with no sign-in serves assistants on its own machine only.
+    """
+    names = identity.LOOPBACK_HOSTS
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[entry for name in names for entry in (name, f"{name}:*")],
+        allowed_origins=[
+            entry
+            for scheme in ("http", "https")
+            for name in names
+            for entry in (f"{scheme}://{name}", f"{scheme}://{name}:*")
+        ],
+    )
+
+
 def build_mcp_server(app: Any) -> FastMCP:
     """Constructs kobo's MCP server: stateless streamable-HTTP FastMCP
     (`stateless_http=True`, `streamable_http_path="/"` -- the mounting
@@ -291,19 +303,30 @@ def build_mcp_server(app: Any) -> FastMCP:
 
     cfg: Config = app.state.config
 
-    mcp = FastMCP(
-        name="kobo",
-        stateless_http=True,
-        streamable_http_path="/",
-        token_verifier=_KoboTokenVerifier(app),
-        auth=AuthSettings(
-            issuer_url=AnyHttpUrl(cfg.mcp.issuer_base_url),
-            resource_server_url=AnyHttpUrl(
-                f"{cfg.mcp.issuer_base_url.rstrip('/')}/mcp"
+    if identity.mode_of(app) == identity.LOCAL:
+        # A room with no sign-in: no token to verify, so no auth layer at
+        # all. Who the caller is rides on the request (`identity.LocalCaller`,
+        # added where this app is mounted), and the transport refuses every
+        # address but this machine's.
+        mcp = FastMCP(
+            name="kobo",
+            stateless_http=True,
+            streamable_http_path="/",
+            transport_security=local_transport_security(),
+        )
+    else:
+        base = identity.base_url(cfg)
+        mcp = FastMCP(
+            name="kobo",
+            stateless_http=True,
+            streamable_http_path="/",
+            token_verifier=_KoboTokenVerifier(app),
+            auth=AuthSettings(
+                issuer_url=AnyHttpUrl(base),
+                resource_server_url=AnyHttpUrl(f"{base.rstrip('/')}/mcp"),
             ),
-        ),
-        transport_security=_transport_security_for(cfg.mcp.issuer_base_url),
-    )
+            transport_security=_transport_security_for(base),
+        )
 
     audit.configure(app.state.session_factory)
 

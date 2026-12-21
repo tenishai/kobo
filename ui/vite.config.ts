@@ -15,6 +15,9 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": "http://127.0.0.1:8100",
+      // The room's server for assistants, so the address the Getting started
+      // page shows from here (this dev server's own) is one that answers.
+      "/mcp": "http://127.0.0.1:8100",
     },
   },
   test: {

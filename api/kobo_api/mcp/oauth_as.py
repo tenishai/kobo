@@ -70,15 +70,27 @@ endpoint paths and the Google callback `redirect_uri` falls back to the
 incoming request's own base URL -- both fine for local dev/tests,
 neither sufficient for a real deployment.
 
-**Redirect allowlist.** Exactly `https://claude.ai/api/mcp/auth_callback`,
-or any URL whose host is `localhost`/`127.0.0.1` (any port, http or
-https). Checked at `/oauth/authorize` AND again at `/oauth/token`: the
+**Redirect allowlist.** An https address `config.mcp.redirect_hosts` lists
+(by default the one assistant callback a room allowed before the list
+existed), or any URL whose host is this machine (`localhost`, `127.0.0.1`,
+`[::1]`, any port, http or https): `kobo_api.mcp.identity.redirect_allowed`.
+Checked at `/oauth/authorize` AND again at `/oauth/token`: the
 value travels inside the signed `state` -> `authorization_code` JWT
 chain (so it can't be forged in transit), but the token endpoint
 re-validates the embedded value against the allowlist independently
 rather than simply trusting a value that already passed through a JWT
 once -- defense in depth against this module's own future edits, not
 against the client.
+
+**Two routers.** `token_router` is what every room that mints tokens
+serves: the two well-known documents, `/oauth/token` and
+`/oauth/register`. `router` adds the sign-in through a client of the
+room's own (`/oauth/authorize` and its callbacks) and is what a room with
+`mcp.oauth_client_id` mounts. A room that is its own authorization server
+(`kobo_api.mcp.identity`: `session`, `proxy`) mounts `token_router` and the
+consent page (`kobo_api.mcp.consent`) in place of the sign-in. The client
+id, the signing key and the issuer are read through `kobo_api.mcp.identity`
+so both speak of the same three values.
 
 **Sync routes, real house style.** Every route here is a plain `def`,
 matching `kobo_api.main`'s own routes -- FastAPI runs sync path
@@ -118,6 +130,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from kobo_api.config import Config, MCPConfig
+from kobo_api.mcp import identity, rate_limit
 from kobo_api.mcp.jwt import (
     ACCESS_TTL_S,
     CODE_TTL_S,
@@ -125,7 +138,6 @@ from kobo_api.mcp.jwt import (
     STATE_TTL_S,
     TokenError,
     mint,
-    signing_key,
     verify,
 )
 from kobo_api.mcp.refresh_tokens import (
@@ -139,31 +151,45 @@ from kobo_api.sign_in import OidcError, OidcProvider, provider_for
 
 log = logging.getLogger(__name__)
 
+# Sign-in through a client of the room's own, plus everything below.
 router = APIRouter()
+# What every room that mints tokens serves: discovery, token, registration.
+token_router = APIRouter()
 
 # --- Redirect allowlist (ruling: checked at /oauth/authorize AND again at
 # /oauth/token) --------------------------------------------------------
 
-_CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
+
+def _redirect_uri_allowed(cfg: Config, uri: str) -> bool:
+    """`identity.redirect_allowed`: an app on this machine, or an https
+    address `mcp.redirect_hosts` lists. http and https only, so a file:// or
+    custom-scheme address that names its host "localhost" never passes."""
+    return identity.redirect_allowed(cfg, uri)
 
 
-def _redirect_uri_allowed(uri: str) -> bool:
-    if not uri:
-        return False
-    if uri == _CLAUDE_REDIRECT_URI:
-        return True
-    try:
-        parsed = urlparse(uri)
-    except ValueError:
-        return False
-    # Restricted to http/https (fix round 1, defense in depth): hostname
-    # alone isn't enough -- a file:// or custom-scheme URI can set its host
-    # to "localhost" too, and that must not ride this branch. Matches this
-    # module's own docstring above, which already promises "any port, http
-    # or https" for this branch.
-    return parsed.scheme in ("http", "https") and parsed.hostname in (
-        "localhost",
-        "127.0.0.1",
+# --- Speed bump on the two routes anyone can post to -----------------------
+
+# Calls per address in `rate_limit.WINDOW_S`, per process. A service that
+# refreshes for a whole organisation comes from a few addresses, so the token
+# ceiling is far past what its people's assistants ask for.
+TOKEN_LIMIT = 300
+TOKEN_BUCKET = "oauth-token"
+REGISTER_LIMIT = 30
+REGISTER_BUCKET = "oauth-register"
+
+
+def _too_many(request: Request, *, limit: int, bucket: str) -> JSONResponse | None:
+    """A 429 when this address is over `limit` for the minute, else None.
+    Counted by the address the perimeter reports (the first hop of
+    X-Forwarded-For), else the peer."""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    address = forwarded or (request.client.host if request.client is not None else "unknown")
+    if rate_limit.check(address[:64], limit=limit, bucket=bucket):
+        return None
+    return JSONResponse(
+        {"error": "temporarily_unavailable", "error_description": "too many requests, try again in a minute"},
+        status_code=429,
+        headers={"Retry-After": str(int(rate_limit.WINDOW_S))},
     )
 
 
@@ -185,10 +211,11 @@ def _pkce_matches(verifier: str, challenge: str) -> bool:
 
 
 def _key(cfg: Config) -> bytes:
-    """The MCP signing key named by `cfg.mcp.jwt_key_env`, so an org that
-    overlays a non-default env var name is honored everywhere this module
-    mints or verifies a token."""
-    return signing_key(cfg.mcp.jwt_key_env)
+    """The key this room signs MCP tokens with (`identity.signing_key_for`):
+    the one named by `cfg.mcp.jwt_key_env`, so an org that overlays a
+    non-default env var name is honored everywhere this module mints or
+    verifies a token, or the one a room with its own sign-in derives."""
+    return identity.signing_key_for(cfg)
 
 
 # --- Session dependency (see module docstring for why this isn't an
@@ -253,7 +280,9 @@ class _GoogleOIDC:
     """Real `GoogleIdentity`: httpx + Google's token endpoint + Google's
     JWKS. Constructed lazily per request (see `_google_identity` below)
     from `Config.mcp` alone -- it holds no long-lived network resources of
-    its own beyond the module-level JWKS client cache above."""
+    its own beyond the module-level JWKS client cache above. The client id
+    it reads off the config is the application registered with Google, and
+    it is read here only to talk to Google."""
 
     def __init__(self, config: MCPConfig):
         self._config = config
@@ -350,8 +379,8 @@ def _google_redirect_uri(request: Request, cfg: Config) -> str:
     initial auth request and the token exchange, so it's computed the
     same deterministic way both times rather than threaded through the
     state JWT."""
-    if cfg.mcp.issuer_base_url:
-        base = cfg.mcp.issuer_base_url.rstrip("/")
+    if identity.base_url(cfg):
+        base = identity.base_url(cfg).rstrip("/")
     else:
         base = str(request.base_url).rstrip("/")
     # A provider of the org's own is registered with the plain address; the
@@ -363,7 +392,13 @@ def _google_redirect_uri(request: Request, cfg: Config) -> str:
 
 
 def _issuer(cfg: Config) -> str:
-    return cfg.mcp.issuer_base_url.rstrip("/")
+    return identity.base_url(cfg).rstrip("/")
+
+
+def _authorize_path(cfg: Config) -> str:
+    """Where a person is sent to allow an assistant: the sign-in through the
+    room's own client where it names one, else the room's consent page."""
+    return "/oauth/authorize" if cfg.mcp.oauth_client_id else identity.CONSENT_PATH
 
 
 def _endpoint(cfg: Config, path: str) -> str:
@@ -371,12 +406,12 @@ def _endpoint(cfg: Config, path: str) -> str:
     return f"{base}{path}" if base else path
 
 
-@router.get("/.well-known/oauth-authorization-server")
+@token_router.get("/.well-known/oauth-authorization-server")
 def authorization_server_metadata(request: Request) -> dict:
     cfg: Config = request.app.state.config
     return {
         "issuer": _issuer(cfg),
-        "authorization_endpoint": _endpoint(cfg, "/oauth/authorize"),
+        "authorization_endpoint": _endpoint(cfg, _authorize_path(cfg)),
         "token_endpoint": _endpoint(cfg, "/oauth/token"),
         "registration_endpoint": _endpoint(cfg, "/oauth/register"),
         "response_types_supported": ["code"],
@@ -386,7 +421,7 @@ def authorization_server_metadata(request: Request) -> dict:
     }
 
 
-@router.get("/.well-known/oauth-protected-resource")
+@token_router.get("/.well-known/oauth-protected-resource")
 def protected_resource_metadata(request: Request) -> dict:
     cfg: Config = request.app.state.config
     return {
@@ -413,10 +448,10 @@ def authorize(
     if response_type != "code":
         return JSONResponse({"error": "unsupported_response_type"}, status_code=400)
 
-    if client_id != cfg.mcp.oauth_client_id:
+    if client_id != identity.client_id(cfg):
         return JSONResponse({"error": "unauthorized_client"}, status_code=400)
 
-    if not _redirect_uri_allowed(redirect_uri):
+    if not _redirect_uri_allowed(cfg, redirect_uri):
         return JSONResponse(
             {
                 "error": "invalid_request",
@@ -436,8 +471,8 @@ def authorize(
 
     state_jwt = mint(
         "state",
-        cfg.mcp.oauth_client_id,
-        cfg.mcp.oauth_client_id,
+        identity.client_id(cfg),
+        identity.client_id(cfg),
         STATE_TTL_S,
         key=_key(cfg),
         code_challenge=code_challenge,
@@ -471,7 +506,7 @@ def google_callback(request: Request, code: str = "", state: str = "") -> Respon
     cfg: Config = request.app.state.config
 
     try:
-        state_claims = verify(state, "state", cfg.mcp.oauth_client_id, key=_key(cfg))
+        state_claims = verify(state, "state", identity.client_id(cfg), key=_key(cfg))
     except TokenError:
         return JSONResponse(
             {
@@ -531,24 +566,41 @@ def google_callback(request: Request, code: str = "", state: str = "") -> Respon
             status_code=403,
         )
 
-    code_jwt = mint(
-        "authorization_code",
-        email,
-        cfg.mcp.oauth_client_id,
-        CODE_TTL_S,
-        key=_key(cfg),
+    code_jwt = mint_code(
+        cfg,
+        email=email,
         code_challenge=state_claims["code_challenge"],
         redirect_uri=state_claims["redirect_uri"],
     )
+    location = back_to_client(
+        state_claims["redirect_uri"], {"code": code_jwt}, state_claims.get("client_state", "")
+    )
+    return RedirectResponse(location, status_code=302)
 
-    client_redirect_uri = state_claims["redirect_uri"]
-    client_state = state_claims.get("client_state", "")
-    query = {"code": code_jwt}
+
+def mint_code(cfg: Config, *, email: str, code_challenge: str, redirect_uri: str) -> str:
+    """The single-use authorization code for `email`: what the sign-in
+    callback above and the room's consent page (`kobo_api.mcp.consent`) both
+    hand the client, and what `/oauth/token` below exchanges."""
+    return mint(
+        "authorization_code",
+        email,
+        identity.client_id(cfg),
+        CODE_TTL_S,
+        key=_key(cfg),
+        code_challenge=code_challenge,
+        redirect_uri=redirect_uri,
+    )
+
+
+def back_to_client(redirect_uri: str, answer: dict[str, str], client_state: str) -> str:
+    """The client's own redirect address with the room's answer on it, and
+    the `state` the client sent when it sent one."""
+    query = dict(answer)
     if client_state:
         query["state"] = client_state
-    separator = "&" if urlparse(client_redirect_uri).query else "?"
-    location = f"{client_redirect_uri}{separator}{urlencode(query)}"
-    return RedirectResponse(location, status_code=302)
+    separator = "&" if urlparse(redirect_uri).query else "?"
+    return f"{redirect_uri}{separator}{urlencode(query)}"
 
 
 # --- POST /oauth/token -------------------------------------------------------
@@ -558,7 +610,7 @@ def _token_response(cfg: Config, *, email: str, rtid: str, family_id: str) -> di
     access_token = mint(
         "access_token",
         email,
-        cfg.mcp.oauth_client_id,
+        identity.client_id(cfg),
         ACCESS_TTL_S,
         key=_key(cfg),
         scope="mcp",
@@ -566,7 +618,7 @@ def _token_response(cfg: Config, *, email: str, rtid: str, family_id: str) -> di
     refresh_token = mint(
         "refresh_token",
         email,
-        cfg.mcp.oauth_client_id,
+        identity.client_id(cfg),
         REFRESH_TTL_S,
         key=_key(cfg),
         rtid=rtid,
@@ -590,18 +642,18 @@ def _grant_authorization_code(
     redirect_uri: str,
     client_id: str,
 ) -> JSONResponse:
-    if client_id != cfg.mcp.oauth_client_id:
+    if client_id != identity.client_id(cfg):
         return JSONResponse({"error": "invalid_client"}, status_code=400)
 
     try:
         claims = verify(
-            code, "authorization_code", cfg.mcp.oauth_client_id, key=_key(cfg)
+            code, "authorization_code", identity.client_id(cfg), key=_key(cfg)
         )
     except TokenError:
         return JSONResponse({"error": "invalid_grant"}, status_code=400)
 
     embedded_redirect_uri = claims.get("redirect_uri", "")
-    if not _redirect_uri_allowed(embedded_redirect_uri):
+    if not _redirect_uri_allowed(cfg, embedded_redirect_uri):
         return JSONResponse({"error": "invalid_grant"}, status_code=400)
     if redirect_uri and redirect_uri != embedded_redirect_uri:
         return JSONResponse({"error": "invalid_grant"}, status_code=400)
@@ -646,12 +698,12 @@ def _grant_refresh_token(
     request: Request, session: Session, *, refresh_token: str, client_id: str
 ) -> JSONResponse:
     cfg: Config = request.app.state.config
-    if client_id and client_id != cfg.mcp.oauth_client_id:
+    if client_id and client_id != identity.client_id(cfg):
         return JSONResponse({"error": "invalid_client"}, status_code=400)
 
     try:
         claims = verify(
-            refresh_token, "refresh_token", cfg.mcp.oauth_client_id, key=_key(cfg)
+            refresh_token, "refresh_token", identity.client_id(cfg), key=_key(cfg)
         )
     except TokenError:
         return JSONResponse({"error": "invalid_grant"}, status_code=400)
@@ -696,7 +748,7 @@ def _grant_refresh_token(
     )
 
 
-@router.post("/oauth/token")
+@token_router.post("/oauth/token")
 def token(
     request: Request,
     session: Session = Depends(get_session),  # noqa: B008
@@ -708,6 +760,9 @@ def token(
     refresh_token: str = Form(""),
 ) -> JSONResponse:
     cfg: Config = request.app.state.config
+    refused = _too_many(request, limit=TOKEN_LIMIT, bucket=TOKEN_BUCKET)
+    if refused is not None:
+        return refused
 
     if grant_type == "authorization_code":
         return _grant_authorization_code(
@@ -732,7 +787,7 @@ def token(
 class ClientRegistrationRequest(BaseModel):
     """RFC 7591 dynamic client registration request. Only `redirect_uris`
     matters here -- kobo has exactly one pre-registered public client
-    (`config.mcp.oauth_client_id`), so every other RFC 7591 field a real
+    (`identity.client_id`), so every other RFC 7591 field a real
     client might send (`client_name`, `grant_types`, ...) is accepted and
     ignored rather than rejected."""
 
@@ -741,11 +796,14 @@ class ClientRegistrationRequest(BaseModel):
     model_config = {"extra": "allow"}
 
 
-@router.post("/oauth/register")
+@token_router.post("/oauth/register")
 def register(payload: ClientRegistrationRequest, request: Request) -> Response:
     cfg: Config = request.app.state.config
+    refused = _too_many(request, limit=REGISTER_LIMIT, bucket=REGISTER_BUCKET)
+    if refused is not None:
+        return refused
 
-    if not all(_redirect_uri_allowed(uri) for uri in payload.redirect_uris):
+    if not all(_redirect_uri_allowed(cfg, uri) for uri in payload.redirect_uris):
         return JSONResponse(
             {
                 "error": "invalid_redirect_uri",
@@ -756,10 +814,15 @@ def register(payload: ClientRegistrationRequest, request: Request) -> Response:
 
     return JSONResponse(
         {
-            "client_id": cfg.mcp.oauth_client_id,
+            "client_id": identity.client_id(cfg),
             "token_endpoint_auth_method": "none",
             "redirect_uris": payload.redirect_uris,
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
         }
     )
+
+
+# The sign-in router serves everything the token router does. Included last,
+# once every route above is on it.
+router.include_router(token_router)

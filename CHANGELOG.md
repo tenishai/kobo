@@ -8,6 +8,42 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **The room's MCP server follows how the room knows a person.** It used to be on only where a
+  room named a sign-in client of its own for assistants (`mcp.oauth_client_id`). It now reads
+  the room's own setup, and the first of these that applies is its mode
+  (`api/kobo_api/mcp/identity.py`, logged in one line at boot):
+  `external`, a room that names that client, exactly as before; `session`, a room with its own
+  sign-in (`sign_in`) whose boot log shows no auth ERROR: the room is its own authorization
+  server, and a person signed in to the room presses **Allow** on a page of the room
+  (`/assistant/authorize`) that says who they are and what is asking; `proxy`, a room behind an
+  identity proxy alone that asks for the server (`mcp.enabled: true`, `mcp.issuer_base_url`,
+  `KOBO_MCP_JWT_KEY`), where the person is the one the proxy names at that page; `local`, a room
+  with no sign-in (`allow_unauthenticated`), which answers on its own machine only, with no
+  token, as `home_person`. Anything else is off, and `mcp.enabled: false` turns it off anywhere.
+  After the code, `session` and `proxy` are the server `external` runs: PKCE, rotating refresh
+  families, the directory asked on each refresh, the admin's cut-off. In `session` the signing
+  key is derived from the session key, so there is nothing new to store.
+  **Upgrading:** a room with its own sign-in gains the server at `<room_url>/mcp` with nothing
+  to set, and a room with no sign-in gains it on its own machine; set `mcp.enabled: false` to
+  opt out (in `org.yaml` where the room's `mcp` block lives there). A room behind an identity
+  proxy alone and a room that names `mcp.oauth_client_id` change nothing. Add the new keys
+  (`mcp.enabled`, `mcp.redirect_hosts`, `slack_relay_url`) to `org.yaml` only once every replica
+  runs this version. `docs/operating.md` has the table and what a deployer behind a proxy routes.
+- **Where an assistant may be sent back to is a setting.** `mcp.redirect_hosts` lists the https
+  hosts (or a host and one exact path) an assistant service may be redirected to, checked when
+  the room loads its settings. Unset, it holds the one callback the room allowed before. An app
+  on the person's own machine is always allowed, now by `[::1]` as well as `localhost` and
+  `127.0.0.1`. A redirect address with a user name or a fragment is refused.
+- **The room says where an assistant connects.** `GET /api/mcp/connection` answers the mode,
+  the address and the one command. The guide's **From your own assistant** section opens with
+  it as a card, with copy buttons, and so does the end of the first-run setup, which now stops
+  on **Your room is ready** before the first agent. The section is rewritten for the three
+  cases a person can be in, with the room's own address in place of the example, on the page
+  and through `kobo_guide`.
+- **The address Slack reaches the room at has a key of its own, `slack_relay_url`.** It was read
+  from `mcp.issuer_base_url`, and still is when the new key is empty, so a room that set it
+  there changes nothing. The MCP server never reads it.
+
 - **A table of what the room's MCP server offers of the room's API, and a test that keeps it.**
   `api/kobo_api/mcp/coverage.py` accounts for every `/api` route: a tool calls it (read off the
   tools' own code), a tool stands in for it without calling it (`STAND_INS`, nine tools today),
@@ -19,6 +55,16 @@ All notable changes to kobo are documented here. The format follows
   tool's `readOnlyHint` disagrees with the routes it calls, and when `tools/list` grows more
   than 5% past its recorded size (63,843 characters). No tool does or returns anything
   different, and nothing in the table runs in the room. If you add a route, see `AGENTS.md`.
+
+### Changed
+
+- **A room with no sign-in takes changes only from this machine or its own pages.** A request
+  that changes something and names another site as its origin is answered 403, and only a page
+  on this machine may read the room from another origin. The room's own pages, the UI's dev
+  server and command-line callers are unaffected. `/mcp` in such a room is answered over plain
+  http, on `localhost` only.
+- **`/oauth/token` and `/oauth/register` have a speed bump**: 300 and 30 posts a minute from one
+  address, per replica, then 429.
 
 ## [0.3.118] - 2026-12-21
 

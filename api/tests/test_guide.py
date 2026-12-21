@@ -148,6 +148,63 @@ def test_the_custom_app_section_shows_a_rooms_own_values_and_example_ones_anywhe
         assert client.get(f"/api/guide/{APP_ACCESS_SECTION}").json()["body"] == packaged
 
 
+def test_the_assistant_section_shows_the_rooms_own_address_on_the_page_and_through_the_tool(
+    session_factory, config, tmp_path
+):
+    """The address a person adds to their assistant: an example as packaged
+    (what the repository and a room that serves no assistant show), and the
+    room's own where it serves one. The page and the `kobo_guide` tool show
+    the same text, and the section covers the three ways a room knows a
+    person."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from mcp.server.fastmcp import Context
+    from mcp.shared.context import RequestContext
+
+    from kobo_api.guide import (
+        ASSISTANT_SECTION,
+        EXAMPLE_ASSISTANT_NOTE,
+        EXAMPLE_ASSISTANT_URL,
+        ROOM_ASSISTANT_NOTE,
+    )
+    from kobo_api.mcp import coverage
+
+    packaged = find_section(ASSISTANT_SECTION).body
+    assert f"```\n{EXAMPLE_ASSISTANT_URL}\n```" in packaged and EXAMPLE_ASSISTANT_NOTE in packaged
+    for case in ("The room has no sign-in and runs on your own computer.", "You sign in to the room.",
+                 "Your organisation's sign-in."):
+        assert f"- **{case}**" in packaged, case
+    assert "`claude mcp add --transport http kobo`" in packaged
+    assert "add a remote MCP server with this address" in packaged
+
+    def through_the_tool(app, request) -> str:
+        ctx = Context(request_context=RequestContext(
+            request_id="r", meta=None, session=None, lifespan_context=None, request=request,
+        ))
+        tools = coverage.tool_server(app)._tool_manager
+        return asyncio.run(tools.call_tool("kobo_guide", {"section": ASSISTANT_SECTION}, context=ctx))["body"]
+
+    # A room that serves no assistant: the example, on both.
+    with TestClient(create_app(session_factory, config=config, clients=None)) as client:
+        assert client.get(f"/api/guide/{ASSISTANT_SECTION}").json()["body"] == packaged
+        assert through_the_tool(client.app, None) == packaged
+
+    # A room with no sign-in, opened on its own machine: its own address, on both.
+    home = config.model_copy(update={"allow_unauthenticated": True})
+    with TestClient(create_app(session_factory, config=home, clients=None), base_url="http://localhost:8080") as client:
+        shown = client.get(f"/api/guide/{ASSISTANT_SECTION}").json()["body"]
+        assert "```\nhttp://localhost:8080/mcp\n```" in shown
+        assert ROOM_ASSISTANT_NOTE in shown and EXAMPLE_ASSISTANT_NOTE not in shown and EXAMPLE_ASSISTANT_URL not in shown
+        listed = {s["id"]: s["body"] for s in client.get("/api/guide").json()["sections"]}
+        assert listed[ASSISTANT_SECTION] == shown
+        asked_on = SimpleNamespace(headers={"host": "localhost:8080"}, url=SimpleNamespace(scheme="http"))
+        assert through_the_tool(client.app, asked_on) == shown
+        # Opened from another machine, where the server does not answer: the example again.
+        elsewhere = client.get(f"/api/guide/{ASSISTANT_SECTION}", headers={"host": "homeserver:8080"})
+        assert elsewhere.json()["body"] == packaged
+
+
 # --- from test_composer.py ---
 
 

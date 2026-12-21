@@ -6,9 +6,10 @@ Quickstart covers the laptop case.
 
 **API (dev)**: `make -C api install`, copy `api/config.example.yaml` to `api/config.local.yaml`
 and fill it in (with `allow_unauthenticated: true`, or the room refuses to start), then
-`make -C api run` (serves on `:8100`). The dev API is unauthenticated and
-CORS-open — localhost only. **UI (dev)**: `make -C ui install` then `make -C ui dev` (`:5173`,
-proxying to the API).
+`make -C api run` (serves on `:8100`). The dev API is unauthenticated, for localhost only: a
+room with no sign-in lets only a page on this machine read it from another origin, and takes a
+request that changes something only from this machine or from its own pages. **UI (dev)**:
+`make -C ui install` then `make -C ui dev` (`:5173`, proxying `/api` and `/mcp` to the API).
 
 **Container**: one image, UI + API, from the repo-root `Dockerfile` (`docker build -t kobo .`).
 No baked configuration or secrets — mount a config file and point `KOBO_CONFIG` at it, with
@@ -213,8 +214,9 @@ once, add-on URLs still need a restart.
 at boot rather than turning a switch off quietly (`iap_audiance: x` used to run the room with no
 authentication). Every boot logs one line naming the auth regime and an ERROR for each accidental
 opening: people sign in but there are no operators and no admin groups, or groups with no
-directory resolver. An MCP server on a room with no sign-in and no IAP is refused unless
-`mcp.allow_without_iap: true`.
+directory resolver. A sign-in client for assistants (`mcp.oauth_client_id`) on a room with no
+sign-in and no IAP is refused unless `mcp.allow_without_iap: true`. A second line names the mode
+the room's MCP server runs in and why (`mcp: session (...)`); see **The room's MCP server** below.
 
 **A room with no sign-in does not boot**: with neither `sign_in` nor `iap_audience` set, every
 caller would be trusted with everything, so the room refuses to start and says why. A room on a
@@ -249,12 +251,77 @@ for `openid email` alone. What then happens:
 - A request that changes something is refused unless it comes from the room's own address.
 - **Log out** ends the room's session. The provider's own session is left alone.
 - `/api/healthz`, `/metrics`, `/mcp`, `/oauth`, `/.well-known` and the two `/slack` roots carry
-  their own authentication or none, exactly as behind a proxy.
+  their own authentication or none, exactly as behind a proxy. `/assistant/authorize`, where a
+  person allows their assistant, is not one of them: it needs the session like any page.
 
 With `iap_audience` set as well, the proxy is the outer gate and the session is who the person is:
 a request needs both, and a caller that passes the proxy with a service identity and no session
-gets the 401 on `/api/*`. To put assistants on the same provider, set `mcp.oauth_issuer`; the
-application then also needs the redirect address `<mcp.issuer_base_url>/oauth/callback`.
+gets the 401 on `/api/*`. A room with its own sign-in serves assistants with nothing more set (see
+**The room's MCP server**, next). A room that would sooner sign assistants in through a client of
+its own sets `mcp.oauth_client_id` and `mcp.oauth_issuer`; that application then also needs the
+redirect address `<mcp.issuer_base_url>/oauth/callback`.
+
+**The room's MCP server**: a person's own assistant connects to the room at the room's address
+followed by `/mcp` and acts as that person. The server knows a person the same way the room does,
+so nothing about it belongs to one identity provider or one assistant, and most rooms set nothing.
+The first row that applies is the room's mode. The room logs it in one line at boot
+(`mcp: <mode> (<why>)`), and `GET /api/mcp/connection` answers it with the address, which is what
+the Getting started page and the setup page show.
+
+| Mode | When | Who the caller is | What the deployer sets |
+|---|---|---|---|
+| `off` | `mcp.enabled: false` | nobody | that line |
+| `external` | `mcp.oauth_client_id` is set | whoever signs in through that client | what it always took: `oauth_client_id`, `workspace_domain` or `oauth_issuer`, `issuer_base_url`, the client secret, `KOBO_MCP_JWT_KEY` |
+| `session` | `sign_in` is set and the boot log's auth line has no ERROR under it (operators or admin groups are set, and a room with groups has its directory resolver) | the person signed in to the room | nothing |
+| `proxy` | `iap_audience` is set, `sign_in` is not, and `mcp.enabled: true`, `mcp.issuer_base_url` and `KOBO_MCP_JWT_KEY` are all set | the person the identity proxy names | those three, and the routes below |
+| `local` | no `sign_in`, no `iap_audience`, and `allow_unauthenticated: true` or `KOBO_ALLOW_UNAUTHENTICATED=1` | `home_person` | nothing |
+| `off` | anything else | nobody | |
+
+- *`session` and `proxy`: the room is its own authorization server.* The assistant sends the
+  person's browser to `/assistant/authorize`, a page of the room behind the room's own sign-in or
+  the proxy. A person with no session is sent to sign in and comes back. The page says who they
+  are and what is asking (the service's host, or an app on this computer), with **Allow** and
+  **Cancel**. Allow hands the assistant a single-use code, and from there the server is the one
+  `external` runs: `/oauth/token` with PKCE, access tokens of fifteen minutes, refresh tokens that
+  rotate in families, the directory asked on each refresh, and the admin's cut-off below. The
+  client id is `kobo-mcp` in every room, and `/oauth/register` answers it.
+- *The signing key.* In `session` the key is derived from `KOBO_SESSION_KEY` under a label of its
+  own, so there is no second secret to store, a restart signs no assistant out and every replica
+  agrees. Set `KOBO_MCP_JWT_KEY` to sign with a key of your own instead. A session cookie is never
+  accepted as an MCP token, nor the reverse. `proxy` needs `KOBO_MCP_JWT_KEY`; without it the
+  mode is `off` and the log line says so.
+- *Where an assistant may be sent back to* is `mcp.redirect_hosts`: https only, each entry a host
+  (any path there) or a host and one exact path, no wildcards, checked when the room loads its
+  settings. Left unset it holds the one callback the room allowed before the list existed. An app
+  on the person's own machine (`localhost`, `127.0.0.1`, `[::1]`, any port) is always allowed.
+  `external` reads the same list.
+- *What a deployer behind an identity proxy routes.* The assistant's own calls carry no word from
+  the proxy, so `/mcp`, `/oauth` (the token and registration routes) and `/.well-known` have to
+  reach the room without passing the proxy's sign-in, on the address `mcp.issuer_base_url` names;
+  the room answers them over https only and reads `X-Forwarded-Proto` to tell.
+  `/assistant/authorize` stays behind the proxy: it is where the proxy says who the person is. The
+  room cannot make these routes for you, which is why `proxy` has to be asked for. A room with
+  both `sign_in` and `iap_audience` is in `session` mode and needs the same three roots routed
+  around the proxy before an assistant can reach them.
+- *`local`: a room with no sign-in.* There is no token and no `/oauth` route. The server answers
+  only on the machine the room runs on: a request whose `Host` is not `localhost`, `127.0.0.1` or
+  `[::1]` (any port) is refused with a 421, and one whose `Origin` is another site with a 403. The
+  list is fixed: no address in the room's settings is on it. `/mcp` is answered over plain http in
+  this mode, since there is no certificate on `localhost`. Every call is `home_person`'s, on the
+  tool call log and on what the call makes. From another machine the room's pages work as before
+  and the Getting started page says the assistant connects on the room's own computer.
+- *Turning it off.* `mcp.enabled: false`. Nothing is mounted: `/mcp`, `/oauth` and `/.well-known`
+  answer 404. Where the room's `mcp` block comes from `org.yaml`, set it there, because the org's
+  block replaces the local one whole.
+- *Speed bumps.* A person's tool calls are limited to 60 a minute. `/oauth/token` takes 300 posts
+  a minute from one address and `/oauth/register` 30, then answers 429. All three count per
+  replica.
+- *Upgrading.* A room with its own sign-in and a sound regime gains the server with this version,
+  at `<room_url>/mcp`, with nothing to set; `mcp.enabled: false` opts out. A room with no sign-in
+  gains it on its own machine. A room behind an identity proxy alone, and a room that names
+  `mcp.oauth_client_id`, change nothing. Add `mcp.enabled`, `mcp.redirect_hosts` or
+  `slack_relay_url` to `org.yaml` only once every replica runs this version: an older one does not
+  know the keys and runs without its org config.
 
 **Admin panel and the tool gateway**: `admin_panel: true` in `org.yaml` turns on `#/admin` for
 the room's admins (404 while off, 403 for anyone else). Connecting an integration needs
@@ -269,11 +336,12 @@ out item (for Google's proxy, `/_gcp_iap/clear_login_cookie`).
 
 **Cutting off one person's MCP access**: `POST /api/admin/mcp/revocations` (admin panel on, admins
 only) revokes every refresh family the person holds and refuses access tokens issued before that
-instant; their next sign-in goes back through Google and the Workspace check.
+instant; their assistant has to be connected again, through the sign-in the room's mode carries.
 `GET /api/admin/mcp/revocations` lists who has been cut off.
 
-**A person who leaves loses MCP access without anyone cutting them off**: Google is asked once, at
-sign-in (the Workspace domain, and that the address is verified). After that the room's own tokens
+**A person who leaves loses MCP access without anyone cutting them off**: the sign-in is asked
+once, when the assistant is connected (in `external` mode with Google: the Workspace domain, and
+that the address is verified). After that the room's own tokens
 come back for up to thirty days, so every refresh asks the directory about the person
 (`GET /api/v1/users/{email}`, with the `OKTA_API_TOKEN` the group lookup already uses). Deactivated,
 suspended or not known ends their refresh family, and the access token they hold runs out within
@@ -281,10 +349,12 @@ fifteen minutes. A directory that cannot answer refuses the refresh with a 503 a
 usable for the next try. A room with no directory wired asks nobody, as before. The address a
 person signs in to Google with has to be their login in the directory.
 
-**The MCP signing key is required**: a room with the MCP server on and no `KOBO_MCP_JWT_KEY` (or
-whatever `mcp.jwt_key_env` names) does not boot. It used to sign with a random key of its own,
-which signed everyone out at each restart and made two replicas refuse each other's tokens.
-`mcp.allow_without_iap: true`, the laptop setting, still runs on the random key.
+**The MCP signing key is required where the room names a sign-in client for assistants**: a room
+with `mcp.oauth_client_id` set and no `KOBO_MCP_JWT_KEY` (or whatever `mcp.jwt_key_env` names)
+does not boot. It used to sign with a random key of its own, which signed everyone out at each
+restart and made two replicas refuse each other's tokens. `mcp.allow_without_iap: true`, the
+laptop setting, still runs on the random key. The other modes are covered above: `session`
+derives its key, `proxy` stays off without one, `local` has no token.
 
 **The Slack relay hands an agent only its own workspace's posts**: Slack's signature says a post
 came from Slack for that app, not whose it is. The relay compares what Slack says about the
@@ -387,8 +457,8 @@ each key stands alone.
   The room sends it what to put in front of a GitHub comment, review and new pull request and
   of a Jira issue and comment: the agent's name and, on GitHub, its portrait, read from the
   agent's repository in `github_org`; in Jira a link to the agent's page, built from the
-  room's own address (`sign_in.room_url`, else `mcp.issuer_base_url`, https only; with neither
-  the line carries no link). A connection is signed once the permission service answers those
+  room's own address (`sign_in.room_url`, else `slack_relay_url`, else `mcp.issuer_base_url`,
+  https only; with none the line carries no link). A connection is signed once the permission service answers those
   rules back, which the room checks on its five-minute pass. From that pass GitHub's write
   target opens the vendor's own tools for a comment and a review (Review pull requests) and
   for a new pull request (Open pull requests), Atlassian's opens a new issue and a comment
@@ -427,8 +497,10 @@ each key stands alone.
 - *Skills.* `skill_sources` lists the public repositories the admin Skills page reads.
   `skill_sources: []` keeps the room from calling github.com and gitlab.com.
 - *Slack.* The one-press Slack app (`slack_relay: true`) needs an address Slack can reach.
-  Set `mcp.issuer_base_url` to it: the room gives Slack that address for events and for the
-  return from Install. Only `/slack/relay/` and `/slack/oauth/callback` have to be reachable
+  Set `slack_relay_url` to it: the room gives Slack that address for events and for the
+  return from Install. (A room that named this address in `mcp.issuer_base_url`, where it lived
+  before it had a key of its own, changes nothing: that is read when `slack_relay_url` is
+  empty. The room's MCP server never reads `slack_relay_url`.) Only `/slack/relay/` and `/slack/oauth/callback` have to be reachable
   there, so a tunnel can carry those two and nothing else. The room answers them over https
   only and reads `X-Forwarded-Proto` to tell; a proxy in front that receives the tunnel's
   traffic as plain http has to say `https` for those paths, or every event is refused.

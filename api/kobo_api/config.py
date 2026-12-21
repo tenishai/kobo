@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlparse
@@ -114,6 +115,16 @@ class GroupChoice(BaseModel):
         return self
 
 
+# The one assistant callback a room allowed before `mcp.redirect_hosts` existed,
+# so a room that sets nothing allows what it always did.
+DEFAULT_REDIRECT_HOSTS = ("claude.ai/api/mcp/auth_callback",)
+# One `mcp.redirect_hosts` entry: a host name, an optional port, an optional path.
+_REDIRECT_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_REDIRECT_HOST = re.compile(
+    rf"{_REDIRECT_LABEL}(?:\.{_REDIRECT_LABEL})+(?::[0-9]{{1,5}})?(?:/[A-Za-z0-9._~!$&'()+,;=:%/-]*)?"
+)
+
+
 class MCPConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -128,9 +139,11 @@ class MCPConfig(BaseModel):
     `admin_groups`' own validator living on `Config`, not `GroupChoice`.
     """
 
-    # The Google OAuth 2.0 client ID MCP sign-ins authenticate through.
-    # Empty (the default) means the MCP server is off -- see
-    # `Config.mcp_enabled` below, the one place that truthiness is read.
+    # The Google OAuth 2.0 client ID MCP sign-ins authenticate through, for a
+    # room that signs assistants in through a client of its own. Empty (the
+    # default) leaves the server to follow how the room knows a person
+    # (`kobo_api.mcp.identity.mode`): the room's own sign-in, an identity
+    # proxy, or no sign-in on one machine.
     oauth_client_id: str = ""
     # The OpenID Connect provider MCP sign-ins go through, as its issuer
     # address (for Okta, "https://acme.okta.com"). Empty (the default) keeps
@@ -181,6 +194,34 @@ class MCPConfig(BaseModel):
     # #198). Construction refuses that pair unless this is set on purpose
     # (a local dev room, say); see `_mcp_requires_iap_unless_allowed`.
     allow_without_iap: bool = False
+    # Whether the room's MCP server runs at all. Unset (the default) lets the
+    # room decide from how it knows a person (`kobo_api.mcp.identity.mode`):
+    # a room with its own sign-in, or with none on a person's own machine,
+    # serves assistants with nothing set here. `false` turns the server off
+    # whatever else is set. `true` is asked for only behind an identity proxy
+    # (`iap_audience`), where the deployer also has to route the server's
+    # paths around the proxy.
+    enabled: bool | None = None
+    # Where an assistant service may be sent back to once a person has allowed
+    # it: https only, one entry a host (`assistant.example.com`, any path
+    # there) or a host and one exact path (`assistant.example.com/callback`).
+    # No wildcards. An app on the person's own machine (localhost, 127.0.0.1,
+    # [::1], any port) is always allowed and is not listed here.
+    redirect_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_REDIRECT_HOSTS))
+
+    @field_validator("redirect_hosts")
+    @classmethod
+    def _redirect_hosts_are_exact(cls, entries: list[str]) -> list[str]:
+        for entry in entries:
+            if not _REDIRECT_HOST.fullmatch(entry) or ".." in entry:
+                raise ValueError(
+                    f"mcp.redirect_hosts: {entry!r} is not a host or a host and a path "
+                    "(lower case, no https://, no wildcard, no user name, no query)"
+                )
+            port = entry.partition("/")[0].partition(":")[2]
+            if port and not 0 < int(port) < 65536:
+                raise ValueError(f"mcp.redirect_hosts: {entry!r} names a port that does not exist")
+        return entries
 
 
 class SignInConfig(BaseModel):
@@ -626,6 +667,13 @@ class Config(BaseModel):
     # until proven on one room; off means the Slack tab and its paste flow
     # are exactly what they were, and the relay routes answer 404.
     slack_relay: bool = False
+    # The address Slack reaches the room at ("https://kobo.example.org"): what
+    # the room gives Slack for events and for the return from Install. Empty
+    # (the default) falls back to `mcp.issuer_base_url`, which is where a room
+    # named this address before the key existed, and then to the address the
+    # request came in on. It is the Slack address only: the room's MCP server
+    # never reads it.
+    slack_relay_url: str = ""
     # Where the account menu's "Log out" goes: the identity proxy's sign-out
     # path (for Google's proxy, `/_gcp_iap/clear_login_cookie`). None hides
     # the item, since the room itself holds no session to end.
@@ -801,10 +849,12 @@ class Config(BaseModel):
     # unconfigured, same as skills_bucket above; Clients.real gates
     # OktaGroupResolver construction on this too.
     okta_domain: str = ""
-    # Google OAuth + JWT signing coordinates for kobo's MCP server (MCP
-    # server arc, Task 1) -- empty `mcp.oauth_client_id` (the default) means
-    # the MCP server is off, same "absent = feature off" convention as
-    # `cabal_url`/`skills_bucket` above. See `mcp_enabled` and
+    # The room's MCP server (MCP server arc, Task 1). Which sign-in it
+    # carries, and whether it is on, follows how the room knows a person:
+    # `kobo_api.mcp.identity.mode` is the decision, and an empty block is a
+    # whole configuration for a room with its own sign-in or with none. The
+    # Google OAuth + JWT signing coordinates are for a room that names a
+    # sign-in client of its own for assistants; see `mcp_enabled` and
     # `_mcp_requires_a_workspace_domain_when_enabled` below.
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     # The room's own sign-in through an OpenID Connect provider; an empty
@@ -820,11 +870,11 @@ class Config(BaseModel):
 
     @property
     def mcp_enabled(self) -> bool:
-        """Whether the MCP server is wired -- a real Google OAuth app is the
-        one field only an actually-configured server has, so its presence
-        is the switch, same "presence is the switch" posture as
-        `cabal_url`/`skills_bucket` above."""
-        return bool(self.mcp.oauth_client_id)
+        """Whether the room names a sign-in client of its own for assistants
+        (`mcp.oauth_client_id`) and has not turned the server off. One of the
+        ways the MCP server can be on: `kobo_api.mcp.identity.mode` is the
+        whole answer, and what mounts the server reads that."""
+        return bool(self.mcp.oauth_client_id) and self.mcp.enabled is not False
 
     @property
     def sign_in_enabled(self) -> bool:
@@ -1057,7 +1107,12 @@ class Config(BaseModel):
         own (`kobo_api.mcp.jwt.signing_key`): every restart signs everyone
         out, two replicas refuse each other's tokens, and nobody chose the
         key. That is for a room run open on a laptop
-        (`mcp.allow_without_iap`), which is the one case let through."""
+        (`mcp.allow_without_iap`), which is the one case let through.
+
+        Asked only of a room that names a sign-in client of its own for
+        assistants. A room that mints tokens for people it already knows
+        derives its key or stays off without one, and a room with no
+        sign-in has no token (`kobo_api.mcp.identity`)."""
         if not self.mcp_enabled or self.mcp.allow_without_iap:
             return None
         if environ.get(self.mcp.jwt_key_env):
@@ -1184,6 +1239,15 @@ class Config(BaseModel):
                     "mcp.issuer_base_url must be https:// -- the OAuth "
                     "discovery documents echo it verbatim"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _slack_relay_url_is_https(self) -> Config:
+        """Slack is given this address for events and for the return from
+        Install, so it is https, or plain http to this machine for a room
+        reached through a tunnel on a laptop."""
+        if self.slack_relay_url and not _is_https_or_local(self.slack_relay_url):
+            raise ValueError("slack_relay_url must be https://")
         return self
 
     @classmethod
