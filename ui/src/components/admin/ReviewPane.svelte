@@ -4,18 +4,27 @@
   // agent, by tier. Tick rows, Approve or Deny (a reason is required). bab
   // decides what the signed-in person may approve (the admin team, or the
   // security team for the destroy tier) and says so per permission.
+  //
+  // A level (lib/accessLevels.ts) is shown by what the Access tab calls it
+  // and the connection it is asked on, "Full read access on acme-audit",
+  // on the row itself: a reviewer should not have to open a row to learn
+  // that it asks for every read permission. The names come from the room's
+  // permission tree; when that cannot be read, a level shows by its id like
+  // any other permission.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import Modal from "../Modal.svelte";
+  import { listed, permissionName } from "../../lib/accessLevels";
   import { errorMessage, type AccessRequest } from "../../lib/api";
   import { serverDate, when } from "../../lib/time";
   import { toast } from "../../lib/toast.svelte";
-  import { accessLeasesQuery, accessRequestsQuery, decideAccessMutation, syncAccessMutation } from "../../lib/queries";
+  import { accessLeasesQuery, accessPickerQuery, accessRequestsQuery, decideAccessMutation, syncAccessMutation } from "../../lib/queries";
 
   const queryClient = useQueryClient();
   let scope = $state<"pending" | "all">("pending");
   const requests = createQuery(() => (accessRequestsQuery(scope)));
   // Credentials out in the room right now, refreshed often: an hour is short.
   const leases = createQuery(() => ({ ...accessLeasesQuery(), refetchInterval: 30_000 }));
+  const picker = createQuery(() => (accessPickerQuery()));
   const decide = createMutation(() => (decideAccessMutation(queryClient)));
   const sync = createMutation(() => (syncAccessMutation(queryClient)));
 
@@ -81,10 +90,34 @@
   function tiers(r: AccessRequest): string {
     return Object.entries(r.tiers).map(([t, n]) => `${n} ${t}`).join(", ");
   }
+  /** Every level the room's vendors carry, by id, as the Access tab names it. */
+  const levels = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const v of picker.data ?? []) {
+      for (const g of v.groups) {
+        for (const p of g.permissions) if (p.level) map.set(p.name, permissionName(p));
+      }
+    }
+    return map;
+  });
+  /** A connection's name by its id; the id itself when the tree does not carry it. */
+  const connections = $derived(new Map((picker.data ?? []).flatMap((v) => v.accounts.map((a) => [a.id, a.name] as const))));
+  function connection(integration: string): string {
+    return connections.get(integration) ?? integration;
+  }
   /** A request to ask another agent (issue #310) names the target agent as its
-   * account and one permission, shown as the word it means. */
+   * account and one permission, shown as the word it means. A level is shown
+   * by its name. */
   function permLabel(p: string): string {
-    return p === "a2a_ask" ? "ask" : p;
+    return p === "a2a_ask" ? "ask" : (levels.get(p) ?? p);
+  }
+  /** The closed row: the levels asked for, by name and connection, then how
+   * many other permissions; a request with no level reads as it always did. */
+  function headline(r: AccessRequest): string {
+    const named = r.permissions.filter((p) => levels.has(p)).map(permLabel);
+    if (named.length === 0) return `${r.permissions.length} (${tiers(r)})`;
+    const rest = r.permissions.length - named.length;
+    return `${listed(named)} on ${connection(r.integration)}${rest > 0 ? `, and ${rest} more` : ""} (${tiers(r)})`;
   }
   function left(iso: string): string {
     const min = Math.max(0, Math.round((serverDate(iso).getTime() - Date.now()) / 60_000));
@@ -114,7 +147,7 @@
           <tr>
             <td><span class="panel__name">{l.agent}</span></td>
             <td>{l.integration}</td>
-            <td class="quiet">{l.permissions.join(", ")}</td>
+            <td class="quiet">{l.permissions.map(permLabel).join(", ")}</td>
             <td class="quiet">{l.task ?? ""}</td>
             <td class="quiet nowrap">{when(l.issued_at)}</td>
             <td class="nowrap">{left(l.expires_at)}</td>
@@ -190,10 +223,10 @@
                   </details>
                 {:else}
                   <details>
-                    <summary>{r.permissions.length} ({tiers(r)})</summary>
+                    <summary>{headline(r)}</summary>
                     <ul class="perms">
                       {#each r.permissions as p (p)}
-                        <li><span class="perm">{permLabel(p)}</span>{#if r.outcome[p]}<span class="quiet"> · {r.outcome[p]}</span>{/if}</li>
+                        <li><span class="perm" class:perm--named={levels.has(p)} title={p}>{permLabel(p)}</span>{#if r.outcome[p]}<span class="quiet"> · {r.outcome[p]}</span>{/if}</li>
                       {/each}
                     </ul>
                     {#if r.note}<p class="quiet">“{r.note}”</p>{/if}
@@ -349,6 +382,7 @@
   }
 
   .perm { font-family: var(--font-mono); font-size: 0.85rem; }
+  .perm--named { font-family: inherit; font-size: 0.9rem; }
   .perms { margin: var(--space-2xs) 0 0; padding-left: 1rem; }
   .reach { margin: var(--space-2xs) 0 0; color: var(--ink); font-size: 0.85rem; }
   .quiet { color: var(--muted); font-size: 0.85rem; }

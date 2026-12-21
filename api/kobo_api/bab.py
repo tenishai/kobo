@@ -65,7 +65,7 @@ class BabClient(Protocol):
     def requests(self, status: str, agent: str | None, actor: str) -> list[dict]: ...
     def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str) -> list[dict]: ...
     def grants(self, agent: str, actor: str) -> list[dict]: ...
-    def revoke(self, grant_id: int, actor: str) -> dict: ...
+    def revoke(self, grant_id: int, actor: str, on_behalf_of: str | None = None) -> dict: ...
     def leases(self, agent: str, since: datetime | None, actor: str) -> list[dict]: ...
     def all_leases(self, since: datetime | None, actor: str) -> list[dict]: ...
     def events(self, since: datetime | None, until: datetime | None, kinds: list[str], agent: str | None,
@@ -208,8 +208,12 @@ class HttpxBabClient:
     def grants(self, agent: str, actor: str) -> list[dict]:
         return self._call("GET", f"/agents/{agent}/grants", actor, what=f"{agent}'s grants").get("grants", [])
 
-    def revoke(self, grant_id: int, actor: str) -> dict:
-        return self._call("DELETE", f"/grants/{grant_id}", actor, what=f"revoking grant {grant_id}")
+    def revoke(self, grant_id: int, actor: str, on_behalf_of: str | None = None) -> dict:
+        """End a grant. `on_behalf_of` is the person the room acts for when it asks as
+        itself (an owner giving a permission up): the service writes it on the event and
+        decides nothing by it. A service that does not know the parameter ignores it."""
+        params = {"on_behalf_of": on_behalf_of} if on_behalf_of else None
+        return self._call("DELETE", f"/grants/{grant_id}", actor, params=params, what=f"revoking grant {grant_id}")
 
     def leases(self, agent: str, since: datetime | None, actor: str) -> list[dict]:
         params: dict[str, str] = {"agent": agent}
@@ -614,8 +618,23 @@ def _labelled(tree: dict, vendor: str, lanes: Lanes) -> dict:
     (0.4.12), null before that, so the UI reads one shape either way. And `tool`
     (kobo#474): whether holding the permission puts any tool in front of an agent
     (`gateway_lane.Lanes.opens_tool`); the picker greys a row that opens nothing, so a
-    grant that would do nothing is never asked for."""
-    groups = [{**g, "permissions": [{**p, "label": p.get("label"), "tool": lanes.opens_tool(vendor, p["name"])}
+    grant that would do nothing is never asked for.
+
+    A level passes through as the service sent it: `level` (`all` or `area`), `covers` (the
+    read permissions it includes) and `hidden` (true for a permission no longer offered that
+    an agent may still hold) are the service's to say, and are absent from a service that has
+    no levels, which the Access tab reads as its earlier list. A level opens a tool when it
+    does by its own name or when anything it covers does: it stands for those permissions,
+    and greying it because no tool names the level itself would leave it unaskable. That is
+    the picker's half of one rule; `gateway_lane.Covered` is the other, which gives an agent
+    that holds the level the lanes of what it covers. `Lanes.opens_tool` answers for one
+    name with no catalogue in hand, so the covered names are asked for here."""
+    def opens(p: dict) -> bool:
+        if lanes.opens_tool(vendor, p["name"]):
+            return True
+        return bool(p.get("level")) and any(lanes.opens_tool(vendor, str(c)) for c in p.get("covers") or [])
+
+    groups = [{**g, "permissions": [{**p, "label": p.get("label"), "tool": opens(p)}
                                     for p in g.get("permissions", [])]}
               for g in tree.get("groups", [])]
     return {**tree, "groups": groups}
@@ -702,6 +721,148 @@ def picker(bab: BabClient, actor: str, agent: str | None = None, *, lanes: Lanes
                     "account_noun": meta.get("account") or ACCOUNT_NOUN.get(vendor) or ("account" if meta["kind"] == "cloud" else None),
                     "organizations": [{"id": o["integration"], "name": o.get("name") or o["integration"]} for o in orgs],
                     "accounts": accounts, "groups": tree.get("groups", []), "tiers": tree.get("tiers", [])})
+    return out
+
+
+# ---- one connection, as the Access tab's two blocks ------------------------
+
+LEVEL_ALL = "all"
+LEVEL_AREA = "area"
+READ_TIER = "read"
+# Where an agent stands on a connection's read access.
+READ_NONE, READ_ALL, READ_AREAS = "none", "all", "areas"
+# Where one row stands. `included` is a row the agent reaches through a level it holds;
+# it can still be asked for by itself, which is what moving down from the level does.
+STATUS_GRANTED = "granted"
+STATUS_PENDING = "pending"
+STATUS_NO_TOOL = "no_tool"
+STATUS_REPOSITORIES_REQUIRED = "repositories_required"
+STATUS_NOT_PERMITTED = "not_permitted"
+STATUS_INCLUDED = "included"
+STATUS_AVAILABLE = "available"
+
+
+def levels_known(vendors: list[dict]) -> bool:
+    """Whether the permission service says anything about levels: some permission in the
+    picker's answer carries `level` or `hidden`. A service with no levels sends neither,
+    and the room then adds no blocks, which the Access tab reads as its earlier list."""
+    return any(p.get("level") or "hidden" in p
+               for v in vendors for g in v.get("groups", []) for p in g.get("permissions", []))
+
+
+def connection_access(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> dict | None:
+    """One connection as the Access tab and an assistant read it: `{"read": ..., "write": [...]}`,
+    worked out here once from the vendor's permission tree (`picker`), the connection's
+    ceiling, and what the agent holds (`grants`) and has asked for (`pending`).
+
+    `read.state` is where the agent stands: `all` when it holds or has asked for the vendor's
+    `all` level, `areas` when it holds or has asked for part (an area, a read permission, or
+    permissions no longer offered), else `none`. `read.all` is the `all` level's row, or None
+    for a vendor without one. `read.areas` are the rows to choose from in place of it: the
+    vendor's `area` levels when it has any (`areas_kind` `areas`), else the read permissions
+    the `all` level covers (`areas_kind` `permissions`); each says `covered_by_all`.
+    `read.other` are read rows outside that choice: a read permission no level covers, or
+    every read row of a vendor with no `all` level. `read.individual` are the permissions no
+    longer offered (`hidden`) that the agent still holds. `write` is one row per mutate or
+    destroy permission; no level ever includes one.
+
+    Every row carries `name`, `label`, `description`, `tier`, `status` (one of the `STATUS_*`
+    values above, the first that applies in that order), `grant_id` and `expires_at` when
+    granted, and `included_in` (the held level's name) when `status` is `included`.
+
+    None for a vendor the two blocks do not fit: no level and more than one read permission,
+    which keeps the searchable list. What a level includes is the permission service's to
+    say (`covers`); nothing here grants or widens anything."""
+    every = [p for g in vendor.get("groups", []) for p in g.get("permissions", [])]
+    hidden = [p for p in every if p.get("hidden")]
+    shown = [p for p in every if not p.get("hidden")]
+    full = next((p for p in shown if p.get("level") == LEVEL_ALL), None)
+    areas = [p for p in shown if p.get("level") == LEVEL_AREA]
+    plain = [p for p in shown if p.get("level") not in (LEVEL_ALL, LEVEL_AREA)]
+    reads = [p for p in plain if p.get("tier") == READ_TIER]
+    writes = [p for p in plain if p.get("tier") != READ_TIER]
+    covered = set((full or {}).get("covers") or [])
+    if full is None:
+        if len(areas) + len(reads) > 1:
+            return None
+        choices, other, kind = [], [*areas, *reads], "permissions"
+    elif areas:
+        choices, other, kind = areas, reads, "areas"
+    else:
+        choices, other, kind = ([p for p in reads if p["name"] in covered],
+                                [p for p in reads if p["name"] not in covered], "permissions")
+
+    here = account["id"]
+    held = {g.get("permission"): g for g in grants
+            if g.get("integration") == here and g.get("state", "active") != "expired"}
+    waiting = {p for r in pending if r.get("integration") == here and r.get("kind") != "repositories"
+               for p in r.get("permissions") or []}
+    ceiling = set(account.get("ceiling") or [])
+
+    def by_all(p: dict) -> bool:
+        return full is not None and p is not full and (p.get("level") == LEVEL_AREA or p["name"] in covered)
+
+    def included_in(p: dict) -> str | None:
+        if p.get("tier") != READ_TIER:
+            return None
+        if full is not None and full["name"] in held and by_all(p):
+            return full["name"]
+        return next((a["name"] for a in areas if a["name"] in held and p["name"] in (a.get("covers") or [])), None)
+
+    def row(p: dict, **more) -> dict:
+        name, grant, through = p["name"], held.get(p["name"]), None
+        if grant is not None:
+            status = STATUS_GRANTED
+        elif name in waiting:
+            status = STATUS_PENDING
+        elif p.get("tool") is False:
+            status = STATUS_NO_TOOL
+        elif account.get("all_repositories") and p.get("tier") != READ_TIER:
+            status = STATUS_REPOSITORIES_REQUIRED
+        elif name not in ceiling:
+            status = STATUS_NOT_PERMITTED
+        elif (through := included_in(p)) is not None:
+            status = STATUS_INCLUDED
+        else:
+            status = STATUS_AVAILABLE
+        return {"name": name, "label": p.get("label"), "description": p.get("description"), "tier": p.get("tier"),
+                "status": status, "grant_id": grant.get("id") if grant else None,
+                "expires_at": grant.get("expires_at") if grant else None, "included_in": through, **more}
+
+    def asked(p: dict) -> bool:
+        return p["name"] in held or p["name"] in waiting
+
+    individual = [{"name": p["name"], "label": p.get("label"), "tier": p.get("tier"),
+                   "grant_id": held[p["name"]].get("id"), "expires_at": held[p["name"]].get("expires_at")}
+                  for p in hidden if p["name"] in held]
+    if full is not None and asked(full):
+        state = READ_ALL
+    elif any(asked(p) for p in choices) or individual or (full is None and any(asked(p) for p in other)):
+        state = READ_AREAS
+    else:
+        state = READ_NONE
+    return {
+        "read": {"state": state, "all": row(full) if full is not None else None,
+                 "areas": [row(p, covered_by_all=by_all(p)) for p in choices], "areas_kind": kind,
+                 "other": [row(p) for p in other], "individual": individual},
+        "write": [row(p) for p in writes],
+    }
+
+
+def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[dict], *, known: bool) -> list[dict]:
+    """`vendors` with `read` and `write` (`connection_access`) on every connected account of
+    every vendor they fit, when the permission service knows levels (`known`, from
+    `levels_known` over the picker's whole answer). Unknown, or a vendor they do not fit:
+    the account is left as it was."""
+    if not known:
+        return vendors
+    out = []
+    for v in vendors:
+        accounts = []
+        for a in v.get("accounts", []):
+            blocks = connection_access(v, a, grants, pending) if a.get("connected") else None
+            accounts.append({**a, **blocks} if blocks else a)
+        out.append({**v, "accounts": accounts})
     return out
 
 

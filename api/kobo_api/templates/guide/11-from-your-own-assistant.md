@@ -48,7 +48,7 @@ Run it:
 
 Give it access:
 - **set agent repositories**: which GitHub repositories the agent may work with. One taken out stops at once. One added to a set the agent already uses waits for a reviewer.
-- **request access**: ask for a permission on something the room is connected to. Nothing is granted by asking; a reviewer decides in Admin, under Review.
+- **request access**: ask for a permission on something the room is connected to. Where a connection offers full read access, or one area of it, your assistant asks for that by name in place of the permissions it includes. Nothing is granted by asking; a reviewer decides in Admin, under Review.
 
 Operators only: **move agent** between groups. An agent's owner or an operator can **set runtime image**.
 

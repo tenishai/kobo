@@ -132,6 +132,8 @@ NOT_YET: dict[Route, str] = {
     ("GET", "/api/agents/{name}/grants"): "kobo_list_agent_owners: who can see and manage the agent",
     ("POST", "/api/agents/{name}/grants"): "kobo_add_agent_owner: share the agent with a person",
     ("DELETE", "/api/agents/{name}/grants/{email}"): "kobo_remove_agent_owner: stop sharing it with a person",
+    # Access: giving a permission up needs no review, so the agent's owner does it on the Access tab.
+    ("DELETE", "/api/agents/{name}/access/grants/{grant_id}"): "kobo_remove_access: remove a permission the agent holds",
     # Groups.
     ("GET", "/api/catalog/groups"): "kobo_list_groups: the room's groups and which of them the caller may create in",
     ("POST", "/api/group-requests"): "kobo_request_group: ask an admin for a group the room does not have",
@@ -236,10 +238,9 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/admin/spend"): Reason.ADMIN,
     ("GET", "/api/admin/spend/limits"): Reason.ADMIN,
     ("PUT", "/api/admin/spend/limits"): Reason.ADMIN,
-    # Review: an access request, a grant taken back, a group somebody asked for.
+    # Review: an access request, a group somebody asked for.
     ("GET", "/api/admin/access/requests"): Reason.ADMIN_DECIDE,
     ("POST", "/api/admin/access/decide"): Reason.ADMIN_DECIDE,
-    ("DELETE", "/api/agents/{name}/access/grants/{grant_id}"): Reason.ADMIN_DECIDE,
     ("GET", "/api/group-requests"): Reason.ADMIN_DECIDE,
     ("POST", "/api/group-requests/{request_id}/done"): Reason.ADMIN_DECIDE,
     ("POST", "/api/group-requests/{request_id}/declined"): Reason.ADMIN_DECIDE,

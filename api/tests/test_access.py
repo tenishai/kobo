@@ -5635,7 +5635,7 @@ def test_ask_review_hold_revoke_and_the_topology_push(tmp_path, fake_storage):
     assert (grant["permission"], grant["expires_at"], grant["granted_by"]) == ("aws_cloudtrail_lake_query", None, "ops@example.com")
     assert page["pending"] == []
 
-    # Revoke now is an admin's; leases come from bab.
+    # Revoke now, by a room admin under their own name; leases come from bab.
     assert c.delete(f"/api/agents/ledger/access/grants/{grant['id']}", headers=h).json() == {"revoked": grant["id"]}
     assert bab.revoked == [(grant["id"], "ops@example.com")]
     assert c.get("/api/agents/ledger/leases", headers=h).json() == {"available": True, "leases": []}
@@ -5655,6 +5655,91 @@ def test_ask_review_hold_revoke_and_the_topology_push(tmp_path, fake_storage):
     actor, agents = bab.topologies[-1]
     assert actor == "ops@example.com"
     assert agents == [{"name": "ledger", "team": "shared", "namespace": "ledger", "service_account": "agent-ledger"}]
+
+
+def test_a_permission_is_removed_by_whoever_may_ask_and_only_from_their_own_agent(tmp_path, fake_storage):
+    """Gate (authorization): `DELETE /api/agents/{name}/access/grants/{grant_id}`. Giving access
+    up needs no review, so the gate is the request route's own: the agent's owner, a person who
+    manages it (never for `a2a_ask`, which ends a pair between agents) or a room operator.
+    Someone who can see the agent and is none of those gets the 403 verbatim. The number in the
+    path must be a grant of the agent in the path, or an owner could remove another agent's.
+    For anyone who is not a room admin the room asks the permission service as itself, since
+    that service takes a revoke from its reviewers only, and the audit row names the person."""
+    from kobo_api.models import GRANT_ROLE_MANAGE, AuditLog
+
+    engine = create_engine(f"sqlite:///{tmp_path}/kobo.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    config = Config(workdir=tmp_path / "work", iap_audience=WHOAMI_AUDIENCE, operators=["ops@example.com"],
+                    admin_panel=True, bab_url="http://bab.bab.svc:8080")
+    private_key, jwk = _generate_jwk__api_org_status()
+    bab = FakeBab()
+    clients = Clients(github=FakeGitHub(), gojira=FakeGojira(), cloud=FakeCloud(), agent=FakeAgent(),
+                      kubectl=FakeKubectl(), storage=fake_storage)
+    clients.bab = bab
+    app = create_app(session_factory, config=config, clients=clients, iap_jwks_fetcher=_fetcher__api_org_status(jwk))
+    with session_factory() as s:
+        for name, owner in (("ledger", "owner@example.com"), ("vault", "other@example.com")):
+            s.add(Agent(name=name, persona="helpful-generalist", model_id="vertex_ai/claude-sonnet-4-5", skills=[],
+                        status=AgentStatus.READY, repo_full_name=f"example-org/agent-{name}", team="shared",
+                        created_by=owner))
+        s.add(AgentUserGrant(agent_name="ledger", email="manager@example.com", role=GRANT_ROLE_MANAGE))
+        s.commit()
+    c = TestClient(app)
+
+    def as_(email):
+        return {ASSERTION_HEADER: _sign_whoami(private_key, email=email)}
+
+    def held(agent, permission="aws_inventory_read", integration="aws-prod"):
+        gid = max(bab._grants, default=0) + 1
+        bab._grants[gid] = {"id": gid, "agent": agent, "integration": integration, "permission": permission,
+                            "tier": "read", "gated": False, "expires_at": None, "granted_by": "ops@example.com",
+                            "created_at": "2026-10-29T12:05:00", "request_id": None, "state": "active"}
+        return gid
+
+    def revoke(email, grant_id, agent="ledger"):
+        return c.delete(f"/api/agents/{agent}/access/grants/{grant_id}", headers=as_(email))
+
+    # The page is told who may remove: whoever may ask, not only who may decide.
+    page = c.get("/api/agents/ledger/access", headers=as_("owner@example.com")).json()
+    assert (page["can_request"], page["can_revoke"], page["can_decide"]) == (True, True, False)
+    seen = c.get("/api/agents/ledger/access", headers=as_("stranger@example.com")).json()
+    assert (seen["can_request"], seen["can_revoke"], seen["can_decide"]) == (False, False, False)
+
+    # A person who can see the agent and neither owns nor manages it removes nothing.
+    first = held("ledger")
+    refused = revoke("stranger@example.com", first)
+    assert refused.status_code == 403
+    assert refused.json() == {"error": "Only this agent's owner or a room operator can change it."}
+    assert bab.revoked == [] and first in bab._grants
+
+    # The owner removes its own agent's permission; the room asks as itself; the audit row names the owner.
+    assert revoke("owner@example.com", first).json() == {"revoked": first}
+    assert bab.revoked == [(first, "room@kobo")]
+    # and tells the permission service whose behalf it is on
+    assert bab.revoked_for == ["owner@example.com"]
+    with session_factory() as s:
+        (row,) = s.query(AuditLog).filter_by(action="access.revoke").all()
+        assert (row.actor, row.agent_name, row.detail["permission"], row.detail["integration"]) == (
+            "owner@example.com", "ledger", "aws_inventory_read", "aws-prod")
+
+    # A manager does too, except an agent to agent pairing, which stays the owner's.
+    second, pair = held("ledger"), held("ledger", permission="a2a_ask", integration="vault")
+    assert revoke("manager@example.com", pair).status_code == 403
+    assert revoke("manager@example.com", second).status_code == 200
+    assert revoke("owner@example.com", pair).status_code == 200
+    assert bab.revoked[1:] == [(second, "room@kobo"), (pair, "room@kobo")]
+
+    # Another agent's grant, named through the owner's own agent, is not there to remove.
+    theirs = held("vault")
+    crossed = revoke("owner@example.com", theirs)
+    assert (crossed.status_code, crossed.json()) == (404, {"error": "this agent holds no such permission"})
+    assert revoke("owner@example.com", theirs, agent="vault").status_code == 403
+    assert theirs in bab._grants and len(bab.revoked) == 3
+
+    # A room operator revokes as before, under their own name.
+    assert revoke("ops@example.com", theirs, agent="vault").json() == {"revoked": theirs}
+    assert bab.revoked[-1] == (theirs, "ops@example.com")
 
 
 def test_the_permission_service_files_an_agent_under_its_group(tmp_path, fake_storage):
@@ -8062,7 +8147,7 @@ def test_a_repository_added_to_a_set_the_agent_holds_a_level_on_waits_for_a_revi
     trail = c.get("/api/admin/audit", headers=h, params={"q": "acme/web"}).json()
     summaries = [e["summary"] for e in trail["rows"]]
     assert "Approved adding acme/web for ledger on github-ledger" in summaries
-    assert any(s.endswith("asked to add acme/web to ledger's repositories on GitHub; waiting for review") for s in summaries)
+    assert any(s.endswith("asked to add acme/web to ledger's repositories on GitHub; pending review") for s in summaries)
 
     # A pick that drops one and adds another: the drop lands now, the addition waits.
     r = c.put("/api/agents/ledger/github/repositories", headers=h,
@@ -8109,7 +8194,7 @@ def test_every_repository_is_read_alone_and_widening_a_held_set_to_it_waits_for_
     assert r.status_code == 202 and r.json()["repositories"] == ["acme/infra"] and r.json()["all"] is False
     assert r.json()["waiting"]["all"] is True
     trail = [e["summary"] for e in c.get("/api/admin/audit", headers=h).json()["rows"]]
-    assert any(t.endswith("asked to give ledger every repository on GitHub, for Read alone; waiting for review") for t in trail)
+    assert any(t.endswith("asked to give ledger every repository on GitHub, for Read alone; pending review") for t in trail)
 
 
 def test_the_gateway_lane_follows_each_github_level_and_withdraws_what_is_revoked(tmp_path, fake_storage):
@@ -8887,6 +8972,95 @@ def test_a_lane_new_to_a_release_reaches_an_agent_that_already_held_the_permissi
 
     pushes = len(github.pushes)
     assert gateway_lane._heal_ready_agents(c.app) == [] and len(github.pushes) == pushes
+
+
+def test_a_held_level_earns_the_lanes_of_everything_it_covers_and_an_area_only_its_own():
+    """Gate (authorization): the permission service's catalogue may mark a permission as a level
+    and name the read permissions it `covers`. An agent that holds only the `all` level is put
+    in front of exactly the tools an agent holding every covered permission is: the same lanes
+    (the handler cards whose tools name a covered permission, and the room's own target for a
+    permission, `TARGET_PERMISSION_LANES`) and the same allow patterns. An area earns its own
+    covered permissions' lanes and nothing of another area's. A catalogue with no `covers`, or
+    one that cannot be read, changes nothing: each grant counts for itself, as before levels.
+    And the heal pass reads each vendor's catalogue once for the pass, not once per agent."""
+    from kobo_api import gateway_lane
+
+    lanes = _lanes([
+        _card("gcp-compute", "gcp", "gcp:read", [("instances", {"permissions": ["gcp_compute_read"], "risk": "low"})]),
+        # A card whose tools name one permission: cluster reads.
+        _card("gcp-clusters", "gcp", "gcp:clusters", [("workloads", {"permissions": ["gcp_gke_workloads_read"], "risk": "low"})]),
+        _card("gcp-logs", "gcp", "gcp:logs", [("entries", {"permissions": ["gcp_logging_read"], "risk": "low"})]),
+    ])
+    reads = ["gcp_compute_read", "gcp_gke_workloads_read", "gcp_logging_read"]
+    levelled = {"vendor": "gcp", "tiers": [], "groups": [{"name": "Read access", "permissions": [
+        {"name": "gcp_all_read", "tier": "read", "level": "all", "covers": reads},
+        {"name": "gcp_area_compute_read", "tier": "read", "level": "area", "covers": reads[:2]},
+        {"name": "gcp_area_operations_read", "tier": "read", "level": "area", "covers": reads[2:]},
+        *({"name": name, "tier": "read", "hidden": True} for name in reads)]}]}
+    github = {"vendor": "github", "tiers": [], "groups": [{"name": "Repositories", "permissions": [
+        {"name": "github_all_read", "tier": "read", "level": "all", "covers": ["github_repos_read"]},
+        {"name": "github_repos_read", "tier": "read", "hidden": True}]}]}
+
+    def room(catalogue):
+        bab = FakeBab(integrations=[
+            {"integration": "acme-prod", "vendor": "gcp", "ceiling": []},
+            {"integration": "github", "vendor": "github", "ceiling": []}])
+        bab._catalogue["gcp"] = catalogue
+        bab._catalogue["github"] = github
+        held = {"full": ["gcp_all_read"], "each": reads, "area": ["gcp_area_compute_read"], "two": reads[:2],
+                "none": []}
+        for agent, permissions in held.items():
+            for permission in permissions:
+                gid = len(bab._grants) + 1
+                bab._grants[gid] = {"id": gid, "agent": agent, "integration": "acme-prod", "permission": permission,
+                                    "state": "active"}
+        bab._grants[99] = {"id": 99, "agent": "coder", "integration": "github", "permission": "github_all_read",
+                           "state": "active"}
+        return bab
+
+    def earned(bab, agent):
+        held = gateway_lane.held_lanes(bab, agent, "x", lanes=lanes)
+        return ({h for lane in held for h in lane.handlers}, {s for lane in held for s in lane.scopes},
+                gateway_lane.desired_allow(held))
+
+    bab = room(levelled)
+    assert gateway_lane.held_permissions(bab, "full", "x") == [("gcp", "gcp_all_read"), *(("gcp", name) for name in reads)]
+    everything = ({"gcp-compute", "gcp-clusters", "gcp-logs"}, {"gcp:read", "gcp:clusters", "gcp:logs"},
+                  {"gcp-compute.*", "gcp-clusters.*", "gcp-logs.*"})
+    assert earned(bab, "full") == earned(bab, "each") == everything
+    assert earned(bab, "area") == earned(bab, "two") == (
+        {"gcp-compute", "gcp-clusters"}, {"gcp:read", "gcp:clusters"}, {"gcp-compute.*", "gcp-clusters.*"})
+    # The room's own target for one permission is reached through the level that covers it.
+    assert gateway_lane.held_lanes(bab, "coder", "x", lanes=lanes) == [
+        gateway_lane.TARGET_PERMISSION_LANES[("github", "github_repos_read")]]
+
+    # No `covers` in the catalogue: a grant counts for itself and nothing more.
+    plain = room({"vendor": "gcp", "tiers": [], "groups": [{"name": "Read", "permissions": [
+        {"name": name, "tier": "read"} for name in ["gcp_all_read", *reads]]}]})
+    assert gateway_lane.held_permissions(plain, "full", "x") == [("gcp", "gcp_all_read")]
+    assert gateway_lane.held_permissions(plain, "each", "x") == [("gcp", name) for name in reads]
+    assert earned(plain, "full") == (set(), set(), set()) and earned(plain, "each") == everything
+    # A catalogue this room has never read and cannot read now is the same as none.
+    del plain._catalogue["gcp"]
+    assert gateway_lane.held_permissions(plain, "each", "x") == [("gcp", name) for name in reads]
+    # One the room has read keeps its covers through a read that fails, so a moment
+    # without the catalogue never withdraws the tools of an agent that holds a level.
+    del bab._catalogue["gcp"]
+    assert earned(bab, "full") == everything
+
+    # The heal pass: every agent, each vendor's catalogue once.
+    bab = room(levelled)
+    asked: list[str] = []
+    read = bab.catalogue
+    bab.catalogue = lambda vendor, actor: asked.append(vendor) or read(vendor, actor)
+    admin = FakeLiminalAdmin([])
+    clients = SimpleNamespace(liminal_admin=admin)
+    names = ["full", "each", "area", "two", "none", "coder"]
+    assert gateway_lane.heal(clients, bab, names, "room@kobo", lanes=lanes) == ["full", "each", "area", "two", "coder"]
+    assert sorted(asked) == ["gcp", "github"]
+    full, each = admin.grants[("cabal-core", "full")], admin.grants[("cabal-core", "each")]
+    assert (set(full.scopes), set(full.allowed_handlers)) == (set(each.scopes), set(each.allowed_handlers)) == everything[1::-1]
+    assert set(admin.grants[("cabal-core", "area")].allowed_handlers) == {"gcp-compute", "gcp-clusters"}
 
 
 # --- the room's groups, read from the directory (2026-12-02) ---

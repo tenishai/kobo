@@ -2698,6 +2698,7 @@ class FakeBab:
         self.error = error
         self.topologies: list[tuple[str, list[dict]]] = []
         self.revoked: list[tuple[int, str]] = []
+        self.revoked_for: list[str | None] = []   # `on_behalf_of` of each revoke, in order
         self.probes: list[tuple[str, str]] = []
         self.gcp_probes: list[dict] = []
         self.datadog_probes: list[str] = []
@@ -2888,10 +2889,11 @@ class FakeBab:
         self._guard()
         return [dict(g) for g in self._grants.values() if g["agent"] == agent]
 
-    def revoke(self, grant_id, actor):
+    def revoke(self, grant_id, actor, on_behalf_of=None):
         self._guard()
         self._grants.pop(grant_id, None)
         self.revoked.append((grant_id, actor))
+        self.revoked_for.append(on_behalf_of)
         return {"revoked": grant_id}
 
     def talks_to(self, agent, actor):
