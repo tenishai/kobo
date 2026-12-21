@@ -95,6 +95,7 @@
     canAdminister = false,
     section = $bindable(DEFAULT_HARNESS_SECTION),
     persona = undefined,
+    active = true,
   }: {
     agentName: string;
     kind?: string;
@@ -146,6 +147,10 @@
     section?: HarnessSectionId;
     /** Persona: `MetadataDetails`, mounted by the page and rendered here. */
     persona?: Snippet;
+    /** Whether the Harness tab is the one selected. Every tab of the page
+     * stays mounted, and so does every section in here; the Skills section
+     * asks the room nothing until it is the one a person is looking at. */
+    active?: boolean;
   } = $props();
 
   // --- Access request (2026-09-29) ------------------------------------------
@@ -546,6 +551,7 @@
           <SkillsPanel
             {agentName}
             {frozen}
+            active={active && section === "skills"}
             recommendWho={capability ?? ""}
             recommendWhat={purposeTags.join(" ")}
           />

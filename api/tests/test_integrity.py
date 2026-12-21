@@ -150,7 +150,7 @@ from kobo_api.search import (
     search,
 )
 from kobo_api.sero import HttpxSeroClient, deliver_secret
-from kobo_api.skills import SkillsError, save_local_skill
+from kobo_api.skills import Reconciler, SkillsError, reconcile_once, save_local_skill
 from kobo_api.slack_setup import wire_slack
 from kobo_api.slack_state import encode_channels
 from kobo_api.steps import (
@@ -5169,18 +5169,168 @@ def test_batch_add_lands_every_pick_in_one_push(session_factory__web_skills, con
     ]
 
 
-def test_list_skills_repo_failure_degrades_to_ledger_and_never_prunes(
+class _SkillsRepo__web_skills(FakeGitHub):
+    """An agent's repository as far as its skills go: `skills` is what
+    `bundle/skills/` holds at a clone. `hold`, when set, keeps a clone
+    waiting inside the host until the test lets it go, so a test can look
+    at the room while a clone is under way."""
+
+    def __init__(self, skills=(), **kwargs):
+        super().__init__(**kwargs)
+        self.skills = list(skills)
+        self.hold: threading.Event | None = None
+        self.entered = threading.Event()
+
+    def clone(self, repo: str, dest: Path) -> None:
+        if self.hold is not None:
+            self.entered.set()
+            assert self.hold.wait(10), "the test never let the clone finish"
+        super().clone(repo, dest)
+        for skill_id in self.skills:
+            skill_dir = dest / "bundle" / "skills" / skill_id
+            skill_dir.mkdir(parents=True, exist_ok=True)
+            (skill_dir / "SKILL.md").write_text(f"---\nname: {skill_id}\ndescription: A skill.\n---\nBody.\n")
+
+
+CATALOG_PICK__web_skills = {"name": "kept", "team": "sre", "sha": "pin-1", "source": "catalog"}
+
+
+def test_listing_an_agents_skills_answers_from_the_ledger_and_never_waits_on_a_clone(
     session_factory__web_skills, config__web_skills
 ):
-    """Data integrity: List skills repo failure degrades to ledger and never prunes."""
-    github = _RaisingGitHub__web_skills()  # clone raises ClientError
+    """Data integrity: the Skills tab's read is the room's ledger. The
+    request clones nothing and waits for nothing; the check against the
+    agent's files runs behind it, and its result is the next answer."""
+    github = _SkillsRepo__web_skills(skills=["kept", "by-hand"])
     client = _make_client__web_skills(session_factory__web_skills, config__web_skills, github=github)
-    _seed_agent__web_skills(session_factory__web_skills, config__web_skills, skills=[{"name": "kept", "source": "local"}])
+    _seed_agent__web_skills(session_factory__web_skills, config__web_skills, skills=[CATALOG_PICK__web_skills])
 
-    response = client.get(f"/api/agents/{AGENT_NAME}/skills")
+    # An app nobody started has nothing running behind a request.
+    quiet = client.get(f"/api/agents/{AGENT_NAME}/skills")
+    assert quiet.status_code == 200 and github.cloned == []
+    assert quiet.json() == {
+        "skills": [{"name": "kept", "team": "sre", "source": "catalog", "sha": "pin-1", "editable": False}],
+        "checked_at": None,
+        "checking": False,
+    }
 
-    assert response.status_code == 200
-    assert [s["name"] for s in response.json()["skills"]] == ["kept"]
+    # Started, the room checks the agent's files in the background. The
+    # clone is held inside the host: the answer comes back all the same.
+    client.app.state.skills_reconciler.arm()
+    github.hold = threading.Event()
+    during = client.get(f"/api/agents/{AGENT_NAME}/skills")
+    assert github.entered.wait(10), "no check was started"
+    assert [s["name"] for s in during.json()["skills"]] == ["kept"]
+    assert (during.json()["checked_at"], during.json()["checking"]) == (None, True)
+    # Asked again while that check runs, on this instance or another: no second clone.
+    assert client.get(f"/api/agents/{AGENT_NAME}/skills").json()["checking"] is True
+
+    github.hold.set()
+    client.app.state.skills_reconciler.settle()
+    after = client.get(f"/api/agents/{AGENT_NAME}/skills").json()
+    assert after["skills"] == [
+        {"name": "kept", "team": "sre", "source": "catalog", "sha": "pin-1", "editable": False},
+        {"name": "by-hand", "team": None, "source": "local", "sha": None, "editable": True},
+    ]
+    assert after["checked_at"] is not None and after["checking"] is False
+    assert len(github.cloned) == 1
+
+
+def test_a_check_sets_the_ledger_against_the_agents_files_once_across_instances(
+    session_factory__web_skills, config__web_skills
+):
+    """Data integrity: a check keeps what the room knows about a skill the
+    files still hold, lists one that was merged by hand as local, and drops
+    one the files no longer have. It is claimed in the database, so two
+    instances asked together make one clone, and an unreachable repository
+    changes nothing."""
+    github = _SkillsRepo__web_skills(skills=["kept", "by-hand"])
+    _seed_agent__web_skills(
+        session_factory__web_skills,
+        config__web_skills,
+        skills=[CATALOG_PICK__web_skills, {"name": "removed-by-hand", "source": "local"}],
+    )
+
+    assert reconcile_once(session_factory__web_skills, github, AGENT_NAME) == "checked"
+    assert _load_agent_skills(session_factory__web_skills) == [
+        CATALOG_PICK__web_skills,
+        {"name": "by-hand", "source": "local"},
+    ]
+    # Another instance, asked a moment later: the first one's claim stands.
+    assert reconcile_once(session_factory__web_skills, github, AGENT_NAME) == "not due"
+    assert len(github.cloned) == 1
+    # A change the room made asks again whatever the clock says.
+    assert reconcile_once(session_factory__web_skills, github, AGENT_NAME, force=True) == "checked"
+    assert len(github.cloned) == 2
+
+    # An unreachable repository is never evidence of absence.
+    down = _RaisingGitHub__web_skills()
+    assert reconcile_once(session_factory__web_skills, down, AGENT_NAME, force=True) == "unreachable"
+    assert [e["name"] for e in _load_agent_skills(session_factory__web_skills)] == ["kept", "by-hand"]
+
+
+def test_a_change_the_room_makes_while_a_check_runs_is_never_undone(
+    session_factory__web_skills, config__web_skills
+):
+    """Data integrity: a check's listing can predate a change the room made
+    meanwhile. A skill added during the clone is not dropped for being
+    absent from it, and one removed during it is not brought back."""
+    github = _SkillsRepo__web_skills(skills=["kept", "just-removed"])
+    github.hold = threading.Event()
+    _seed_agent__web_skills(
+        session_factory__web_skills,
+        config__web_skills,
+        skills=[CATALOG_PICK__web_skills, {"name": "just-removed", "source": "local"}],
+    )
+
+    outcome: list[str] = []
+    check = threading.Thread(
+        target=lambda: outcome.append(reconcile_once(session_factory__web_skills, github, AGENT_NAME))
+    )
+    check.start()
+    assert github.entered.wait(10)
+    # While the clone is in the host's hands, the room adds one skill and removes another.
+    added = {"name": "just-added", "team": "growth", "sha": "pin-2", "source": "catalog"}
+    with session_factory__web_skills() as session:
+        agent = session.query(Agent).filter_by(name=AGENT_NAME).one()
+        agent.skills = [CATALOG_PICK__web_skills, added]
+        session.commit()
+    github.hold.set()
+    check.join(10)
+
+    assert outcome == ["checked"]
+    assert _load_agent_skills(session_factory__web_skills) == [CATALOG_PICK__web_skills, added]
+
+
+def test_one_check_per_agent_runs_at_a_time_and_a_change_makes_it_look_again(
+    session_factory__web_skills, config__web_skills
+):
+    """Data integrity: asked for the same agent while its check is running,
+    the room starts no second clone. A change made meanwhile is looked at
+    once more when the running check ends, since its clone may predate it."""
+    github = _SkillsRepo__web_skills(skills=["kept"])
+    github.hold = threading.Event()
+    _seed_agent__web_skills(session_factory__web_skills, config__web_skills, skills=[CATALOG_PICK__web_skills])
+    reconciler = Reconciler(session_factory__web_skills, lambda: github)
+    assert reconciler.soon(AGENT_NAME, REPO) is False   # not started: nothing runs
+    reconciler.arm()
+
+    assert reconciler.soon(AGENT_NAME, REPO) is True
+    assert github.entered.wait(10)
+    for _ in range(3):
+        assert reconciler.soon(AGENT_NAME, REPO) is True
+    github.hold.set()
+    reconciler.settle()
+    assert len(github.cloned) == 1
+
+    github.hold, github.entered = threading.Event(), threading.Event()
+    reconciler.soon(AGENT_NAME, REPO, force=True)
+    assert github.entered.wait(10)
+    reconciler.soon(AGENT_NAME, REPO, force=True)
+    reconciler.soon(AGENT_NAME, REPO, force=True)
+    github.hold.set()
+    reconciler.settle()
+    assert len(github.cloned) == 3   # the one that was running, and one look after it
 
 
 def test_refresh_never_overwrites_a_local_skill(session_factory__web_skills, config__web_skills):
@@ -7179,6 +7329,36 @@ def test_baseline_migration_applies_to_empty_sqlite_db_and_matches_current_model
     """Data integrity: Baseline migration applies to empty sqlite db and matches current models."""
     db_path = tmp_path / "baseline.db"
     _assert_baseline_matches_models(f"sqlite:///{db_path}")
+
+
+def test_the_skills_copy_migration_adds_to_a_room_and_comes_back_off(tmp_path):
+    """Data integrity: the migration that gives the room its own copy of the
+    skill sources adds two tables and two nullable columns to a room on the
+    migration before it, and takes exactly those away again."""
+    from sqlalchemy import inspect
+
+    db_url = f"sqlite:///{tmp_path / 'room.db'}"
+    cfg = _alembic_config(db_url)
+    engine = create_engine(db_url)
+
+    def shape() -> tuple[set[str], set[str]]:
+        inspector = inspect(engine)
+        new_tables = {"skill_source_listings", "skill_source_previews"} & set(inspector.get_table_names())
+        columns = {c["name"] for c in inspector.get_columns("agents")}
+        return new_tables, {"skills_checked_at", "skills_check_tried_at"} & columns
+
+    try:
+        command.upgrade(cfg, "e9b1d3f5a7c2")
+        assert shape() == (set(), set())
+        command.upgrade(cfg, "a2c4e6f8b0d3")
+        assert shape() == (
+            {"skill_source_listings", "skill_source_previews"},
+            {"skills_checked_at", "skills_check_tried_at"},
+        )
+        command.downgrade(cfg, "e9b1d3f5a7c2")
+        assert shape() == (set(), set())
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.skipif(

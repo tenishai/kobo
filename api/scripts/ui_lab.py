@@ -1,9 +1,12 @@
 """A local room for working on the UI: the real API routes over the test
 fakes, seeded with a handful of agents in every state the UI draws.
 
-Nothing here reaches GitHub, the cluster, the switchboard or any bucket.
-The database is a throwaway SQLite file under api/.lab/, re-seeded on every
-start unless KOBO_LAB_KEEP=1.
+Nothing here reaches the cluster, the switchboard or any bucket, and nothing
+reaches GitHub but one thing: like any room, the lab reads the public skill
+sources (three public repositories, no key) half a minute after it starts,
+so the admin Skills page has something to show. KOBO_LAB_SKILL_SOURCES=0
+gives the lab no sources and keeps it offline. The database is a throwaway
+SQLite file under api/.lab/, re-seeded on every start unless KOBO_LAB_KEEP=1.
 
     cd api && .venv/bin/python scripts/ui_lab.py        # API on :8100
     cd ui  && npm run dev                               # UI on :5173, proxies /api
@@ -116,6 +119,27 @@ class LabGroups:
         if email == ME:
             return ["infra-engineering", "growth"]
         return ["growth"]
+
+
+class LabGitHub(FakeGitHub):
+    """The lab's agent repositories hold the skills each agent's row lists.
+    The room sets an agent's list against its files in the background
+    (`kobo_api.skills.Reconciler`); a repository with no skills in it would
+    empty every seeded agent's Skills section a moment after it opened."""
+
+    def __init__(self, session_factory) -> None:
+        super().__init__()
+        self._sessions = session_factory
+
+    def clone(self, repo: str, dest: Path) -> None:
+        super().clone(repo, dest)
+        with self._sessions() as session:
+            agent = session.query(Agent).filter_by(repo_full_name=repo).first()
+            carried = [entry["name"] for entry in agent.skills] if agent is not None else []
+        for name in carried:
+            skill = dest / "bundle" / "skills" / name
+            skill.mkdir(parents=True, exist_ok=True)
+            (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: A lab skill.\n---\n\nBody.\n")
 
 
 class LabIdentity:
@@ -506,6 +530,7 @@ def main() -> None:
         models=MODELS,
         skills_bucket=SKILLS_BUCKET,
         personas_bucket=PERSONAS_BUCKET,
+        **({"skill_sources": []} if os.environ.get("KOBO_LAB_SKILL_SOURCES") == "0" else {}),
         cabal_url="http://cabal.lab",
         agent_endpoint_template="http://agent-{name}.lab",
         noto_url="https://noto.example",
@@ -521,7 +546,7 @@ def main() -> None:
         _seed(session_factory)
 
     clients = Clients(
-        github=FakeGitHub(),
+        github=LabGitHub(session_factory),
         gojira=FakeGojira(),
         cloud=FakeCloud(),
         agent=FakeAgent(reply="Hello from the lab. Nothing I say leaves this laptop."),

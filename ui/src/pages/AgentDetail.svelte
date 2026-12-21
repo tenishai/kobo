@@ -1108,6 +1108,7 @@
               canAdminister={invites.isSuccess}
               bind:section={harnessSection}
               persona={connected ? undefined : personaSection}
+              active={activeTab === "harness"}
             />
           {:else if tab === "secrets"}
             <!-- The agent's secrets and variables (issue #368), nothing else.

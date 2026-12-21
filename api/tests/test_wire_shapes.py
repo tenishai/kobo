@@ -24,6 +24,7 @@ import yaml
 from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from mcp.server.fastmcp import Context
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.context import RequestContext
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -4438,6 +4439,153 @@ def test_set_agent_skills_is_marked_destructive(session_factory__mcp_tools_write
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "kobo_set_agent_skills")
 
     assert tool.annotations.destructiveHint is True
+
+
+def _skills_room__mcp_tools_write(session_factory, config, entries, *, github=None):
+    """A room that keeps its own skills index (`index.json`), with one ready
+    agent, `clio`, owned by owner-a: the app, and the fake repository host
+    its skill changes are pushed to."""
+    storage = FakeStorage()
+    seed_default_personas(storage, bucket=config.personas_bucket)
+    for entry in entries:
+        storage.write_bytes(
+            config.skills_bucket,
+            f"{entry['team']}/{entry['id']}/SKILL.md",
+            f"---\nname: {entry['id']}\ndescription: {entry['description']}\n---\nBody.\n".encode(),
+            metadata={"source-sha": entry["sha"]},
+        )
+    storage.write_bytes(config.skills_bucket, "index.json", json.dumps({"entries": entries}).encode())
+    github = github if github is not None else FakeGitHub()
+    app = _app__mcp_tools_write(
+        session_factory, config, groups_resolver=_resolver__mcp_tools_write(), storage=storage, github=github
+    )
+    with session_factory() as session:
+        session.add(Agent(
+            name="clio", persona="helpful-generalist", model_id=config.models[0].id, status=AgentStatus.READY,
+            repo_full_name="acme/agent-clio", group_name="growth", created_by="owner-a@example.com",
+            skills=[{"name": "carried", "team": "growth", "sha": "pin-0", "source": "catalog"}],
+        ))
+        session.commit()
+    return app, github
+
+
+def _skill_entry(skill_id: str, team: str, **more) -> dict:
+    return {"id": skill_id, "name": skill_id.replace("-", " ").title(), "description": f"Does {skill_id}.",
+            "team": team, "tags": ["ops"], "sha": f"sha-{skill_id}", "builtin": False, **more}
+
+
+def test_the_skills_catalogue_is_one_kept_answer_with_no_cap_checked_by_its_etag(
+    session_factory__mcp_tools_write, config__mcp_tools_write, monkeypatch
+):
+    """Wire shape: the Skills tab's picker reads the whole catalogue once and
+    searches it in the page. Every skill is in it (the search route stops at
+    fifty), it goes out packed, and a caller who holds the current one gets
+    a 304 with no body. Suggestions are ranked from the same kept list, with
+    no search query at all."""
+    import kobo_api.main as main_module
+
+    entries = [_skill_entry(f"runbook-{i:02d}", "sre") for i in range(60)] + [_skill_entry("gcp-costs", "finops")]
+    # Any signed-in person may read it; this room has no sign-in to pass.
+    open_room = Config(workdir=config__mcp_tools_write.workdir, skills_bucket=config__mcp_tools_write.skills_bucket,
+                       personas_bucket=config__mcp_tools_write.personas_bucket)
+    app, _ = _skills_room__mcp_tools_write(session_factory__mcp_tools_write, open_room, entries)
+    client = TestClient(app)
+
+    with client.stream("GET", "/api/skills/catalog") as packed:
+        packed.read()
+        assert packed.status_code == 200 and packed.headers["content-encoding"] == "gzip"
+        assert packed.headers["cache-control"] == "private, no-cache"
+        tag = packed.headers["etag"]
+        skills = packed.json()["skills"]
+    assert len(skills) == 61
+    assert skills[0] == {"id": "gcp-costs", "name": "Gcp Costs", "description": "Does gcp-costs.", "team": "finops",
+                         "tags": ["ops"], "sha": "sha-gcp-costs"}
+    held = client.get("/api/skills/catalog", headers={"If-None-Match": tag})
+    assert held.status_code == 304 and held.content == b""
+
+    def no_query(*args, **kwargs):
+        raise AssertionError("a suggestion ran a search query")
+
+    monkeypatch.setattr(main_module, "catalog_search", no_query)
+    suggested = client.get("/api/skills/recommended", params={"who": "A GCP expert", "what": "gcp costs billing"})
+    assert suggested.status_code == 200 and suggested.json()["results"][0]["id"] == "gcp-costs"
+
+    # The catalogue changes: a new tag, and the old one no longer answers 304.
+    storage = app.state.clients.storage
+    storage.write_bytes(config__mcp_tools_write.skills_bucket, "index.json",
+                        json.dumps({"entries": [*entries, _skill_entry("new-one", "sre")]}).encode())
+    assert client.post("/api/catalogs/refresh").status_code == 200
+    changed = client.get("/api/skills/catalog", headers={"If-None-Match": tag})
+    assert changed.status_code == 200 and changed.headers["etag"] != tag and len(changed.json()["skills"]) == 62
+
+
+def test_list_skills_reads_the_rooms_catalogue_where_the_room_keeps_its_own_index(
+    session_factory__mcp_tools_write, config__mcp_tools_write
+):
+    """Wire shape: `kobo_list_skills` answers with the list the Skills tab
+    picks from, in a room that keeps its own index too (it read the
+    published catalog's file, and refused in any other room)."""
+    app, _ = _skills_room__mcp_tools_write(
+        session_factory__mcp_tools_write, config__mcp_tools_write, [_skill_entry("cost-report", "sre")]
+    )
+    mcp = build_mcp_server(app)
+
+    result = _call_tool(mcp, "kobo_list_skills", _ctx_for("member-a@example.com"))
+
+    assert result == {"result": [{"id": "cost-report", "name": "Cost Report", "description": "Does cost-report.",
+                                  "team": "sre", "tags": ["ops"], "sha": "sha-cost-report"}]}
+
+
+def test_list_agent_skills_is_the_skills_tabs_answer_for_someone_who_can_see_the_agent(
+    session_factory__mcp_tools_write, config__mcp_tools_write
+):
+    """Wire shape: `kobo_list_agent_skills` passes on what the Skills tab
+    reads, and an agent the caller cannot see reads as one that is not there."""
+    app, github = _skills_room__mcp_tools_write(session_factory__mcp_tools_write, config__mcp_tools_write, [])
+    mcp = build_mcp_server(app)
+
+    result = _call_tool(mcp, "kobo_list_agent_skills", _ctx_for("owner-a@example.com"), agent="clio")
+
+    assert result == {
+        "agent": "clio",
+        "skills": [{"name": "carried", "team": "growth", "source": "catalog", "sha": "pin-0", "editable": False}],
+        "checked_at": None,
+        "checking": False,
+    }
+    assert github.cloned == []
+    with pytest.raises(ToolError, match="agent not found"):
+        _call_tool(mcp, "kobo_list_agent_skills", _ctx_for("owner-b@example.com"), agent="clio")
+
+
+def test_set_agent_skills_adds_every_pick_in_one_change_and_looks_each_up_first(
+    session_factory__mcp_tools_write, config__mcp_tools_write
+):
+    """Wire shape: `kobo_set_agent_skills` sends its adds the way the page
+    does, as one commit and one restart, with each id's team read from the
+    room's catalogue. An id the catalogue lacks, or one two teams publish
+    with no team named, refuses the call before anything is pushed."""
+    entries = [_skill_entry("cost-report", "sre"), _skill_entry("on-call", "sre"),
+               _skill_entry("triage", "sre"), _skill_entry("triage", "growth"), _skill_entry("carried", "growth")]
+    app, github = _skills_room__mcp_tools_write(session_factory__mcp_tools_write, config__mcp_tools_write, entries)
+    mcp = build_mcp_server(app)
+    owner = _ctx_for("owner-a@example.com")
+
+    with pytest.raises(ToolError, match="no such skill: 'not-there'"):
+        _call_tool(mcp, "kobo_set_agent_skills", owner, agent="clio", add=["cost-report", "not-there"])
+    with pytest.raises(ToolError, match=r"more than one team publishes 'triage' \(growth, sre\): write it as team/id"):
+        _call_tool(mcp, "kobo_set_agent_skills", owner, agent="clio", add=["cost-report", "triage"])
+    assert github.pushes == []
+
+    result = _call_tool(mcp, "kobo_set_agent_skills", owner, agent="clio",
+                        add=["cost-report", "on-call", "growth/triage", "carried"])
+
+    assert [message for _, message in github.pushes] == ["kobo: add skills cost-report, on-call, triage"]
+    assert [a["id"] for a in result["added"]] == ["cost-report", "on-call", "triage"]
+    assert all(a["sha"] for a in result["added"]) and result["removed"] == []
+    assert result["refused"] == [{"name": "carried", "reason": "the agent already carries a skill named 'carried'"}]
+    with session_factory__mcp_tools_write() as session:
+        ledger = session.query(Agent).filter_by(name="clio").one().skills
+    assert {"name": "triage", "team": "growth", "sha": "sha-triage", "source": "catalog"} in ledger
 
 
 def test_add_agent_tool_is_marked_destructive(session_factory__mcp_tools_write, config__mcp_tools_write, fake_storage__mcp_tools_write):

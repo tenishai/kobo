@@ -146,53 +146,51 @@ in this module.
 
 ## `kobo_set_agent_skills`'s catalog resolution and partial application
 
-Unlike this module's other five agent-scoped tools, `kobo_set_agent_skills`
-loops over TWO caller-given lists (`add`, then `remove`), each entry a bare
-skill id -- never a `{"id", "team"}` pair the way `kobo_create_agent`'s own
-`skills` argument takes one. `POST .../skills/catalog`'s own
-`CatalogSkillPayload` needs a `team`, though, so for every id in `add` this
-tool reads `kobo_api.search.read_marketplace_catalog` (once, up front, the
-same hoisted-read idiom `kobo_api.skills.add_catalog_skill` itself already
-uses) and resolves that id's `team` from the catalog entry's own `owner`
-field -- `"shared"` when the entry carries none. An id absent from the
-catalog raises `ToolError` naming it before THAT id's own route call --
-this tool's own gate, not a status table (A) translates, since there is no
-route response yet to translate for that id. This is a PER-id check, run
-just before each add in the loop, NOT a single upfront scan of the whole
-`add` list: an earlier id in the same call may already have been applied
-(and stays applied) before a later, unknown id raises -- see partial
-application below. A `None` catalog (`kobo_api.mcp.tools.read`'s own
-"unavailable" wording, imported rather than duplicated), a `ClientError`
-off the storage read (that module's own sanitized "did not answer"
-wording, same reuse), or an unconfigured `skills_bucket` (this module's
-own `_SKILLS_BUCKET_NOT_CONFIGURED`, mirroring that same read tool's own
-guard) all raise before any add is attempted, since none of those three
-can be blamed on any one id.
+`kobo_set_agent_skills` takes three caller-given lists (`add`, `refresh`,
+`remove`), each entry a bare skill id -- never a `{"id", "team"}` pair the
+way `kobo_create_agent`'s own `skills` argument takes one. The routes need
+a `team`, so the tool reads the room's own skills catalogue once, through
+`GET /api/skills/catalog`'s route function (the list the Skills tab picks
+from, kept in memory by the room, so a room that keeps its own index and
+one whose index is published from a repository answer alike), and
+resolves each id's team from it (`_catalog_pick`): the one team that
+publishes it, or the one the caller named as `team/id` when several do.
+Every `add` and `refresh` id is resolved BEFORE anything is changed: an id
+the catalogue does not have, or one two teams publish with no team named,
+raises `ToolError` naming it and nothing is applied.
 
-Each id's own add/remove route call, once made, is translated through
-table (A) with ONE documented deviation (operator-ruled, MCP marketplace
-wave Task 3 review): `_skill_route_result` -- used by this tool alone, in
-place of `_agent_route_result` -- surfaces a 404 verbatim instead of
-folding it into "agent not found" when, and only when, that 404's body is
-one of the two skill-scoped "not found" messages the underlying routes
-raise AFTER their own visibility/ownership gate has already passed --
-`"skill not found: <id>"` (`delete_skill`'s `remove_skill` call, a
-`remove` id this agent doesn't carry) or `"skill no longer in the
-catalog: <id>"` (`add_skill_from_catalog`'s `add_catalog_skill` call, an
-`add` id the catalog stopped serving between this tool's own catalog read
-and the route's own). Both fire strictly POST-gate -- the caller already
-has standing on this exact agent by the time either can happen -- so
-folding them into the generic "agent not found" would carry zero
-enumeration value while actively hiding which id failed; every OTHER 404
-(the gate's own "not visible") and every 403 still normalize exactly like
-every other tool in this module.
+`add` goes to `POST .../skills/catalog/batch`, the route the page's own
+Add calls: several picks, one commit, one restart (issue #266), twenty to
+a batch (`_SKILLS_PER_CHANGE`, the route's own ceiling), so a longer list
+is several batches. The route refuses a pick on its own (already carried,
+or gone from the catalog between the read and the copy) and lands the
+rest; the tool passes those on under `refused`. `refresh` and `remove` go
+one id at a time to the routes they always did.
 
-Application is deliberately partial-tolerant: entries already applied
-before a later one fails stay applied (the routes underneath already
-committed them), and the `ToolError` a failing id raises is that id's own
-route message (e.g. `"the agent already carries a skill named '<id>'"` on
-a 409 collision, or either skill-scoped 404 above) -- always naming the
-id that failed, never a generic mid-loop failure.
+Each route call is translated through table (A) with ONE documented
+deviation (operator-ruled, MCP marketplace wave Task 3 review):
+`_skill_route_result` -- used by this tool alone, in place of
+`_agent_route_result` -- surfaces a 404 verbatim instead of folding it
+into "agent not found" when, and only when, that 404's body is one of the
+two skill-scoped "not found" messages the underlying routes raise AFTER
+their own visibility/ownership gate has already passed -- `"skill not
+found: <id>"` (`delete_skill`'s `remove_skill` call, a `remove` id this
+agent doesn't carry) or `"skill no longer in the catalog: <id>"` (a pick
+the catalog stopped serving, when nothing in its batch could land, or a
+`refresh`). Both fire strictly POST-gate -- the caller already has
+standing on this exact agent by the time either can happen -- so folding
+them into the generic "agent not found" would carry zero enumeration
+value while actively hiding which id failed; every OTHER 404 (the gate's
+own "not visible") and every 403 still normalize exactly like every other
+tool in this module.
+
+Application is deliberately partial-tolerant across the three steps: what
+was applied before a later step fails stays applied (the routes
+underneath already committed it), and the `ToolError` is the failing
+route's own message (e.g. `"the agent already carries a skill named
+'<id>'"` when every pick in a batch was already carried, or either
+skill-scoped 404 above) -- always naming the id that failed, never a
+generic failure.
 
 ## `kobo_add_agent_tool`'s source arbitration
 
@@ -280,8 +278,8 @@ wording every other marketplace-transport failure in this arc already
 uses.
 
 The two tools' own `note` fields deliberately differ, matching how each
-catalog is actually served: `kobo_list_skills` reads a periodically
-refreshed bucket index (`kobo_api.search.read_marketplace_catalog`), so
+catalog is actually served: `kobo_list_skills` reads the room's copy of
+the catalog's index, which the room refreshes periodically, so
 `kobo_create_skill`'s note says the new entry appears after the publish
 pipeline and that refresh finish; `kobo_list_tools` reads the marketplace
 repo directly on every call (`marketplace.list_tools`'s own docstring), so
@@ -409,12 +407,7 @@ from kobo_api.marketplace import (
 from kobo_api.mcp import authz
 from kobo_api.mcp.audit import audited
 from kobo_api.mcp.server import get_user_email
-from kobo_api.mcp.tools.read import (
-    _CATALOG_UNAVAILABLE,
-    _MARKETPLACE_DID_NOT_ANSWER,
-    _SKILLS_BUCKET_NOT_CONFIGURED,
-)
-from kobo_api.search import read_marketplace_catalog
+from kobo_api.mcp.tools.read import _MARKETPLACE_DID_NOT_ANSWER
 
 # Shared with kobo_api.mcp.tools.read -- see that module's own module
 # docstring for why this exact string is the one answer every agent-scoped
@@ -529,20 +522,33 @@ def _parse(response: JSONResponse) -> dict:
     return json.loads(response.body)
 
 
-def _skill_team(entry: dict) -> str:
-    """`kobo_set_agent_skills`'s own `team` resolution for one marketplace
-    catalog entry: the entry's own `owner` when it's a non-blank string,
-    else `"shared"` -- an add-tool caller passes bare skill ids, never a
-    team, unlike the room's own web UI (which already knows which team
-    owns a given catalog listing before it ever calls the route). Mirrors
-    `kobo_api.search._entry_team`'s own owner-precedence discipline for a
-    malformed (missing, non-string, or blank) `owner`, just with `"shared"`
-    as the fallback rather than that function's `""`.
+# What one batch add carries at most: `CatalogSkillBatchPayload`'s own
+# ceiling. `kobo_set_agent_skills` sends a longer `add` as several.
+_SKILLS_PER_CHANGE = 20
+
+
+def _catalog_pick(asked: str, teams_of: dict[str, list[str]]) -> tuple[str, str]:
+    """`kobo_set_agent_skills`'s own resolution of one `add` or `refresh`
+    entry to the `(id, team)` pair the room's routes take. A caller passes a
+    bare skill id, never a team, unlike the room's own page (which already
+    knows which team publishes a row before it calls the route), so the
+    team is read from the room's skills catalogue: `teams_of` maps each id
+    there to the teams that publish it. A skill id is only unique within a
+    team; when two teams publish the same one the caller says which by
+    writing `team/id`.
     """
-    owner = entry.get("owner")
-    if isinstance(owner, str) and owner.strip():
-        return owner
-    return "shared"
+    team, _, skill_id = asked.rpartition("/")
+    teams = teams_of.get(skill_id)
+    if not teams or (team and team not in teams):
+        raise ToolError(f"no such skill: {asked!r}")
+    if team:
+        return skill_id, team
+    if len(teams) > 1:
+        raise ToolError(
+            f"more than one team publishes {skill_id!r} ({', '.join(sorted(teams))}): write it as team/id"
+        )
+    return skill_id, teams[0]
+
 
 
 def _bad_request(exc: Exception) -> str:
@@ -735,6 +741,8 @@ def register(mcp: FastMCP, app: Any) -> None:
     connect_slack_endpoint = _endpoint(app, "POST", "/api/agents/{name}/slack/connect")
     save_slack_channels_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/slack/channels")
     add_skill_endpoint = _endpoint(app, "POST", "/api/agents/{name}/skills/catalog")
+    add_skills_endpoint = _endpoint(app, "POST", "/api/agents/{name}/skills/catalog/batch")
+    skills_catalog_endpoint = _endpoint(app, "GET", "/api/skills/catalog")
     remove_skill_endpoint = _endpoint(app, "DELETE", "/api/agents/{name}/skills/{skill_id}")
     add_tool_endpoint = _endpoint(app, "POST", "/api/agents/{name}/tooling")
     set_persona_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/persona")
@@ -1379,84 +1387,75 @@ def register(mcp: FastMCP, app: Any) -> None:
         remove: list[str] | None = None,
         refresh: list[str] | None = None,
     ) -> dict:
-        """Pull skills from the org marketplace catalog onto `agent`,
-        remove skills it already carries, or both in one call -- the same
-        catalog pick and removal the room's own Skills tab drives. Each id
-        in `add` must name a skill in the marketplace catalog (see
-        kobo_list_skills first); each id in `remove` names a skill already
-        on `agent`, whether it was picked from the catalog or authored
-        locally -- removing one deletes its whole directory from the
-        agent's repo, so treat `remove` as destructive. You must own
-        `agent` (or be a room operator), and `agent` must be READY (both
-        routes answer with a conflict otherwise). Adds are applied first,
-        then removals, each in the order given. If one entry fails partway
-        through, every entry already applied stays applied and the error
-        names the id that failed.
+        """Add skills from the room's skills catalog to `agent`, remove
+        skills it carries, or both -- what the Skills tab does. `add` takes
+        ids from kobo_list_skills (`team/id` when two teams publish one
+        id); an id the catalog lacks refuses the call before anything
+        changes. The adds go out together: one update, one restart. One
+        the agent already carries is left out and named under `refused`.
+        `remove` names skills on `agent`, from the catalog or written for
+        it; it deletes the skill's whole directory from the agent's repo,
+        so treat `remove` as destructive. You must own `agent` (or be a
+        room operator), and `agent` must be READY. Adds first, then
+        refreshes, then removals; if a later step fails, what was applied
+        stays applied and the error names what failed.
 
         `refresh` names attached catalog skills to move to the version the
         catalog serves now, one commit and one roll each (not a remove and an
         add); a name not attached, or a local skill, is refused.
         """
-        from kobo_api.main import CatalogSkillPayload
+        from kobo_api.main import (
+            CatalogSkillBatchPayload,
+            CatalogSkillPayload,
+            CatalogSkillRef,
+        )
 
         email = get_user_email(ctx)
         req = authz.room_request(app, email)
         session = app.state.session_factory()
         added: list[dict] = []
         removed: list[str] = []
+        refused: list[dict] = []
         try:
-            add_ids = list(add or [])
-            if add_ids:
-                clients = app.state.clients
-                cfg = app.state.config
-                if not cfg.skills_bucket:
-                    raise ToolError(_SKILLS_BUCKET_NOT_CONFIGURED)
-                try:
-                    catalog = read_marketplace_catalog(clients.storage, cfg.skills_bucket)
-                except ClientError as exc:
-                    raise ToolError(_MARKETPLACE_DID_NOT_ANSWER) from exc
-                if catalog is None:
-                    raise ToolError(_CATALOG_UNAVAILABLE)
+            add_ids = list(dict.fromkeys(add or []))
+            refresh_ids = list(refresh or [])
+            picks: dict[str, tuple[str, str]] = {}
+            if add_ids or refresh_ids:
+                # The room's own catalogue, the list the page picks from,
+                # read once: which team publishes each id.
+                response = await _off_loop(skills_catalog_endpoint, request=req, session=session)
+                teams_of: dict[str, list[str]] = {}
+                for entry in _parse(response)["skills"]:
+                    teams_of.setdefault(entry["id"], []).append(entry["team"])
+                picks = {asked: _catalog_pick(asked, teams_of) for asked in (*add_ids, *refresh_ids)}
 
-                for skill_id in add_ids:
-                    entry = catalog.get(skill_id)
-                    if entry is None:
-                        raise ToolError(f"no such skill: {skill_id!r}")
-
-                    response = await _off_loop(add_skill_endpoint,
-                        name=agent,
-                        payload=CatalogSkillPayload(name=skill_id, team=_skill_team(entry)),
-                        request=req,
-                        session=session,
-                    )
-                    body = _skill_route_result(response)
-                    added.append({"id": skill_id, "sha": body.get("sha")})
+            # One batch is one commit and one restart (issue #266).
+            for start in range(0, len(add_ids), _SKILLS_PER_CHANGE):
+                chunk = [picks[asked] for asked in add_ids[start:start + _SKILLS_PER_CHANGE]]
+                response = await _off_loop(add_skills_endpoint,
+                    name=agent,
+                    payload=CatalogSkillBatchPayload(
+                        skills=[CatalogSkillRef(name=skill_id, team=team) for skill_id, team in chunk]
+                    ),
+                    request=req,
+                    session=session,
+                )
+                body = _skill_route_result(response)
+                added.extend({"id": skill_id, "sha": body.get("sha")} for skill_id in body.get("added", []))
+                refused.extend(body.get("refused", []))
 
             # Refresh: an attached catalog skill moves to the version served
             # now, one commit each (issue #182); after adds, before removes.
-            refresh_ids = list(refresh or [])
-            if refresh_ids:
-                cfg = app.state.config
-                if not cfg.skills_bucket:
-                    raise ToolError(_SKILLS_BUCKET_NOT_CONFIGURED)
-                try:
-                    catalog = read_marketplace_catalog(app.state.clients.storage, cfg.skills_bucket)
-                except ClientError as exc:
-                    raise ToolError(_MARKETPLACE_DID_NOT_ANSWER) from exc
-                if catalog is None:
-                    raise ToolError(_CATALOG_UNAVAILABLE)
-                for skill_id in refresh_ids:
-                    entry = catalog.get(skill_id)
-                    if entry is None:
-                        raise ToolError(f"no such skill: {skill_id!r}")
-                    response = await _off_loop(add_skill_endpoint,
-                        name=agent,
-                        payload=CatalogSkillPayload(name=skill_id, team=_skill_team(entry), refresh=True),
-                        request=req,
-                        session=session,
-                    )
-                    body = _skill_route_result(response)
-                    added.append({"id": skill_id, "sha": body.get("sha"), "refreshed": True})
+            for asked in refresh_ids:
+                skill_id, team = picks[asked]
+                response = await _off_loop(add_skill_endpoint,
+                    name=agent,
+                    payload=CatalogSkillPayload(name=skill_id, team=team, refresh=True),
+                    request=req,
+                    session=session,
+                )
+                body = _skill_route_result(response)
+                added.append({"id": skill_id, "sha": body.get("sha"), "refreshed": True})
             for skill_id in remove or []:
                 response = await _off_loop(remove_skill_endpoint,
                     name=agent, skill_id=skill_id, request=req, session=session
@@ -1466,7 +1465,7 @@ def register(mcp: FastMCP, app: Any) -> None:
         finally:
             session.close()
 
-        return {"added": added, "removed": removed}
+        return {"added": added, "removed": removed, "refused": refused}
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
     @audited("kobo_add_agent_tool")

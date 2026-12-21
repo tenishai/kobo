@@ -46,6 +46,10 @@ SETTING_KEYS: dict[str, int] = {
     # The public repositories the room reads community skills from, once an
     # admin has changed the list (`kobo_api.community_skills`).
     "skills.sources": 1,
+    # Which community skills the room's catalog holds and whether the catalog
+    # is the room's to write, so the Skills page asks storage for neither
+    # (`kobo_api.community_skills`): never edited by a person.
+    "skills.added": 1,
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,

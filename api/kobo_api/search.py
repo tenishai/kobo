@@ -720,6 +720,20 @@ def search(
     return [_row_to_entry(row) for row in rows]
 
 
+def every(engine: Engine, kind: str) -> list[CatalogEntry]:
+    """Every entry of `kind`, by name: the whole catalogue in one read, with
+    no cap. `search` with a blank `q` is the same list cut at its `limit`;
+    this is for a caller that keeps the list and searches it itself
+    (`GET /api/skills/catalog`)."""
+    ensure_fts(engine)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(f"SELECT {_COLUMNS} FROM catalog_fts WHERE kind = :kind ORDER BY name, team, id"),
+            {"kind": kind},
+        ).all()
+    return [_row_to_entry(row) for row in rows]
+
+
 def get_entry(engine: Engine, kind: str, id: str, team: str | None = None) -> CatalogEntry | None:
     """The single `(kind, id[, team])` entry, or None if there's no such row.
 

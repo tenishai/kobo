@@ -7,10 +7,20 @@
   // MemoryPanel: copy speaks only of saving/adding/removing, never
   // "commit"/"deploy"/"repo"/"pipeline".
   //
+  // What it asks the room, and when. The panel is mounted hidden on every
+  // agent page, so it asks nothing until the Skills section is first shown
+  // (`active`). Then: the agent's skills, which the room answers from its
+  // own record without touching the agent's files (it checks those behind
+  // the answer and says so, `checking`), and the skills catalogue, one
+  // answer for the whole catalogue that the browser keeps. Browsing and
+  // searching the catalogue is a pass over that list in the page
+  // (`lib/skillSearch`): no request per keystroke, no list cut short.
+  // Suggestions are asked for when that list is opened.
+  //
   // Three affordances, three different shapes:
   //   - One picker over two lists (issue #266): "Browse the catalog" (an
-  //     inline, toggleable debounced search adapted from CreateModal's old
-  //     skill search) and "Suggestions" each show a checkbox per row; the
+  //     inline, toggleable search over the catalogue the page holds)
+  //     and "Suggestions" each show a checkbox per row; the
   //     ticks feed one sticky "Save N skills" bar that sends ONE batch
   //     request at once, no second confirm (issue #287). The chosen rows
   //     appear in the table the moment Save is pressed and wear a state
@@ -37,12 +47,13 @@
   import Modal from "./Modal.svelte";
   import Skeleton from "./Skeleton.svelte";
   import { errorMessage, readLocalSkill, type AgentSkill, type CatalogEntry } from "../lib/api";
-  import { debounced } from "../lib/debounce";
   import {
     beginDelivery as noteDeliveryBegan,
     reportDelivery as noteDeliveryState,
   } from "../lib/delivery.svelte";
   import { lineDiff, type DiffLine } from "../lib/diff";
+  import { indexSkills, searchSkills, skillTeams } from "../lib/skillSearch";
+  import { relativeTime } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import {
     addCatalogSkillsMutation,
@@ -51,32 +62,53 @@
     deliveryQuery,
     recommendedSkillsQuery,
     saveLocalSkillMutation,
-    skillsSearchQuery,
-    teamsQuery,
+    skillsCatalogueQuery,
   } from "../lib/queries";
 
   let {
     agentName,
     frozen = false,
+    active = true,
     recommendWho = "",
     recommendWhat = "",
-  }: { agentName: string; frozen?: boolean; recommendWho?: string; recommendWhat?: string } =
-    $props();
+  }: {
+    agentName: string;
+    frozen?: boolean;
+    /** Whether the Skills section is the one showing. The panel stays
+     * mounted when it is not, and asks the room nothing until it first is. */
+    active?: boolean;
+    recommendWho?: string;
+    recommendWhat?: string;
+  } = $props();
 
   const queryClient = useQueryClient();
+  // Latched: once the section has been shown its lists stay live, so a save
+  // made here still refreshes them after the person looks at another section.
+  // svelte-ignore state_referenced_locally
+  let shown = $state(active);
+  $effect(() => {
+    if (active) {
+      shown = true;
+    }
+  });
   // `agentName` is read once here rather than tracked reactively: same
   // reasoning as MemoryPanel/ChatPanel — AgentDetail (the only caller)
   // remounts this component via `{#key route.name}` whenever the routed
   // agent changes, so this prop is fixed for the component's entire lifetime.
   // svelte-ignore state_referenced_locally
-  const skills = createQuery(() => (agentSkillsQuery(agentName)));
-  // svelte-ignore state_referenced_locally
-  const teams = createQuery(() => (teamsQuery()));
+  const skills = createQuery(() => (agentSkillsQuery(agentName, shown)));
+  const catalogue = createQuery(() => (skillsCatalogueQuery(shown)));
   // `recommendWho`/`recommendWhat` are AgentDetail's own `capability`/
   // `purpose_tags` for this same agent — fixed for the component's lifetime
   // by the same remount-per-agent reasoning as `agentName` above.
+  // The suggestions disclosure, separate from the catalog one so neither
+  // hides the other. Both shut on arrival. Suggestions are asked for when
+  // their list is opened, not before.
+  let suggestionsOpen = $state(false);
   // svelte-ignore state_referenced_locally
-  const recommended = createQuery(() => (recommendedSkillsQuery(recommendWho, recommendWhat)));
+  const recommended = createQuery(() =>
+    recommendedSkillsQuery(recommendWho, recommendWhat, shown && suggestionsOpen),
+  );
   // svelte-ignore state_referenced_locally
   const addPicked = createMutation(() => (addCatalogSkillsMutation(queryClient, agentName)));
   // svelte-ignore state_referenced_locally
@@ -247,15 +279,11 @@
     return chipOf(sha);
   });
 
-  // --- The picker: debounced catalog search + suggestions, ticks, one save -
-  // (search markup adapted from CreateModal's skill search — see its own
-  // doc comment for why the debounced term lives in a plain `writable`
-  // rather than `$derived`; same @tanstack/svelte-query version constraint.)
+  // --- The picker: catalogue search + suggestions, ticks, one save ---------
+  // The search runs in the page over the catalogue the panel holds, so the
+  // list follows each keystroke with nothing asked of the room.
 
   let catalogOpen = $state(false);
-  // The suggestions disclosure, separate from the catalog one so neither
-  // hides the other. Both shut on arrival.
-  let suggestionsOpen = $state(false);
   let catalogQ = $state("");
   // "" means "All teams" — a <select>'s DOM value is always a string;
   // converted to `null` only where the search params are committed, below.
@@ -263,30 +291,24 @@
   // One error for the whole picker, rendered in BOTH lists: a failed add
   // from Suggestions used to show nothing at all (issue #266).
   let pickerError = $state<string | null>(null);
-  // Ticked rows, by skill name, across both lists. Reassigned on every
-  // change so the derived count and the row checkboxes follow.
+  // Ticked rows, by skill id (the name the agent carries it under), across
+  // both lists. Reassigned on every change so the derived count and the row
+  // checkboxes follow.
   let picked = $state<Record<string, CatalogEntry>>({});
   const pickedCount = $derived(Object.keys(picked).length);
-  let catalogSearchParams = $state<{ q: string; team: string | null }>({
-    q: "",
-    team: null,
-  });
-  const catalogResults = createQuery(() => (skillsSearchQuery(catalogSearchParams.q, catalogSearchParams.team)));
 
-  const commitCatalogSearch = debounced((value: { q: string; team: string | null }) => {
-    catalogSearchParams = value;
-  }, 250);
-
-  $effect(() => {
-    const value = { q: catalogQ, team: catalogTeamFilter === "" ? null : catalogTeamFilter };
-    if (!catalogOpen) {
-      return;
-    }
-    commitCatalogSearch(value);
-    return () => {
-      commitCatalogSearch.cancel();
-    };
-  });
+  // The catalogue with each skill's search text made once, the teams that
+  // publish in it, and what the search box and team filter leave of it.
+  const catalogIndex = $derived(indexSkills(catalogue.data ?? []));
+  const catalogTeams = $derived(skillTeams(catalogue.data ?? []));
+  const catalogMatches = $derived(searchSkills(catalogIndex, catalogQ, catalogTeamFilter));
+  // A long list is drawn a screenful at a time; the count and the button
+  // under it say how many there are, so nothing is left out unsaid.
+  const CATALOG_ROWS_AT_FIRST = 100;
+  let catalogShowAll = $state(false);
+  const catalogRows = $derived(
+    catalogShowAll ? catalogMatches : catalogMatches.slice(0, CATALOG_ROWS_AT_FIRST),
+  );
 
   // Search combobox (shape ported from CreateModal's old skill-search
   // station, adapted to this panel's BEM root and single-select-with-
@@ -314,25 +336,26 @@
       catalogQ = "";
       catalogTeamFilter = "";
       pickerError = null;
-      catalogSearchParams = { q: "", team: null };
+      catalogShowAll = false;
       catalogDropdownOpen = false;
     }
   }
 
-  /** Carried already, or on its way: either way the row says Added. */
-  function alreadyCarried(skillName: string): boolean {
-    return (skills.data?.some((s) => s.name === skillName) ?? false) || skillName in carried;
+  /** Carried already, or on its way: either way the row says Added. An
+   * agent carries a skill under the skill's id. */
+  function alreadyCarried(skillId: string): boolean {
+    return (skills.data?.skills.some((s) => s.name === skillId) ?? false) || skillId in carried;
   }
 
   function togglePick(entry: CatalogEntry): void {
-    if (alreadyCarried(entry.name)) {
+    if (alreadyCarried(entry.id)) {
       return;
     }
     const next = { ...picked };
-    if (entry.name in next) {
-      delete next[entry.name];
+    if (entry.id in next) {
+      delete next[entry.id];
     } else {
-      next[entry.name] = entry;
+      next[entry.id] = entry;
     }
     picked = next;
   }
@@ -345,7 +368,7 @@
    * and not yet listed (the rows a save put there), each shaped like a
    * catalog pick with no pin yet. */
   const tableRows = $derived.by((): AgentSkill[] => {
-    const listed = skills.data ?? [];
+    const listed = skills.data?.skills ?? [];
     const names = new Set(listed.map((s) => s.name));
     const pending = Object.values(carried)
       .map((carry) => carry.row)
@@ -367,17 +390,17 @@
       return;
     }
     pickerError = null;
-    const names = entries.map((entry) => entry.name);
+    const names = entries.map((entry) => entry.id);
     const next = { ...carried };
     for (const entry of entries) {
-      next[entry.name] = {
+      next[entry.id] = {
         sha: null,
-        row: { name: entry.name, team: entry.team, source: "catalog", sha: null, editable: false },
+        row: { name: entry.id, team: entry.team, source: "catalog", sha: null, editable: false },
       };
     }
     carried = next;
     addPicked.mutate(
-      entries.map((entry) => ({ name: entry.name, team: entry.team })),
+      entries.map((entry) => ({ name: entry.id, team: entry.team })),
       {
         onSuccess: (result) => {
           const kept = { ...carried };
@@ -705,7 +728,7 @@
   </div>
 
   {#snippet pickRow(entry: CatalogEntry)}
-    {@const already = alreadyCarried(entry.name)}
+    {@const already = alreadyCarried(entry.id)}
     <li class="catalog-row">
       <span class="catalog-row__body">
         <span class="catalog-row__head">
@@ -717,7 +740,7 @@
       <label class="catalog-row__pick" class:catalog-row__pick--added={already}>
         <input
           type="checkbox"
-          checked={already || entry.name in picked}
+          checked={already || entry.id in picked}
           disabled={frozen || already}
           aria-label={`Select ${entry.name}`}
           onchange={() => togglePick(entry)}
@@ -735,10 +758,12 @@
       {#if recommended.data && recommended.data.length > 0}
         <p class="panel__note">Recommended for this agent. Select everything you want, then add them together: one update, one restart.</p>
         <ul class="skills-panel__catalog-list">
-          {#each recommended.data as entry (entry.team + "/" + entry.name)}
+          {#each recommended.data as entry (entry.team + "/" + entry.id)}
             {@render pickRow(entry)}
           {/each}
         </ul>
+      {:else if recommended.isFetching}
+        <Skeleton rows={2} />
       {:else}
         <p class="panel__note">
           Nothing to suggest yet. Write what this agent is for, and suggestions follow.
@@ -781,33 +806,41 @@
               (catalogTeamFilter = (event.currentTarget as HTMLSelectElement).value)}
           >
             <option value="">All teams</option>
-            {#if teams.data}
-              {#each teams.data as t (t)}
-                <option value={t}>{t}</option>
-              {/each}
-            {/if}
+            {#each catalogTeams as t (t)}
+              <option value={t}>{t}</option>
+            {/each}
           </select>
         </div>
 
         {#if catalogDropdownOpen}
           <div class="skills-panel__dropdown" aria-label="Skills catalog">
-            {#if catalogResults.isPending}
+            {#if catalogue.isPending}
               <Skeleton rows={2} />
-            {:else if catalogResults.isError}
+            {:else if catalogue.isError}
               <ErrorState
-                message={errorMessage(catalogResults.error, "Couldn't load the skills catalog.")}
-                onretry={() => catalogResults.refetch()}
+                message={errorMessage(catalogue.error, "Couldn't load the skills catalog.")}
+                onretry={() => catalogue.refetch()}
               />
-            {:else if catalogResults.data.length === 0}
+            {:else if catalogMatches.length === 0}
               <p class="skills-panel__catalog-help">
-                {catalogQ.length > 0 ? "Nothing matches your search." : "No skills in the catalog yet."}
+                {catalogQ.trim().length > 0 || catalogTeamFilter !== ""
+                  ? "Nothing matches your search."
+                  : "No skills in the catalog yet."}
               </p>
             {:else}
+              <p class="skills-panel__catalog-help" role="status">
+                {catalogMatches.length === 1 ? "1 skill" : `${catalogMatches.length} skills`}
+              </p>
               <ul class="skills-panel__catalog-list">
-                {#each catalogResults.data as entry (entry.id)}
+                {#each catalogRows as entry (entry.team + "/" + entry.id)}
                   {@render pickRow(entry)}
                 {/each}
               </ul>
+              {#if catalogMatches.length > catalogRows.length}
+                <button type="button" class="btn btn--quiet" onclick={() => (catalogShowAll = true)}>
+                  Show all {catalogMatches.length} skills
+                </button>
+              {/if}
             {/if}
           </div>
         {/if}
@@ -937,6 +970,17 @@
         {/each}
       </tbody>
     </table>
+    <!-- The list is the room's record. The room sets it against the agent's
+         own files behind the answer, and this line says where that stands. -->
+    {#if skills.data.checking}
+      <p class="panel__note skills-panel__checked" role="status">
+        Checking the agent's files for skills added or removed outside the room.
+      </p>
+    {:else if skills.data.checked_at}
+      <p class="panel__note skills-panel__checked">
+        Checked against the agent's files {relativeTime(skills.data.checked_at)}.
+      </p>
+    {/if}
   {/if}
 </section>
 
@@ -1088,6 +1132,11 @@
 
   .skill-row__provenance {
     color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .skills-panel__checked {
+    margin-top: var(--space-xs);
     font-size: 0.8rem;
   }
 

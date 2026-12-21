@@ -33,7 +33,8 @@ The guide tool returns this guide, section by section. "What kobo is" is the ove
 
 Look around:
 - **whoami**, **list agents**, **get agent**: who you are and what you can see. An agent's page carries its persona, model, skills, checklist, whether it is up, what it runs on and its Slack state. For a connected agent it also carries the three lines its page shows about where it stands (`checks`): deployed, set up for the tools, taking messages from Slack.
-- **list personas**, **list skills**, **list tools**, **list models**: the catalogs the create form draws from.
+- **list personas**, **list skills**, **list tools**, **list models**: the catalogs the create form draws from. **list skills** is the list an agent's Skills section picks from.
+- **list agent skills**: what an agent carries, as its Skills section lists it, with when the room last checked that against the agent's files.
 - **get agent access**: the Access tab. What the agent holds, what is waiting for a reviewer, what it can ask for, and its GitHub repositories.
 - **get slack**: where the agent stands with Slack, and whether its app needs an update.
 - **agent activity**: what the agent did outside the room this week, each tool call and each credential it borrowed.
@@ -48,7 +49,7 @@ Create and shape an agent:
 - **set agent model**: move a running agent onto another model from the room's list. The agent restarts on it.
 - **set colleague mode**: `default`, `roster-only` or `none`, the Harness tab's **Asks other agents** choice.
 - **set agent memory**: the Harness tab's **Memory** switch, on or off. **get agent** shows where it stands.
-- **set agent skills** also refreshes an attached catalog skill to the version the catalog serves now, in one commit.
+- **set agent skills** adds every skill you name as one update and one restart of the agent, the way the page does, and says which it left out because the agent already has them. It also refreshes an attached catalog skill to the version the catalog serves now, in one commit.
 - **create skill**, **create tool**: publish to your organization's catalogs.
 
 Run it:
