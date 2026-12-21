@@ -101,6 +101,10 @@ admin_panel: __KOBO_ADMIN_PANEL__
 # itself and relays Slack's events to the agent, so no app-level token is
 # pasted. Off until the flow is proven on one room; off changes nothing.
 slack_relay: __KOBO_SLACK_RELAY__
+# The address Slack reaches the room at, for events and for the return from
+# Install. Empty falls back to mcp.issuer_base_url below, where this address
+# was named before it had a key of its own.
+slack_relay_url: __KOBO_SLACK_RELAY_URL__
 # Where the account menu's "Log out" goes: the identity proxy's sign-out path
 # (Google's proxy: /_gcp_iap/clear_login_cookie). Unset hides the item.
 logout_url: __KOBO_LOGOUT_URL__
@@ -142,13 +146,15 @@ agent_endpoint_template: __KOBO_AGENT_ENDPOINT_TEMPLATE__
 groups: __KOBO_GROUPS__
 okta_domain: __KOBO_OKTA_DOMAIN__
 
-# Google OAuth + JWT signing coordinates for kobo's MCP server (MCP server
-# arc, Task 1). Empty oauth_client_id (the default) means the MCP server is
-# off, same as cabal_url above; an enabled server also requires BOTH
-# workspace_domain (the org gate on the MCP path) AND issuer_base_url (the
-# room's own external base URL, e.g. https://kobo.example, which the OAuth
-# discovery documents and Google redirect URI are built from) to be set, or
-# the room refuses to start. oauth_client_secret_env / jwt_key_env are ENV
-# VAR NAMES, not secret values themselves -- NEVER put a real secret in this
-# or any tracked file.
+# A sign-in client of the room's own for assistants (kobo's MCP server), for
+# a room that wants one. Empty oauth_client_id (the default) leaves the
+# server to follow how the room knows its people: a room with its own
+# sign-in, or with none on one machine, serves assistants with nothing set
+# here (docs/operating.md has the table). With oauth_client_id set the room
+# also requires BOTH workspace_domain (the org gate on the MCP path) AND
+# issuer_base_url (the room's own external base URL, e.g.
+# https://kobo.example, which the OAuth discovery documents and Google
+# redirect URI are built from), or it refuses to start.
+# oauth_client_secret_env / jwt_key_env are ENV VAR NAMES, not secret values
+# themselves -- NEVER put a real secret in this or any tracked file.
 mcp: __KOBO_MCP__

@@ -5,7 +5,23 @@ Everything on these pages can also be done from your own assistant, because the 
 
 ## Connect
 
-Add the room as an MCP server in your assistant. The address is this room's address followed by `/mcp`. The room signs you in with the same account you use here, so your assistant acts with your permissions and nothing more. There is no shared service account. The room keeps checking that you are still with the company for as long as your assistant stays connected, so a person who has left is signed out within the hour.
+Add the room to your assistant as a remote MCP server. The address is this room's address followed by `/mcp`:
+
+```
+https://kobo.example.com/mcp
+```
+
+This is an example address. A room that serves assistants shows its own here.
+
+In Claude Code that is one command: `claude mcp add --transport http kobo` followed by the address. In any other assistant, add a remote MCP server with this address.
+
+What happens next depends on how this room knows who you are. The **Connect your assistant** card at the top of this page says which of the three applies here.
+
+- **The room has no sign-in and runs on your own computer.** There is nothing to sign in to. Your assistant connects at once and acts as the person the room belongs to. The room answers an assistant only on the computer it runs on, so the address starts with `http://localhost`.
+- **You sign in to the room.** Your assistant opens a page of this room in your browser. Sign in if the room asks, check who is asking to connect, and press **Allow**. Press **Cancel** and nothing is connected.
+- **Your organisation's sign-in.** Your assistant sends you to the sign-in your organisation set up for assistants. When you are through it, your assistant is connected.
+
+In every case your assistant acts as you, with your permissions and nothing more. There is no shared service account. Where people sign in, the room keeps checking that you are still with the organisation for as long as your assistant stays connected, so a person who has left is signed out within the hour.
 
 The first thing to try is the whoami tool. It tells you who the room thinks you are, whether you operate the room, and which groups you belong to.
 

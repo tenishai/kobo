@@ -949,6 +949,22 @@ export async function fetchGuide(): Promise<{ sections: GuideSection[] }> {
   return parse<{ sections: GuideSection[] }>(res);
 }
 
+/** `GET /api/mcp/connection`: where a person's own assistant connects to the
+ * room. `mode` is how the room knows who the assistant acts for; `url` and
+ * `command` are missing when the room does not serve assistants, or serves
+ * them only on the computer it runs on and this page was opened elsewhere. */
+export type McpConnection = {
+  mode: "off" | "local" | "session" | "proxy" | "external";
+  note: string;
+  url?: string;
+  command?: string;
+};
+
+export async function fetchMcpConnection(): Promise<McpConnection> {
+  const res = await fetch("/api/mcp/connection");
+  return parse<McpConnection>(res);
+}
+
 /** `GET /api/catalog/observability` (Task 4 of the observability-catalog
  * addendum) -- the org's dashboard base URL + project, both `null` unless
  * the room config carries both keys. A caller builds one agent's dashboard

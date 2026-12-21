@@ -54,7 +54,7 @@ from typing import Any, TypeVar
 from mcp.server.fastmcp.exceptions import ToolError
 from sqlalchemy.orm import Session, sessionmaker
 
-from kobo_api.mcp import rate_limit
+from kobo_api.mcp import identity, rate_limit
 from kobo_api.models import MCPToolCallLog
 
 log = logging.getLogger(__name__)
@@ -132,22 +132,13 @@ def configure(session_factory: sessionmaker[Session] | None) -> None:
 
 
 def _email_from_ctx(ctx: Any) -> str:
-    """The verified caller email off an MCP tool's `ctx` argument, per the
-    MCP server design's `ctx.request_context.request.user.access_token.
-    user_email` -- read as a defensive getattr chain, not a straight-line
-    attribute access, because this module must never let a malformed or
-    stubbed `ctx` (a test double, SDK version drift) raise here and crash
-    a tool call before the tool itself even runs. Missing anything along
-    the chain resolves to `""`, the same "caller unknown" value an actual
-    accessor (a later task's own `get_user_email`) would need to handle
-    from a genuinely anonymous ctx anyway.
+    """The caller off an MCP tool's `ctx` argument: `kobo_api.mcp.identity.
+    caller`, the one reading a tool's own `get_user_email` uses too, so the
+    row written here names the person the tool acted as. It never raises: a
+    malformed or stubbed `ctx` (a test double, SDK version drift) resolves
+    to `""`, and the tool call goes on.
     """
-    request_context = getattr(ctx, "request_context", None)
-    request = getattr(request_context, "request", None)
-    user = getattr(request, "user", None)
-    access_token = getattr(user, "access_token", None)
-    email = getattr(access_token, "user_email", None)
-    return email or ""
+    return identity.caller(ctx)
 
 
 def _redact(kwargs: dict[str, Any]) -> dict[str, Any]:

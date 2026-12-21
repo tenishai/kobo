@@ -74,6 +74,9 @@ cd ui && npm ci && npm run dev
 Open <http://localhost:5173>. With no config file the API runs on a SQLite database in
 `api/`, unauthenticated, for localhost only. The room opens with no agents and the full
 in-app guide (**Getting started**, in the sidebar); every optional integration stays off.
+Your own assistant can use the room as well: the room is an MCP server, on this machine with
+nothing to set up, and the guide's **From your own assistant** section shows its address and
+the one command to add it.
 
 To see the room full, as in the picture above, run it over the test fakes instead: seeded
 agents in every state the UI draws, you signed in as an admin, nothing leaving your laptop.

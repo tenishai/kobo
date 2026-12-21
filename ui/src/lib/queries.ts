@@ -213,6 +213,7 @@ import {
   fetchGroupRequests,
   fetchGroups,
   fetchGuide,
+  fetchMcpConnection,
   fetchModels,
   fetchSetup,
   fetchNameSuggestions,
@@ -409,6 +410,16 @@ export function guideQuery() {
   return queryOptions({
     queryKey: ["guide"] as const,
     queryFn: fetchGuide,
+    staleTime: Infinity,
+  });
+}
+
+/** Where a person's own assistant connects (`GET /api/mcp/connection`).
+ * Decided when the room starts, so it does not go stale in the client. */
+export function mcpConnectionQuery() {
+  return queryOptions({
+    queryKey: ["mcp", "connection"] as const,
+    queryFn: fetchMcpConnection,
     staleTime: Infinity,
   });
 }

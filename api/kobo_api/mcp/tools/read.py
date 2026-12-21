@@ -43,13 +43,14 @@ from mcp.types import ToolAnnotations
 from kobo_api.clients import ClientError
 from kobo_api.guide import (
     APP_ACCESS_SECTION,
+    ASSISTANT_SECTION,
     find_section,
     load_guide,
     with_room_values,
 )
 from kobo_api.kinds import KIND_CONNECTED
 from kobo_api.marketplace import MarketplaceError, list_tools
-from kobo_api.mcp import authz
+from kobo_api.mcp import authz, identity
 from kobo_api.mcp.audit import audited
 from kobo_api.mcp.server import get_user_email
 from kobo_api.purpose_tags import decode_tags
@@ -165,6 +166,10 @@ def register(mcp: FastMCP, app: Any) -> None:
             from kobo_api.admin_integrations import mcp_trust_values
 
             found = with_room_values(found, mcp_trust_values(app.state.clients))
+        elif found.id == ASSISTANT_SECTION:  # the room's own address, as the page shows it
+            found = with_room_values(
+                found, None, assistant_url=identity.served_url(app, identity.request_of(ctx))
+            )
         return found.full()
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))

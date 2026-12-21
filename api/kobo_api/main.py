@@ -214,6 +214,7 @@ from kobo_api.guardrails import (
 )
 from kobo_api.guide import (
     APP_ACCESS_SECTION,
+    ASSISTANT_SECTION,
     GuideSection,
     find_section,
     load_guide,
@@ -221,10 +222,12 @@ from kobo_api.guide import (
 )
 from kobo_api.health import AgentHealth, health_sweep_loop, keep_newer, probe_health
 from kobo_api.iap import (
+    LOOPBACK_ORIGIN,
     HomePersonMiddleware,
     HttpsOnlyMiddleware,
     IapMiddleware,
     IapVerifier,
+    OpenRoomOriginMiddleware,
 )
 from kobo_api.intake import (
     INTAKE_MAX_BYTES,
@@ -261,6 +264,7 @@ from kobo_api.learnings import (
 from kobo_api.learnings import nightly_loop as learnings_nightly_loop
 from kobo_api.liminal_admin import build_liminal_admin
 from kobo_api.marketplace import BASELINE_TOOL_PREFIX
+from kobo_api.mcp import identity as mcp_identity
 from kobo_api.mcp import rate_limit
 from kobo_api.mcp import refresh_tokens as mcp_refresh_tokens
 from kobo_api.mcp.mount import mcp_lifespan, mount_mcp
@@ -4171,13 +4175,29 @@ def create_app(
     app.state.catalog_refreshing = False
     app.state.catalog_ingest_lock = threading.Lock()
 
+    # How the room's MCP server knows a person, decided once from how the
+    # room does (kobo_api.mcp.identity) and kept on `app.state.mcp_mode`.
+    # Settled here, before the middleware below, which reads it; the server
+    # itself is mounted near the end of this function.
+    mcp_mode = mcp_identity.settle(app)
+    # A room with no sign-in, said on purpose: every caller is trusted, so
+    # what a page on another site can do is kept to nothing. Only a page on
+    # this machine may read the room across origins, and a request that
+    # changes something must come from this machine or from the room's own
+    # page (kobo_api.iap.OpenRoomOriginMiddleware). The UI is unaffected: it
+    # is served by the room, or by a dev server on this machine that proxies
+    # `/api`, so its requests are same-origin or name `localhost`.
+    open_room = mcp_identity.open_on_purpose(config, os.environ)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=[] if open_room else ["*"],
+        allow_origin_regex=LOOPBACK_ORIGIN if open_room else None,
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    if open_room:
+        app.add_middleware(OpenRoomOriginMiddleware)
 
     # Identity-proxy assertion verification (deployability plan, Task 2):
     # active only when `config.iap_audience` is non-empty (the room's own
@@ -4224,7 +4244,13 @@ def create_app(
     # X-Forwarded-Proto: http, which is every in-cluster caller (the
     # /metrics scraper, kubelet probes). See
     # kobo_api.iap.HttpsOnlyMiddleware for the full three-way contract.
-    app.add_middleware(HttpsOnlyMiddleware)
+    # One root answers plain http in one kind of room: `/mcp` in a room with
+    # no sign-in, which serves it to its own machine only, where there is no
+    # certificate and a proxy in front reports `http` truthfully.
+    app.add_middleware(
+        HttpsOnlyMiddleware,
+        plain_http_ok=("/mcp",) if mcp_mode == mcp_identity.LOCAL else (),
+    )
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(
@@ -4322,26 +4348,36 @@ def create_app(
             )
         return result
 
-    def _as_this_room_shows(section: GuideSection) -> GuideSection:
-        """The one section that carries a room's own values gets them here; the rest
+    def _as_this_room_shows(section: GuideSection, request: Request) -> GuideSection:
+        """The two sections that carry a room's own values get them here; the rest
         are returned as packaged, and the permission service is not asked for them."""
+        if section.id == ASSISTANT_SECTION:
+            return with_room_values(section, None, assistant_url=mcp_identity.served_url(app, request))
         if section.id != APP_ACCESS_SECTION:
             return section
         return with_room_values(section, admin_integrations_flow.mcp_trust_values(app.state.clients))
 
     @app.get("/api/guide")
-    def guide_index() -> dict:
+    def guide_index(request: Request) -> dict:
         """The room's user guide: every section with its body, in reading
         order. One packaged source (`kobo_api.guide`) serves the Getting
         started page and the `kobo_guide` MCP tool alike."""
-        return {"sections": [_as_this_room_shows(section).full() for section in load_guide()]}
+        return {"sections": [_as_this_room_shows(section, request).full() for section in load_guide()]}
 
     @app.get("/api/guide/{section_id}")
-    def guide_section(section_id: str) -> JSONResponse:
+    def guide_section(section_id: str, request: Request) -> JSONResponse:
         section = find_section(section_id)
         if section is None:
             return JSONResponse({"error": "no guide section with that id"}, status_code=404)
-        return JSONResponse(_as_this_room_shows(section).full())
+        return JSONResponse(_as_this_room_shows(section, request).full())
+
+    @app.get("/api/mcp/connection")
+    def mcp_connection(request: Request) -> dict:
+        """Where this person's own assistant connects to the room: how the
+        room's MCP server knows a person (`mode`), its address and the one
+        command, when the caller can use them from where they are, and a
+        sentence. Nothing in it is a secret."""
+        return mcp_identity.connection(app, request)
 
     @app.get("/api/catalog/models")
     def catalog_models(session: Session = Depends(get_session)) -> dict:  # noqa: B008
@@ -15730,7 +15766,8 @@ def create_app(
     # below, so /mcp, /oauth/*, and /.well-known/* win over the SPA
     # fallback route rather than being swallowed by it. A no-op (returns
     # False, imports nothing from the mcp SDK or kobo_api.mcp.server/
-    # oauth_as) when config.mcp_enabled is False, the default -- see
+    # oauth_as) when the room's mode is off, which is what a default config
+    # reads as (`mcp_identity.settle`, near the top of this function) -- see
     # kobo_api.mcp.mount's own module docstring for the full mechanism,
     # including why FastAPI(lifespan=_room_lifespan) above (which enters
     # mcp_lifespan itself, plus the learnings nightly loop) is what makes

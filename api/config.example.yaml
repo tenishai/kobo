@@ -269,6 +269,11 @@ sign_in:
   client_secret_env: KOBO_SIGN_IN_CLIENT_SECRET
   session_key_env: KOBO_SESSION_KEY
 
+# The address Slack reaches the room at, for the one-press Slack app
+# (slack_relay). Empty falls back to mcp.issuer_base_url, where this address
+# was named before it had a key of its own.
+# slack_relay_url: https://kobo.example.org
+
 # A room with neither sign_in nor iap_audience trusts every caller with
 # everything, so it refuses to boot unless that is said on purpose: set this
 # to true (or KOBO_ALLOW_UNAUTHENTICATED=1 in the environment) for a room on
@@ -288,14 +293,32 @@ github_app_installation_id: ""
 # point this at a gitignored path (or a mounted Secret, deployed).
 github_app_private_key_path: null
 
-# Google OAuth + JWT signing coordinates for kobo's MCP server (MCP server
-# arc, Task 1). Empty oauth_client_id (the default) means the MCP server is
-# off. An enabled server (oauth_client_id set) also requires
-# workspace_domain to be set — the domain check is the org gate on the MCP
-# path, and the room refuses to start without it. oauth_client_secret_env /
+# The room's MCP server, which a person's own assistant connects to. It
+# follows how the room knows its people, so most rooms set nothing here:
+#   - a room with sign_in above serves assistants at <room_url>/mcp; a person
+#     signs in to the room and presses Allow.
+#   - a room with no sign-in (allow_unauthenticated) serves them on its own
+#     machine only, at http://localhost:<port>/mcp, as home_person.
+#   - a room behind an identity proxy alone (iap_audience) serves them only
+#     when asked: enabled: true, issuer_base_url and KOBO_MCP_JWT_KEY, with
+#     /mcp, /oauth and /.well-known routed around the proxy.
+#   - a room that names a sign-in client of its own for assistants
+#     (oauth_client_id) keeps signing them in through it.
+# docs/operating.md has the whole table. oauth_client_secret_env /
 # jwt_key_env are ENV VAR NAMES, not secret values themselves — NEVER put a
 # real secret in this or any tracked file.
 mcp:
+  # Uncomment to turn the server off whatever else is set, or (true) to ask
+  # for it behind an identity proxy.
+  # enabled: false
+  # Where an assistant service may be sent back to once a person has allowed
+  # it: a host (any path there) or a host and one exact path. https only, no
+  # wildcards. An app on the person's own machine is always allowed.
+  # redirect_hosts:
+  #   - claude.ai/api/mcp/auth_callback
+  # A sign-in client of the room's own for assistants. With it set,
+  # workspace_domain is required too — the domain check is the org gate on
+  # the MCP path, and the room refuses to start without it.
   oauth_client_id: ""
   # Required with oauth_client_id: the https base URL this room is reached at,
   # echoed as the OAuth issuer and used to build Google's callback URL.

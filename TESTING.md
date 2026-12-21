@@ -30,7 +30,8 @@ A new test goes into the file whose first line it could carry.
   unknown-agent 404), each one parametrized over a route table.
 - `test_auth.py`: authentication (IAP assertions and the middleware's
   coverage, the https guard, the OAuth 2.1 server, MCP JWTs and refresh
-  families, the brokers' token checks).
+  families, the brokers' token checks, the MCP server's modes and the
+  room's consent page).
 - `test_access.py`: who may see, change and pair with what (visibility,
   grants and readers, admin groups, persona team gates, the consent model
   between agents, thread privacy, the permission service's leases).

@@ -92,6 +92,10 @@ ORG_KEYS = frozenset(
         "admin_groups",
         "admin_panel",
         "slack_relay",
+        # The address Slack reaches the room at. It used to be read from
+        # `mcp.issuer_base_url`, which an org sets here, so its own key is
+        # settable here too.
+        "slack_relay_url",
         "logout_url",
         "gateway_config_repo",
         "gateway_namespace",
