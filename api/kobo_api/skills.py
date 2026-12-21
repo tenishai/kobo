@@ -22,6 +22,10 @@ same as `_stage_skills` does, and passes it through, rather than defaulting
 `_materialize_catalog_skill`'s `marketplace_catalog` argument to `None` and
 always falling through to the legacy team-prefixed path.
 
+Listing what an agent carries never clones: the Skills tab answers from the
+room's ledger (`Agent.skills`), and `Reconciler` sets the ledger against the
+agent's files in the background (`reconcile_once`, `merge_ledger`).
+
 Every mutation re-derives the agent card (`kobo_api.composer.
 refresh_agent_card`) in the same commit as the skill change, so the card's
 `skills` list is always the bundle's (issue #147).
@@ -33,13 +37,20 @@ import logging
 import re
 import shutil
 import tempfile
-import time
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
 
 from kobo_api import delivery
 from kobo_api.clients import ClientError, GitHubClient, StorageClient
 from kobo_api.composer import refresh_agent_card, update_agent_yaml_skills_load
 from kobo_api.config import Config
+from kobo_api.kinds import is_connected
+from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
 from kobo_api.search import read_marketplace_catalog
 from kobo_api.steps import _materialize_catalog_skill
@@ -320,69 +331,213 @@ def read_local_skill(github: GitHubClient, repo: str, skill_id: str) -> str:
         return target.read_text(encoding="utf-8")
 
 
-# The reconciling GET route (main.py's list_skills) clones this repo on
-# every call to learn the runtime truth-set, and three multipliers make
-# that hot: every tabpanel mounts on page view (so this fires on every
-# agent-detail load, not just when the Skills tab is selected),
-# `refetchOnWindowFocus` defaults on for the query, and a learnings verdict
-# invalidates the whole ["agents", name] prefix (which this route's own
-# query key falls under). A short TTL cache absorbs that multiplier
-# without ever serving stale-for-long: a real mutation (catalog add, local
-# save, delete) busts its repo's entry immediately after its own repo
-# write succeeds, so a GET landing within the TTL right after a mutation
-# still sees that mutation's result, never a ghost of what used to be
-# there.
-_REPO_SKILLS_TTL_S = 60.0
-_repo_skills_cache: dict[str, tuple[float, list[str]]] = {}
-
-
-def list_repo_skills(
-    github: GitHubClient, repo: str, *, now: float | None = None
-) -> list[str]:
+def list_repo_skills(github: GitHubClient, repo: str) -> list[str]:
     """Every skill id present in `repo`'s bundle/skills/ -- the runtime
-    truth-set the reconciling route reads. A skill is a directory holding
-    a SKILL.md; anything else under bundle/skills/ is ignored, matching
-    what the bundle loader itself registers. Same clone-a-tempdir pattern
-    as every other function in this module, except a fresh clone only
-    actually runs when `repo`'s cached listing is missing or older than
-    `_REPO_SKILLS_TTL_S` (`time.monotonic()`, immune to wall-clock
-    adjustment; `now` is a test-only override).
-
-    A failed clone is never cached -- only a successful listing is stored
-    on the way out, so a transient `ClientError` propagates to the caller
-    exactly as it always has, and the very next call tries a fresh clone
-    again rather than being poisoned by the failure.
+    truth-set a check of the agent's skills reads. A skill is a directory
+    holding a SKILL.md; anything else under bundle/skills/ is ignored,
+    matching what the bundle loader itself registers. Same clone-a-tempdir
+    pattern as every other function in this module. Never called on a
+    request: `reconcile_once` is its one caller, and that runs behind one.
     """
-    moment = time.monotonic() if now is None else now
-    cached = _repo_skills_cache.get(repo)
-    if cached is not None:
-        stored_at, ids = cached
-        if moment - stored_at < _REPO_SKILLS_TTL_S:
-            return ids
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         skills_dir = workdir / "bundle" / "skills"
         if not skills_dir.is_dir():
-            ids: list[str] = []
-        else:
-            ids = sorted(
-                entry.name
-                for entry in skills_dir.iterdir()
-                if entry.is_dir() and (entry / "SKILL.md").is_file()
+            return []
+        return sorted(
+            entry.name
+            for entry in skills_dir.iterdir()
+            if entry.is_dir() and (entry / "SKILL.md").is_file()
+        )
+
+
+# --- The ledger and the agent's own files ---------------------------------
+#
+# `Agent.skills` is the room's ledger of what an agent carries, and the
+# Skills tab answers from it at once. The agent's repository is the truth
+# the ledger follows: a person can merge a skill into it, or take one out,
+# without the room being told. A check sets the ledger against the files,
+# off the request path. It runs when somebody looks at an agent's skills
+# and the last check is older than `RECONCILE_EVERY_S`, and after each
+# change the room itself makes to that agent's skills.
+
+# The least time between two checks of one agent that nothing forced.
+RECONCILE_EVERY_S = 10 * 60
+# A check started this long ago that has not finished is no longer waited
+# for: it could not read the files, or its process went away. A clone of an
+# agent's repository takes a few seconds.
+RECONCILE_GIVE_UP_S = 45
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def check_due(agent: Agent, *, now: datetime | None = None) -> bool:
+    """Whether an unforced check of this agent's skills may start: none was
+    started, by any instance, in the last `RECONCILE_EVERY_S`."""
+    tried = agent.skills_check_tried_at
+    return tried is None or ((now or _utcnow()) - tried).total_seconds() >= RECONCILE_EVERY_S
+
+
+def check_running(agent: Agent, *, now: datetime | None = None) -> bool:
+    """Whether a check of this agent's skills is under way on some instance:
+    one was started after the last one that finished, and recently enough to
+    still be running."""
+    tried, checked = agent.skills_check_tried_at, agent.skills_checked_at
+    if tried is None or (checked is not None and checked >= tried):
+        return False
+    return ((now or _utcnow()) - tried).total_seconds() < RECONCILE_GIVE_UP_S
+
+
+def merge_ledger(before: list[dict], ledger: list[dict], repo_ids: list[str]) -> list[dict]:
+    """The ledger as a listing of the agent's files says it should be.
+
+    `before` is the ledger as it stood when the check began, `ledger` as it
+    stands now, `repo_ids` the listing taken in between. Entries keep what
+    the room knows about them (a catalog pick's team and version). An id
+    only the files have joins as a local skill; an entry the files lack is
+    dropped. Both only for names the ledger held the same way before and
+    after: a name that arrived or left while the listing was being taken is
+    a change the room made meanwhile, which the listing may predate, so it
+    is left as the room wrote it for the next check to look at. That is
+    what keeps a check from removing a skill added a second ago, or from
+    bringing back one just removed.
+    """
+    present = set(repo_ids)
+    was = {entry["name"] for entry in before}
+    kept = [entry for entry in ledger if entry["name"] in present or entry["name"] not in was]
+    names = {entry["name"] for entry in kept}
+    return kept + [
+        {"name": skill_id, "source": "local"}
+        for skill_id in repo_ids
+        if skill_id not in names and skill_id not in was
+    ]
+
+
+def reconcile_once(
+    session_factory: Callable[[], Session], github: GitHubClient, agent_name: str, *, force: bool = False
+) -> str:
+    """One check of one agent's skills against its files. Answers `checked`,
+    `not due` (another check was started within `RECONCILE_EVERY_S`, here or
+    on another instance, and this one was not forced), `skipped` (nothing to
+    check: no such agent, not ready, or one that runs its team's own code)
+    or `unreachable` (the files could not be read; the ledger is untouched).
+
+    Claimed before the clone by moving `skills_check_tried_at` in one
+    conditional UPDATE, so two instances asked at the same moment make one
+    clone between them. No session is open while the repository is cloned.
+    """
+    started = _utcnow()
+    with session_factory() as session:
+        agent = session.query(Agent).filter_by(name=agent_name).first()
+        if (
+            agent is None
+            or agent.status != AgentStatus.READY
+            or not agent.repo_full_name
+            or is_connected(agent)
+        ):
+            return "skipped"
+        agent_id, repo, before = agent.id, agent.repo_full_name, list(agent.skills)
+        claim = session.query(Agent).filter(Agent.id == agent_id)
+        if not force:
+            cutoff = started - timedelta(seconds=RECONCILE_EVERY_S)
+            claim = claim.filter(
+                or_(Agent.skills_check_tried_at.is_(None), Agent.skills_check_tried_at <= cutoff)
             )
-    _repo_skills_cache[repo] = (moment, ids)
-    return ids
+        claimed = claim.update({Agent.skills_check_tried_at: started}, synchronize_session=False)
+        session.commit()
+        if not claimed:
+            return "not due"
+
+    try:
+        repo_ids = list_repo_skills(github, repo)
+    except ClientError as exc:
+        # An unreachable repository is never evidence of absence.
+        log.warning("skills: the files of %s could not be listed: %s", agent_name, exc)
+        return "unreachable"
+
+    with session_factory() as session:
+        # Locked for the read-then-write, so a change the room commits at
+        # this moment lands before or after it, never in between.
+        agent = session.query(Agent).filter_by(id=agent_id).with_for_update().first()
+        if agent is None:
+            return "skipped"
+        merged = merge_ledger(before, list(agent.skills), repo_ids)
+        if merged != agent.skills:
+            dropped = sorted({e["name"] for e in agent.skills} - {e["name"] for e in merged})
+            if dropped:
+                log.info("skills: %s no longer has %s in its files; taken off its list", agent_name, dropped)
+            agent.skills = merged
+        agent.skills_checked_at = _utcnow()
+        session.commit()
+    return "checked"
 
 
-def bust_repo_skills_cache(repo: str) -> None:
-    """Drop `repo`'s cached skills listing, if any. Called by the three
-    kobo-lane skills-mutation routes (main.py) right after their own repo
-    write succeeds -- without this, a delete followed by a GET within the
-    TTL would re-heal the just-deleted skill back into the ledger from the
-    stale cached listing, and a just-added skill would stay invisible for
-    the rest of the window."""
-    _repo_skills_cache.pop(repo, None)
+class Reconciler:
+    """Starts checks of agents' skills in the background, one at a time per
+    repository in this process. Asked again for a repository it is already
+    checking, it does not start a second clone: an unforced ask is covered by
+    the one running, and a forced one (the room just changed that agent's
+    skills) makes it look once more when it is done, since the clone under
+    way may predate the change."""
+
+    def __init__(self, session_factory: Callable[[], Session], github: Callable[[], GitHubClient | None]) -> None:
+        self._session_factory, self._github = session_factory, github
+        self._lock = threading.Lock()
+        # repository -> whether to look once more when the running check ends
+        self._running: dict[str, bool] = {}
+        self._threads: list[threading.Thread] = []
+        self._armed = False
+
+    def arm(self) -> None:
+        """Let `soon` start checks. The room does this when it starts
+        (`kobo_api.main._room_lifespan`); until then `soon` does nothing, so
+        an app that was built and never started has no thread behind a
+        request, the same as every other piece of the room's background
+        work."""
+        self._armed = True
+
+    def soon(self, agent_name: str, repo: str | None, *, force: bool = False) -> bool:
+        """Check `agent_name`'s skills against its files shortly. True when
+        a check is running here afterwards."""
+        if not self._armed or not repo or self._github() is None:
+            return False
+        with self._lock:
+            if repo in self._running:
+                if force:
+                    self._running[repo] = True
+                return True
+            self._running[repo] = False
+            thread = threading.Thread(
+                target=self._run, args=(agent_name, repo, force), daemon=True, name=f"skills-check-{agent_name}"
+            )
+            self._threads = [t for t in self._threads if t.is_alive()] + [thread]
+        thread.start()
+        return True
+
+    def _run(self, agent_name: str, repo: str, force: bool) -> None:
+        try:
+            while True:
+                github = self._github()
+                if github is not None:
+                    reconcile_once(self._session_factory, github, agent_name, force=force)
+                with self._lock:
+                    if not self._running.get(repo):
+                        return
+                    self._running[repo] = False
+                force = True
+        except Exception:  # a background check never dies loudly; the next look starts another
+            log.exception("skills: checking %s against its files failed", agent_name)
+        finally:
+            with self._lock:
+                self._running.pop(repo, None)
+
+    def settle(self, timeout: float = 10.0) -> None:
+        """Wait for every check started here. For tests."""
+        for thread in list(self._threads):
+            thread.join(timeout)
 
 
 def save_local_skill(github: GitHubClient, repo: str, skill_id: str, content: str) -> str:

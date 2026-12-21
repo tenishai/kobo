@@ -19,7 +19,6 @@ function stubRoom(): void {
     "/api/catalog/observability": { dashboard_base_url: null, project: null },
     "/api/org/status": { org: null, wired: false, checks: [] },
     "/api/personas/search": { results: [] },
-    "/api/skills/search": { results: [] },
     "/api/connect/repos": { results: [] },
     "/api/": {},
   });

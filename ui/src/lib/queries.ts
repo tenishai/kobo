@@ -50,7 +50,13 @@
 //                                                      pool + default, for
 //                                                      the Edit details
 //                                                      team picker
-//   ["catalog", "skills", {q, team}]                - a skill catalog search
+//   ["catalog", "skills"]                           - the whole skills
+//                                                      catalogue, searched in
+//                                                      the page
+//   ["admin", "skills", "sources"]                  - the admin Skills page's
+//                                                      sources and their state
+//   ["admin", "skills", "entries", "id:rev,..."]    - every source's skills
+//                                                      at the revisions named
 //   ["catalog", "personas", {q, team, scope}]       - a persona catalog search
 //   ["personas", "movable"]                         - the persona ids the
 //                                                      caller may re-file
@@ -106,7 +112,8 @@
 // documents for single-agent chat. See `createThreadMutation`/
 // `addThreadParticipantMutation`/`postThreadTurnMutation` below.
 
-import { queryOptions, type QueryClient } from "@tanstack/svelte-query";
+import { keepPreviousData, queryOptions, type QueryClient } from "@tanstack/svelte-query";
+import { serverDate } from "./time";
 import {
   acceptInvite,
   addCatalogSkill,
@@ -190,7 +197,7 @@ import {
   fetchAdminGcpSetup,
   fetchAdminMcpSetup,
   fetchAdminMcpVendors,
-  fetchCommunitySkills,
+  fetchAgentSkills,
   fetchAdminConnections,
   fetchAdminIntegrations,
   fetchAdminModels,
@@ -224,6 +231,9 @@ import {
   editAgentPersona,
   getAgentPersona,
   fetchRecommendedSkills,
+  fetchSkillsCatalogue,
+  fetchSkillSourceEntries,
+  fetchSkillSources,
   fetchRequestable,
   fetchSlackApp,
   fetchSlackManifest,
@@ -257,7 +267,6 @@ import {
   listKnowledge,
   reportGuardrailBroken,
   listLearnings,
-  listSkills,
   listTooling,
   movablePersonas,
   movePersona,
@@ -281,6 +290,7 @@ import {
   reloadAdminOrg,
   removeGrant,
   type RequestableAgent,
+  type SkillSources,
   type RequestableResult,
   putGithubRepositories,
   requestAgentAccess,
@@ -305,7 +315,6 @@ import {
   searchConnectRepos,
   searchPeople,
   searchPersonas,
-  searchSkills,
   setSlackWake,
   setSlackBotMentions,
   setSlackCommandPublic,
@@ -496,25 +505,34 @@ export function teamOptionsQuery() {
   });
 }
 
-/** A skill catalog search for the given query/team. Keyed on both so each
- * distinct search has its own cache entry. */
-export function skillsSearchQuery(q: string, team: string | null) {
+/** How long the skills catalogue is used without asking the room again.
+ * Asking again is cheap (the room answers 304 when nothing changed), so this
+ * is only about not asking on every mount and every window focus. */
+const SKILLS_CATALOGUE_STALE_MS = 5 * 60_000;
+
+/** The whole skills catalogue, one answer for every agent's Skills tab. The
+ * picker searches it in the page (`lib/skillSearch`): no request per
+ * keystroke and no list cut short. `enabled` is whether anything is showing
+ * that needs it. */
+export function skillsCatalogueQuery(enabled = true) {
   return queryOptions({
-    queryKey: ["catalog", "skills", { q, team }] as const,
-    queryFn: () => searchSkills(q, team),
-    staleTime: CATALOG_SEARCH_STALE_MS,
+    queryKey: ["catalog", "skills"] as const,
+    queryFn: fetchSkillsCatalogue,
+    enabled,
+    staleTime: SKILLS_CATALOGUE_STALE_MS,
   });
 }
 
 /** Recommended skills for a committed persona (create-flow polish,
  * 2026-08-28). Key carries the persona text so a different persona pick
- * refetches; disabled until there is any text to match on. */
-export function recommendedSkillsQuery(who: string, what: string) {
+ * refetches; disabled until there is any text to match on, and until
+ * `enabled` says the suggestions are being looked at. */
+export function recommendedSkillsQuery(who: string, what: string, enabled = true) {
   return queryOptions({
     queryKey: ["catalog", "skills", "recommended", { who, what }] as const,
     queryFn: () => fetchRecommendedSkills(who, what),
-    enabled: who.trim().length > 0 || what.trim().length > 0,
-    staleTime: 60_000,
+    enabled: enabled && (who.trim().length > 0 || what.trim().length > 0),
+    staleTime: SKILLS_CATALOGUE_STALE_MS,
   });
 }
 
@@ -717,13 +735,50 @@ export function adminMcpVendorsQuery(enabled: boolean) {
   });
 }
 
-/** The Skills page. Reading a source downloads it, so the answer is kept for a while. */
-export function communitySkillsQuery(enabled = true) {
+/** How often the admin Skills page asks again while the room is reading a
+ * source, and for how long it keeps asking when nothing says a read ended. */
+export const SKILL_SOURCES_WATCH_MS = 2_000;
+export const SKILL_SOURCES_WATCH_FOR_MS = 3 * 60_000;
+
+/** Whether the admin Skills page should keep asking: a source is being
+ * read, has never been read, or was last tried before `askedAt` (the
+ * room's clock when Refresh was pressed). Pure, for the page and its test. */
+export function skillSourcesSettling(sources: SkillSources | undefined, askedAt: string | null): boolean {
+  if (sources === undefined) {
+    return false;
+  }
+  const asked = askedAt === null ? null : serverDate(askedAt).getTime();
+  return sources.sources.some(
+    (s) => s.reading || s.tried_at === null || (asked !== null && serverDate(s.tried_at).getTime() < asked),
+  );
+}
+
+/** The admin Skills page's sources and where the room's copy of each stands.
+ * Read from the room's database, so it is small and quick; `watch` makes it
+ * ask again every two seconds, which the page turns on while a read is
+ * under way and off when it has landed. */
+export function skillSourcesQuery(watch = false) {
   return queryOptions({
-    queryKey: ["admin", "skills", "community"] as const,
-    queryFn: () => fetchCommunitySkills(false),
-    enabled,
-    staleTime: 5 * 60_000,
+    queryKey: ["admin", "skills", "sources"] as const,
+    queryFn: fetchSkillSources,
+    staleTime: 30_000,
+    refetchInterval: watch ? SKILL_SOURCES_WATCH_MS : false,
+    retry: shouldRetry,
+  });
+}
+
+/** Every source's skills, at the revisions the sources answer names. The key
+ * is those revisions, so the list is fetched again exactly when one moves,
+ * and the answers for the ones that did not move come from the browser's
+ * own cache. What was showing stays up while the new list arrives. */
+export function skillSourceEntriesQuery(sources: { id: string; revision: number }[]) {
+  const wanted = sources.filter((s) => s.revision > 0);
+  return queryOptions({
+    queryKey: ["admin", "skills", "entries", wanted.map((s) => `${s.id}:${s.revision}`).join(",")] as const,
+    queryFn: () => Promise.all(wanted.map((s) => fetchSkillSourceEntries(s.id, s.revision))),
+    enabled: wanted.length > 0,
+    staleTime: Infinity,
+    placeholderData: keepPreviousData,
     retry: shouldRetry,
   });
 }
@@ -1738,13 +1793,26 @@ export function deliveryQuery(name: string, sha: string | null) {
   });
 }
 
-/** An agent's skills — catalog picks and local guardrail files alike. No
- * polling — same reasoning as `knowledgeQuery`: edits here are user-driven,
- * never something that changes in the background on its own. */
-export function agentSkillsQuery(name: string) {
+/** How long an agent's skills are used without asking again, and how often
+ * the page asks while the room is checking them against the agent's files. */
+const AGENT_SKILLS_STALE_MS = 60_000;
+const AGENT_SKILLS_CHECKING_MS = 3_000;
+
+/** An agent's skills — catalog picks and local guardrail files alike, as the
+ * room has them on record. The room answers at once and checks the agent's
+ * files behind the answer; while it says a check is running (`checking`)
+ * this asks again every few seconds, so a skill somebody merged by hand
+ * shows up when the check lands. Otherwise no polling: edits here are
+ * user-driven, and a save invalidates the list itself. `enabled` is whether
+ * the Skills section has been shown: the panel is mounted hidden on every
+ * agent page, and a section nobody opened asks the room nothing. */
+export function agentSkillsQuery(name: string, enabled = true) {
   return queryOptions({
     queryKey: ["agents", name, "skills"] as const,
-    queryFn: () => listSkills(name),
+    queryFn: () => fetchAgentSkills(name),
+    enabled,
+    staleTime: AGENT_SKILLS_STALE_MS,
+    refetchInterval: (query) => (query.state.data?.checking ? AGENT_SKILLS_CHECKING_MS : false),
   });
 }
 

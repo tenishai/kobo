@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +55,7 @@ from kobo_api import (
     gateway_prs,
     github_access,
     group_book,
+    kept_json,
     mcp_vendors,
     model_providers,
     model_spend,
@@ -387,17 +389,19 @@ from kobo_api.search import (
     get_entry,
     ingest_indexes,
 )
+from kobo_api.search import every as catalog_every
 from kobo_api.search import search as catalog_search
 from kobo_api.search import teams as catalog_teams_query
 from kobo_api.sero import acting_email_refusal
 from kobo_api.sign_in import LOGOUT_PATH, SessionMiddleware
 from kobo_api.sign_in import router as sign_in_router
 from kobo_api.skills import (
+    Reconciler,
     SkillsError,
     add_catalog_skill,
     add_catalog_skills,
-    bust_repo_skills_cache,
-    list_repo_skills,
+    check_due,
+    check_running,
     read_local_skill,
     remove_skill,
     save_local_skill,
@@ -1527,6 +1531,73 @@ def _background_refresh_catalogs(app: FastAPI, engine) -> None:
     finally:
         with state.catalog_lock:
             state.catalog_refreshing = False
+
+
+# How long the skills catalogue kept in memory is served before the table is
+# read again. An ingest in this process replaces it at once (it moves
+# `catalog_loaded_at`, which the kept copy remembers); this is for an ingest
+# another instance ran, which this process is not told about. Reading the
+# table again is one SELECT, and an unchanged table makes the same ETag.
+SKILLS_CATALOGUE_KEPT_S = 30.0
+
+
+@dataclass(frozen=True)
+class _SkillsCatalogue:
+    """The room's whole skills catalogue, ready to send (`kept`) and to
+    recommend from (`skills`, with each one's words beside it)."""
+
+    kept: kept_json.Kept
+    skills: list[dict]
+    # Per skill, its words with a space before each, so "a word starting
+    # with gcp" is the substring " gcp": in its id and name, and anywhere.
+    named: list[str]
+    anywhere: list[str]
+    stamp: float | None
+    built_at: float
+
+
+def _words(*parts: str) -> str:
+    return " " + " ".join(re.findall(r"[a-z0-9]+", " ".join(parts).lower()))
+
+
+def _skills_catalogue(app: FastAPI, engine) -> _SkillsCatalogue:
+    """Every skill an agent can be given, as one answer held in memory:
+    the fields the picker shows, read from `catalog_fts` in one SELECT.
+    `GET /api/skills/catalog` sends it, `GET /api/skills/recommended` ranks
+    from it, and the MCP tools read it through the first of those."""
+    state = app.state
+
+    def current(have: _SkillsCatalogue | None) -> bool:
+        return (
+            have is not None
+            and have.stamp == state.catalog_loaded_at
+            and time.monotonic() - have.built_at < SKILLS_CATALOGUE_KEPT_S
+        )
+
+    have = state.skills_catalogue
+    if current(have):
+        return have
+    with state.skills_catalogue_lock:
+        have = state.skills_catalogue
+        if current(have):
+            return have
+        # Read before the table: an ingest that lands meanwhile leaves this
+        # copy with an older stamp, and the next request builds it again.
+        stamp = state.catalog_loaded_at
+        skills = [
+            {"id": e.id, "name": e.name, "description": e.description, "team": e.team, "tags": e.tags, "sha": e.sha}
+            for e in catalog_every(engine, "skill")
+        ]
+        built = _SkillsCatalogue(
+            kept=kept_json.keep({"skills": skills}),
+            skills=skills,
+            named=[_words(e["id"], e["name"]) for e in skills],
+            anywhere=[_words(e["id"], e["name"], e["description"], e["team"], *e["tags"]) for e in skills],
+            stamp=stamp,
+            built_at=time.monotonic(),
+        )
+        state.skills_catalogue = built
+        return built
 
 
 def _fail_launch(
@@ -3469,6 +3540,10 @@ async def _room_lifespan(app: FastAPI):
     async with mcp_lifespan(app):
         role = getattr(app.state, "role", ROLE_ALL)
         tasks: list[asyncio.Task] = []
+        # From here on a look at an agent's skills may start a check of its
+        # files in the background (`kobo_api.skills.Reconciler`). Not before:
+        # an app nobody started runs nothing behind a request.
+        app.state.skills_reconciler.arm()
         # Who runs the room, as the People page last saved it: every process
         # follows a save made on another within a few seconds.
         tasks.append(asyncio.create_task(room_people.follow_loop(app)))
@@ -3484,6 +3559,10 @@ async def _room_lifespan(app: FastAPI):
             # The directory groups assigned to the room's app, read shortly
             # after start and every ten minutes (`kobo_api.group_book`).
             tasks.append(asyncio.create_task(group_book.read_loop(app)))
+            # The public skill sources, read shortly after start and every
+            # six hours, so the admin Skills page opens from the room's own
+            # copy (`kobo_api.community_skills`).
+            tasks.append(asyncio.create_task(community_skills.read_loop(app)))
             # What each agent the room built is told about its own access and
             # the room, kept in step every five minutes (`kobo_api.room_notes`).
             tasks.append(asyncio.create_task(room_notes.keep_loop(app)))
@@ -4176,6 +4255,28 @@ def create_app(
     app.state.catalog_lock = threading.Lock()
     app.state.catalog_refreshing = False
     app.state.catalog_ingest_lock = threading.Lock()
+    # The skills catalogue as one kept answer (`_skills_catalogue`): built
+    # from `catalog_fts`, held here, rebuilt when this process ingests or
+    # after `SKILLS_CATALOGUE_KEPT_S`.
+    app.state.skills_catalogue = None
+    app.state.skills_catalogue_lock = threading.Lock()
+    # Checks of an agent's skills against its files, off the request path.
+    app.state.skills_reconciler = Reconciler(
+        session_factory, lambda: getattr(app.state.clients, "github", None)
+    )
+    # The room's copy of its public skill sources: the reader the beat and
+    # Refresh share, and each source's entries as a kept answer, by source
+    # id, for the revision the table holds.
+    app.state.skill_sources = (
+        community_skills.Reader(
+            session_factory,
+            lambda: app.state.config,
+            lambda: getattr(app.state.clients, "storage", None),
+        )
+        if session_factory is not None
+        else None
+    )
+    app.state.skill_source_entries = {}
 
     # How the room's MCP server knows a person, decided once from how the
     # room does (kobo_api.mcp.identity) and kept on `app.state.mcp_mode`.
@@ -5846,29 +5947,89 @@ def create_app(
             log.warning("the catalog could not be read again after a change: %s", exc)
 
     def _community_storage():
+        """Where the room's skills catalog is kept, or None for a room with
+        no catalog to add a community skill to."""
         clients = app.state.clients
-        return clients.storage if clients is not None else None
+        if clients is None or not app.state.config.skills_bucket:
+            return None
+        return clients.storage
 
-    @app.get("/api/admin/skills/community")
-    def admin_community_skills(
-        request: Request, fresh: bool = False, session: Session = Depends(get_session)  # noqa: B008
-    ) -> JSONResponse:
-        """The Skills page: each public source the room reads, the skills it
-        holds and which of them the room's catalog already has. `fresh`
-        reads every source again now."""
+    # The admin Skills page reads two answers, both from the room's own
+    # copy of its sources (`kobo_api.community_skills`): the sources and
+    # where each stands, then each source's entries by revision. Neither
+    # reaches a source. What does is the periodic read, Refresh below, a
+    # change to the list of sources, and Add, which fetches one skill.
+
+    @app.get("/api/admin/skills/sources")
+    def admin_skill_sources(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
+        """The Skills page's first answer: each public source the room reads
+        with where the room's copy of it stands (`count`, `commit`,
+        `revision`, `read_at`, `tried_at`, `reading`, and `error` when the
+        last read failed), the community skills the room's catalog already
+        has (`added`, by skill id) and whether the catalog is the room's to
+        write (`writable`, null until the room has looked). Small, read from
+        the database alone, and checked by its ETag."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
-        storage = _community_storage()
-        if storage is None:
+        if _community_storage() is None:
             return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
-        return JSONResponse(community_skills.view(session, storage, app.state.config, fresh=fresh))
+        return kept_json.answer(request, kept_json.keep(community_skills.state(session, app.state.config)))
+
+    @app.get("/api/admin/skills/sources/{source_id}/entries")
+    def admin_skill_source_entries(
+        source_id: str, request: Request, rev: int | None = None, session: Session = Depends(get_session)  # noqa: B008
+    ) -> Response:
+        """One source's skills as the room holds them: `skills`, with the
+        `revision` and `commit` they belong to. Asked for with `rev`, the
+        answer is that revision or a 409, and a browser keeps it for good,
+        because a revision never changes: a source that changes gets a new
+        one, which is a new address. Kept in memory per source and sent
+        gzipped."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        cfg = app.state.config
+        try:
+            current = community_skills.revision_of(session, cfg, source_id)
+            if rev is not None and rev != current:
+                raise community_skills.CommunityRefused("the room holds a newer reading of that source; ask for the sources again")
+            have = app.state.skill_source_entries.get(source_id)
+            if have is None or have[0] != current:
+                body = community_skills.entries(session, cfg, source_id, current)
+                have = (current, kept_json.keep(body))
+                app.state.skill_source_entries[source_id] = have
+        except community_skills.CommunityRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        return kept_json.answer(
+            request, have[1], cache_control=kept_json.KEPT if rev is not None else kept_json.CHECKED
+        )
+
+    @app.post("/api/admin/skills/sources/refresh", status_code=202)
+    def admin_refresh_skill_sources(request: Request) -> JSONResponse:
+        """Read every source again, in the background: the same read the
+        room makes every six hours. Answers at once. `started` is false when
+        this instance is already reading, which is the read that was asked
+        for; an instance that finds another one reading leaves it to that
+        one. The page watches `GET /api/admin/skills/sources`: each source's
+        `tried_at` passes `asked_at` when its read ends, and its `revision`
+        moves if it changed."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        reader = app.state.skill_sources
+        if _community_storage() is None or reader is None:
+            return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
+        asked_at = rfc3339(datetime.now(UTC))
+        return JSONResponse({"started": reader.start(), "asked_at": asked_at}, status_code=202)
 
     @app.put("/api/admin/skills/community/sources")
     def admin_put_skill_sources(
         payload: SkillSources, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """Save the list of public repositories the room reads skills from."""
+        """Save the list of public repositories the room reads skills from.
+        The room reads them in the background straight away, so a source
+        just added fills in and one just removed is forgotten."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -5878,13 +6039,18 @@ def create_app(
         except community_skills.CommunityRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         session.commit()
+        ids = {s.id for s in kept}
+        app.state.skill_source_entries = {k: v for k, v in app.state.skill_source_entries.items() if k in ids}
+        if app.state.skill_sources is not None and _community_storage() is not None:
+            app.state.skill_sources.start()
         return JSONResponse({"sources": [s.spec for s in kept]})
 
     @app.get("/api/admin/skills/community/preview")
     def admin_community_skill_preview(
         source: str, path: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """One skill's instructions and file names, read before it is added."""
+        """One skill's instructions and file names, read before it is added,
+        from the room's own copy of its source."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6614,10 +6780,23 @@ def create_app(
             ]
         }
 
+    @app.get("/api/skills/catalog")
+    def skills_catalog(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
+        """Every skill an agent can be given, in one answer: `skills`, each
+        with `id`, `name`, `description`, `team`, `tags` and `sha`, by name.
+        The Skills tab's picker keeps it and searches it in the page, so
+        typing asks the room nothing and no list is cut short. Held in
+        memory (`_skills_catalogue`), sent gzipped, and checked by its ETag:
+        a caller who holds the current one gets a 304 and no body. Any
+        signed-in person."""
+        engine = session.get_bind()
+        _maybe_refresh_catalogs(app, engine)
+        return kept_json.answer(request, _skills_catalogue(app, engine).kept, cache_control=kept_json.CHECKED)
+
     # Recommendation keyword extraction (create-flow polish, 2026-08-28):
-    # small and deliberately dumb -- lowercase words of 4+ letters, minus a
-    # tiny stopword list, deduped in order, capped. The FTS does the real
-    # ranking; this just picks what to ask it about.
+    # small and deliberately dumb -- lowercase words of 3+ letters, minus a
+    # tiny stopword list, deduped in order, capped. The ranking is a count
+    # of how many of them a skill has; this just picks what to count.
     _RECOMMEND_STOPWORDS = frozenset(
         ["this", "that", "with", "from", "your", "yours", "their", "they", "them", "have", "has", "been", "will", "would", "should", "could", "about", "into", "over", "under", "never", "always", "exactly", "before", "after", "every", "each", "when", "what", "where", "which", "whose", "ranks", "against", "judging", "the", "and", "for", "who", "are", "you", "all", "can", "use", "expert", "experts", "specialist", "specialists", "helper", "helpers", "assistant", "assistants", "agent", "agents", "persona", "team", "work", "works", "working", "helps"]
     )
@@ -6631,11 +6810,14 @@ def create_app(
         session: Session = Depends(get_session),  # noqa: B008
     ) -> dict:
         """Top skills for a persona (create-flow polish, 2026-08-28): the
-        persona's own text, keyword-extracted and OR-matched against the
-        skills catalog -- one single-token ranked FTS query per keyword
-        (both engines' query builders are implicit-AND, so OR semantics
-        live here as a merge), scored by how many keywords hit each skill,
-        first-hit rank as the tiebreak."""
+        persona's own text, keyword-extracted and matched against the skills
+        catalogue the room holds in memory (`_skills_catalogue`), so this is
+        one pass over a list and no query at all. It was one full-text query
+        per keyword, up to twelve in a row. A keyword hits a skill that has
+        a word starting with it (each part of a hyphenated one, as the
+        full-text match read it). Skills are ranked by how many keywords
+        hit, then by how many hit the skill's own name, then by how rare
+        the keywords that hit are, then by name."""
         engine = session.get_bind()
         _maybe_refresh_catalogs(app, engine)
         # 3+ chars, NOT 4: this org's domain vocabulary is three letters
@@ -6648,27 +6830,25 @@ def create_app(
                 terms.append(word)
             if len(terms) >= _RECOMMEND_TERM_CAP:
                 break
-        scores: dict[str, list] = {}
-        for term in terms:
-            for rank, entry in enumerate(catalog_search(engine, "skill", term, limit=5)):
-                key = f"{entry.team}/{entry.id}"
-                if key not in scores:
-                    scores[key] = [0, rank, entry]
-                scores[key][0] += 1
-        ranked = sorted(scores.values(), key=lambda v: (-v[0], v[1]))
-        return {
-            "results": [
-                {
-                    "id": e.id,
-                    "name": e.name,
-                    "description": e.description,
-                    "team": e.team,
-                    "tags": e.tags,
-                    "sha": e.sha,
-                }
-                for _, _, e in ranked[:_RECOMMEND_RESULTS]
-            ]
-        }
+        if not terms:
+            return {"results": []}
+        catalogue = _skills_catalogue(app, engine)
+        needles = [[" " + part for part in term.split("-") if part] for term in terms]
+        hits_by_term = [
+            [i for i, text in enumerate(catalogue.anywhere) if all(n in text for n in parts)]
+            for parts in needles
+        ]
+        scores: dict[int, list[float]] = {}
+        for parts, hits in zip(needles, hits_by_term, strict=True):
+            for i in hits:
+                score = scores.setdefault(i, [0, 0, 0.0])
+                score[0] += 1
+                score[1] += all(n in catalogue.named[i] for n in parts)
+                score[2] += 1 / len(hits)
+        ranked = sorted(
+            scores, key=lambda i: (-scores[i][0], -scores[i][1], -scores[i][2], catalogue.skills[i]["name"])
+        )
+        return {"results": [catalogue.skills[i] for i in ranked[:_RECOMMEND_RESULTS]]}
 
     @app.get("/api/personas/search")
     def search_personas(
@@ -9583,79 +9763,24 @@ def create_app(
         if isinstance(agent, JSONResponse):
             return agent
 
-        # The bundle is the runtime truth; agent.skills is kobo's ledger,
-        # and the direct-PR lane (a human merging skills straight into the
-        # agent's repo) writes the bundle without telling the ledger.
-        # Reconcile on read: the repo listing is the truth-set of ids, DB
-        # entries keep their provenance (team/sha for catalog picks),
-        # repo-only ids surface as local AND heal the ledger, DB-only rows
-        # prune (removed by PR = not on the agent). A repo read failure
-        # degrades to the ledger read and never prunes.
-        repo = agent.repo_full_name
-        # Everything the pre-clone decision needs, read here and then the
-        # transaction RELEASED: reading `agent` at all has autobegun one,
-        # and each listing below is a real `git clone` taking seconds. A
-        # transaction held open across two of those pins a connection (and,
-        # on Postgres, the oldest running snapshot) for the whole round
-        # trip. `session.rollback()` writes nothing -- it just ends the read
-        # transaction; the authoritative re-read happens after the clones.
-        ledger_names = {e["name"] for e in agent.skills}
-        session.rollback()
-
-        try:
-            repo_ids = list_repo_skills(app.state.clients.github, repo)
-        except ClientError as exc:
-            log.warning("skills repo listing failed for %s: %s", name, exc)
-            repo_ids = None
-
-        if repo_ids is not None and ledger_names - set(repo_ids):
-            # A prune looks possible. `list_repo_skills` answers from a 60s
-            # PER-PROCESS cache, so a skill added through another replica
-            # (or through this one before its own cache filled) is
-            # invisible here for up to a minute -- and pruning is
-            # destructive: the row's catalog provenance (team, sha) cannot
-            # be recovered once it's gone, since a re-discovered skill only
-            # ever heals back as "local". Confirm against a fresh listing
-            # before removing anything. Only when a prune is on the table:
-            # the confirm read is another real clone.
-            bust_repo_skills_cache(repo)
-            try:
-                repo_ids = list_repo_skills(app.state.clients.github, repo)
-            except ClientError as exc:
-                # Same degrade-to-the-ledger rule the first read has: an
-                # unreachable repo is never evidence of absence.
-                log.warning("skills repo re-listing failed for %s: %s", name, exc)
-                repo_ids = None
-
-        if repo_ids is not None:
-            # Both clones are done; open a fresh transaction now. The
-            # re-read is load-bearing: a POST to one of the kobo-lane
-            # skills-mutation routes can have landed and committed while
-            # those clones ran, and the write below must start from
-            # whatever the DB holds NOW.
-            session.refresh(agent)
-            present = set(repo_ids)
-            known = [e for e in agent.skills if e["name"] in present]
-            known_names = {e["name"] for e in known}
-            merged = known + [
-                {"name": skill_id, "source": "local"}
-                for skill_id in repo_ids
-                if skill_id not in known_names
-            ]
-            pruned = [e["name"] for e in agent.skills if e["name"] not in present]
-            if pruned:
-                log.info(
-                    "skills reconcile pruned %s for %s (absent from bundle)",
-                    pruned,
-                    name,
-                )
-            if merged != agent.skills:
-                # This write is the room repairing its OWN cache from the
-                # bundle's truth, not a caller mutating anything -- a GET
-                # that finds the ledger stale just heals it in place before
-                # answering, same as any other read-repair.
-                agent.skills = merged
-                session.commit()
+        # `agent.skills` is the room's ledger of what the agent carries, and
+        # this route answers from it and nothing else: no request ever
+        # clones the agent's repository or waits for one that does. The
+        # repository is still the truth the ledger follows (a person can
+        # merge a skill into it, or take one out, without telling the
+        # room), so a check sets the ledger against the files in the
+        # background (`kobo_api.skills.Reconciler`): started here when the
+        # last one, by any instance, is older than ten minutes, and by each
+        # route below that changes the agent's skills. Until a check lands,
+        # a skill somebody added by hand is not listed and one somebody
+        # removed by hand still is; `checked_at` says how old the answer is
+        # and `checking` that a newer one is on its way. An agent that runs
+        # its team's own code has no skills in the room and is never checked.
+        checking = False
+        if not is_connected(agent):
+            if check_due(agent):
+                checking = app.state.skills_reconciler.soon(agent.name, agent.repo_full_name)
+            checking = checking or check_running(agent)
 
         skills = []
         for entry in agent.skills:
@@ -9669,7 +9794,14 @@ def create_app(
                     "editable": source == "local",
                 }
             )
-        return JSONResponse({"skills": skills})
+        return JSONResponse(
+            {"skills": skills, "checked_at": rfc3339(agent.skills_checked_at), "checking": checking}
+        )
+
+    def _check_skills_after_change(agent: Agent) -> None:
+        """The room just changed this agent's skills: set its ledger against
+        its files once more, behind the answer, whenever the last check was."""
+        app.state.skills_reconciler.soon(agent.name, agent.repo_full_name, force=True)
 
     @app.post("/api/agents/{name}/skills/catalog")
     def add_skill_from_catalog(
@@ -9737,12 +9869,6 @@ def create_app(
                 {"error": "couldn't reach your agent's files. Try again."}, status_code=502
             )
 
-        # The repo write just succeeded -- bust this repo's cached skills
-        # listing (kobo_api.skills.list_repo_skills's TTL cache) now, before
-        # anything else, so a GET landing inside the TTL sees this pick
-        # instead of a stale pre-add listing.
-        bust_repo_skills_cache(agent.repo_full_name)
-
         # The sha recorded on the row is the catalog's CURRENT source-sha for
         # this pick (add_catalog_skill's second return value) — the pin a
         # later provision/resume would compare against — never the pushed
@@ -9759,6 +9885,7 @@ def create_app(
             detail={"team": payload.team, "sha": source_sha},
         )
         session.commit()
+        _check_skills_after_change(agent)
 
         # The push rewrote the card's skills (issue #147); the switchboard
         # serves its own copy, so register the new one.
@@ -9838,8 +9965,6 @@ def create_app(
             )
         refused.extend({"name": skill_id, "reason": reason} for skill_id, reason in skipped)
 
-        # Same bust-then-write order as the single route above.
-        bust_repo_skills_cache(agent.repo_full_name)
         teams = {skill_id: team for skill_id, team in picks}
         agent.skills = [entry for entry in agent.skills if entry["name"] not in landed] + [
             {"name": skill_id, "team": teams[skill_id], "sha": source_sha, "source": "catalog"}
@@ -9851,6 +9976,7 @@ def create_app(
             summary=f"{audit.who(request)} added {len(landed)} skill{'s' if len(landed) != 1 else ''} to agent {agent.name}: {', '.join(landed)}",
         )
         session.commit()
+        _check_skills_after_change(agent)
 
         directory = _sync_directory_best_effort(app.state.clients, app.state.config, agent)
         return JSONResponse(
@@ -9896,17 +10022,13 @@ def create_app(
                 {"error": "couldn't reach your agent's files. Try again."}, status_code=502
             )
 
-        # Bust before the ledger write below -- same reasoning as the
-        # catalog-add route above: a GET landing inside the TTL must not
-        # re-heal this just-deleted skill back in from a stale listing.
-        bust_repo_skills_cache(agent.repo_full_name)
-
         agent.skills = [entry for entry in agent.skills if entry["name"] != skill_id]
         audit.record(
             session, request=request, action="skills.remove", target_kind="skill", target_id=skill_id,
             agent_name=agent.name, summary=f"{audit.who(request)} removed skill {skill_id} from agent {agent.name}",
         )
         session.commit()
+        _check_skills_after_change(agent)
 
         directory = _sync_directory_best_effort(app.state.clients, app.state.config, agent)
         return JSONResponse({"sha": sha, "directory": directory})
@@ -9984,11 +10106,6 @@ def create_app(
                 {"error": "couldn't reach your agent's files. Try again."}, status_code=502
             )
 
-        # Same bust-before-write reasoning as the catalog-add/delete routes
-        # above -- a GET landing inside the TTL must see this save's
-        # content, not a stale pre-save listing.
-        bust_repo_skills_cache(agent.repo_full_name)
-
         agent.skills = [e for e in agent.skills if e["name"] != skill_id] + [
             {"name": skill_id, "source": "local"}
         ]
@@ -9997,6 +10114,7 @@ def create_app(
             agent_name=agent.name, summary=f"{audit.who(request)} saved local skill {skill_id} on agent {agent.name}",
         )
         session.commit()
+        _check_skills_after_change(agent)
 
         directory = _sync_directory_best_effort(app.state.clients, app.state.config, agent)
         return JSONResponse({"sha": sha, "directory": directory})

@@ -4,20 +4,38 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import SkillsPanel from "./SkillsPanel.svelte";
 import { renderWithClient, stubFetch } from "../test-utils/render";
 
-const EMPTY_SKILLS = { skills: [] };
-const EMPTY_TEAMS = { teams: ["sre", "growth"] };
-const EMPTY_SEARCH = { results: [] };
+const NO_SKILLS = { skills: [], checked_at: null, checking: false };
+const NO_CATALOGUE = { skills: [] };
 const NO_RECOMMENDED = { results: [] };
 
-const COST_REPORT_ENTRY = {
+// A skill whose name is not its id: the page shows the name and the agent
+// carries it under the id.
+const COST_REPORT = {
   id: "cost-report",
-  name: "cost-report",
+  name: "Cost report",
   description: "Summarizes recent spend.",
   team: "sre",
-  tags: [],
+  tags: ["billing"],
 };
 
 const BATCH_OK = { sha: "abc123def456", directory: "off", added: ["cost-report"], refused: [] };
+
+/** `count` skills, named so that their order by name is their number. The
+ * first sixty are tagged `database`. */
+function manySkills(count: number): unknown[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `runbook-${String(i).padStart(3, "0")}`,
+    name: `Runbook ${String(i).padStart(3, "0")}`,
+    description: "What to do when it pages.",
+    team: "sre",
+    tags: i < 60 ? ["database"] : [],
+  }));
+}
+
+/** Every URL fetch was called with. */
+function asked(): string[] {
+  return vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+}
 
 /** Tick one row and press the sticky "Add 1 skill": one press saves, no
  * second confirm (issue #287). */
@@ -45,11 +63,15 @@ async function openSuggestions(): Promise<void> {
   await fireEvent.click(await screen.findByRole("button", { name: "Suggestions" }));
 }
 
-/** Open the "Browse the catalog" disclosure. */
-async function openCatalog(): Promise<void> {
-  await fireEvent.click(
-    await screen.findByRole("button", { name: "Browse the catalog" }),
-  );
+/** Open the "Browse the catalog" disclosure and put focus in its search
+ * box. The list opens on `focusin` (a bubbling event the combobox's wrapper
+ * listens for); jsdom's plain `focus` does not bubble the way a browser's
+ * paired focusin does, so it is fired here. */
+async function openCatalog(): Promise<HTMLElement> {
+  await fireEvent.click(await screen.findByRole("button", { name: "Browse the catalog" }));
+  const input = await screen.findByLabelText("Search skills catalog");
+  await fireEvent.focusIn(input);
+  return input;
 }
 
 describe("SkillsPanel", () => {
@@ -59,9 +81,8 @@ describe("SkillsPanel", () => {
 
   it("keeps both disclosures shut until they are asked for", async () => {
     stubFetch({
-      "/api/agents/warden/skills": EMPTY_SKILLS,
-      "/api/catalog/teams": EMPTY_TEAMS,
-      "/api/skills/search": EMPTY_SEARCH,
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": NO_CATALOGUE,
       "/api/": {},
     });
     renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
@@ -73,11 +94,31 @@ describe("SkillsPanel", () => {
     expect(screen.queryByLabelText("Search skills catalog")).toBeNull();
   });
 
-  it("opens each disclosure on click", async () => {
+  it("asks the room nothing until the Skills section is shown", async () => {
     stubFetch({
-      "/api/agents/warden/skills": EMPTY_SKILLS,
-      "/api/catalog/teams": EMPTY_TEAMS,
-      "/api/skills/search": EMPTY_SEARCH,
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": { skills: [COST_REPORT] },
+      "/api/": {},
+    });
+    const view = renderWithClient(SkillsPanel, { agentName: "warden", frozen: false, active: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(asked()).toEqual([]);
+
+    // The person opens the section: the agent's skills and the catalogue,
+    // and nothing else.
+    await view.rerender({
+      component: SkillsPanel,
+      componentProps: { agentName: "warden", frozen: false, active: true },
+      client: view.client,
+    });
+    await screen.findByText(/Nothing here yet/);
+    expect(asked().sort()).toEqual(["/api/agents/warden/skills", "/api/skills/catalog"]);
+  });
+
+  it("opens each disclosure on click, with the teams that publish skills", async () => {
+    stubFetch({
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": { skills: [COST_REPORT, { ...COST_REPORT, id: "launch-notes", name: "Launch notes", team: "growth" }] },
       "/api/": {},
     });
     renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
@@ -88,8 +129,8 @@ describe("SkillsPanel", () => {
         .getByRole("button", { name: "Browse the catalog" })
         .getAttribute("aria-expanded"),
     ).toBe("true");
-    expect(screen.getByLabelText("Search skills catalog")).not.toBeNull();
-    expect(screen.getByLabelText("Filter by team")).not.toBeNull();
+    const teams = screen.getByLabelText("Filter by team") as HTMLSelectElement;
+    expect(Array.from(teams.options).map((o) => o.value)).toEqual(["", "growth", "sre"]);
 
     await openSuggestions();
     expect(
@@ -101,9 +142,10 @@ describe("SkillsPanel", () => {
     stubFetch({
       "/api/agents/warden/skills": {
         skills: [{ name: "cost-report", editable: true, team: "sre", source: "catalog", sha: null }],
+        checked_at: null,
+        checking: false,
       },
-      "/api/catalog/teams": EMPTY_TEAMS,
-      "/api/skills/search": EMPTY_SEARCH,
+      "/api/skills/catalog": NO_CATALOGUE,
       "/api/": {},
     });
     renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
@@ -113,13 +155,23 @@ describe("SkillsPanel", () => {
     expect(screen.getByRole("button", { name: "Remove cost-report" })).not.toBeNull();
   });
 
-  it("shows recommended skills for the agent and adds one on click", async () => {
+  it("says when the room is checking the list against the agent's files", async () => {
+    stubFetch({
+      "/api/agents/warden/skills": { skills: [], checked_at: null, checking: true },
+      "/api/skills/catalog": NO_CATALOGUE,
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+
+    expect(await screen.findByText(/Checking the agent's files/)).not.toBeNull();
+  });
+
+  it("asks for suggestions when they are opened, and adds one by its id", async () => {
     stubFetch({
       "/api/agents/warden/skills/catalog/batch": BATCH_OK,
-      "/api/agents/warden/skills": EMPTY_SKILLS,
-      "/api/catalog/teams": EMPTY_TEAMS,
-      "/api/skills/recommended": { results: [COST_REPORT_ENTRY] },
-      "/api/skills/search": EMPTY_SEARCH,
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/recommended": { results: [COST_REPORT] },
+      "/api/skills/catalog": NO_CATALOGUE,
       "/api/": {},
     });
 
@@ -129,14 +181,13 @@ describe("SkillsPanel", () => {
       recommendWho: "watches billing",
       recommendWhat: "cost billing",
     });
+    await screen.findByText(/Nothing here yet/);
+    expect(asked().some((url) => url.includes("/api/skills/recommended"))).toBe(false);
 
     await openSuggestions();
 
     expect(await screen.findByText(/Recommended for this agent/)).not.toBeNull();
-    const row = screen.getByText("cost-report").closest("li");
-    expect(row).not.toBeNull();
-
-    await pickAndAdd("cost-report");
+    await pickAndAdd("Cost report");
 
     expect(await batchBody()).toEqual({ skills: [{ name: "cost-report", team: "sre" }] });
     // No confirm step: the picked row is in the table with its state already.
@@ -144,72 +195,62 @@ describe("SkillsPanel", () => {
     expect(screen.getByText("cost-report", { selector: "code" })).not.toBeNull();
   });
 
-  it("searches the catalog from the combobox and adds a result", async () => {
-    // A manual mock (rather than `stubFetch`'s substring-match routing)
-    // because this test needs to tell an empty-query search apart from a
-    // "cost"-query one -- `stubFetch` would return the same body for both,
-    // masking whether the debounced search ever actually re-fired with the
-    // typed value.
-    function jsonResponse(body: unknown): Response {
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        if (url.includes("/api/agents/warden/skills/catalog/batch") && init?.method === "POST") {
-          return jsonResponse(BATCH_OK);
-        }
-        if (url.includes("/api/agents/warden/skills")) {
-          return jsonResponse(EMPTY_SKILLS);
-        }
-        if (url.includes("/api/catalog/teams")) {
-          return jsonResponse(EMPTY_TEAMS);
-        }
-        if (url.includes("/api/skills/recommended")) {
-          return jsonResponse(NO_RECOMMENDED);
-        }
-        if (url.includes("/api/skills/search")) {
-          return jsonResponse({ results: url.includes("q=cost") ? [COST_REPORT_ENTRY] : [] });
-        }
-        return jsonResponse({});
-      }),
-    );
-
+  it("searches the catalogue in the page: typing asks the room nothing, a name match comes first", async () => {
+    stubFetch({
+      "/api/agents/warden/skills/catalog/batch": BATCH_OK,
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": {
+        skills: [
+          { id: "billing-digest", name: "Billing digest", description: "A weekly cost report for finance.", team: "finops", tags: [] },
+          COST_REPORT,
+          { id: "on-call", name: "On call", description: "Who to page.", team: "sre", tags: [] },
+        ],
+      },
+      "/api/": {},
+    });
     renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
 
-    await openCatalog();
+    const input = await openCatalog();
+    expect(await screen.findByText("3 skills")).not.toBeNull();
+    const before = asked().length;
 
-    const input = await screen.findByLabelText("Search skills catalog");
-    // The dropdown opens on `focusin` (a bubbling event the combobox's
-    // wrapper div listens for) -- jsdom's plain `focus` event does not bubble
-    // the way a real browser's paired focusin does, so it has to be fired
-    // explicitly here to open the dropdown the way a real click/tab would.
-    await fireEvent.focusIn(input);
-    await fireEvent.input(input, { target: { value: "cost" } });
+    await fireEvent.input(input, { target: { value: "cost report" } });
 
-    const found = await screen.findByText("cost-report", {}, { timeout: 2000 });
-    expect(found).not.toBeNull();
+    // Both mention it; the one named for it is first. "On call" is gone.
+    const names = Array.from(document.querySelectorAll(".catalog-row__name")).map((n) => n.textContent);
+    expect(names).toEqual(["Cost report", "Billing digest"]);
+    expect(asked().length).toBe(before);
 
-    expect(
-      vi
-        .mocked(fetch)
-        .mock.calls.some(([url]) => String(url).includes("/api/skills/search?q=cost")),
-    ).toBe(true);
-
-    await pickAndAdd("cost-report");
-
+    await pickAndAdd("Cost report");
     expect(await batchBody()).toEqual({ skills: [{ name: "cost-report", team: "sre" }] });
+  });
+
+  it("shows every skill in the catalogue, not the first fifty", async () => {
+    stubFetch({
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": { skills: manySkills(130) },
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+
+    const input = await openCatalog();
+    expect(await screen.findByText("130 skills")).not.toBeNull();
+    // A screenful first, and the rest one press away, said in so many words.
+    expect(document.querySelectorAll(".catalog-row").length).toBe(100);
+    await fireEvent.click(screen.getByRole("button", { name: "Show all 130 skills" }));
+    expect(document.querySelectorAll(".catalog-row").length).toBe(130);
+
+    // A search that leaves more than fifty shows them all.
+    await fireEvent.input(input, { target: { value: "database" } });
+    expect(await screen.findByText("60 skills")).not.toBeNull();
+    expect(document.querySelectorAll(".catalog-row").length).toBe(60);
   });
 
   it("omits the recommended strip when the agent has no capability or tags", async () => {
     stubFetch({
-      "/api/agents/warden/skills": EMPTY_SKILLS,
-      "/api/catalog/teams": EMPTY_TEAMS,
-      "/api/skills/search": EMPTY_SEARCH,
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/catalog": NO_CATALOGUE,
+      "/api/skills/recommended": NO_RECOMMENDED,
       "/api/": {},
     });
 
@@ -225,8 +266,6 @@ describe("SkillsPanel", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(screen.queryByText(/Recommended for this agent/)).toBeNull();
-    expect(
-      vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/skills/recommended")),
-    ).toBe(false);
+    expect(asked().some((url) => url.includes("/api/skills/recommended"))).toBe(false);
   });
 });

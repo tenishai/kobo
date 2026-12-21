@@ -6,6 +6,7 @@ import enum
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -163,6 +164,13 @@ class Agent(Base):
         JSON, nullable=False, default=list, server_default="[]"
     )
     skills: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # When `skills` above was last set against the agent's own files
+    # (`kobo_api.skills.reconcile_once`), and when a check was last started.
+    # The Skills tab answers from `skills` and never waits on the files; a
+    # check runs behind it, at most one per agent across every instance,
+    # claimed by moving `skills_check_tried_at`. NULL: never.
+    skills_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    skills_check_tried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=AgentStatus.PENDING
     )
@@ -1189,3 +1197,52 @@ class GatewayManaged(Base):
     value: Mapped[str] = mapped_column(String(200), primary_key=True)
     vendor: Mapped[str] = mapped_column(String(64), nullable=False)
     first_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class SkillSourceListing(Base):
+    """What one public skill source holds, as the room last read it
+    (`kobo_api.community_skills`). One row per source the room reads, written
+    by the periodic read and by Refresh; the admin Skills page is served from
+    it and never reaches the source itself.
+
+    `entries` is the list the page shows, one small object per skill, and
+    `count` its length. `commit` is the commit the entries were read at, the
+    one an Add is pinned to. `etag` is what the host sent with the archive,
+    sent back on the next read so an unchanged source costs one small request.
+    `revision` moves up each time `entries` or `commit` changes and never
+    comes back to a value it had, so a page may keep one revision's entries
+    for good. For that the row of a source taken off the room's list is
+    emptied, not deleted: added again, it counts on from where it was. `read_at` is
+    the last read that worked (changed or not), `tried_at` the last one
+    tried, `last_error` the sentence an admin reads when the last one failed
+    (NULL when it worked). `reading_since` is set while a read of this source
+    is under way."""
+
+    __tablename__ = "skill_source_listings"
+
+    source_id: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    spec: Mapped[str] = mapped_column(String(1000), nullable=False)
+    commit: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    etag: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    entries: Mapped[list] = mapped_column(_JSON_BODY, nullable=False, default=list, deferred=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    tried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    reading_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SkillSourcePreview(Base):
+    """What Preview shows for one skill of one source: its instructions and
+    the names of its files, as they were at the listing's commit
+    (`kobo_api.community_skills`). Kept beside the listing so reading a skill
+    before adding it never reaches the source. Replaced whole with the
+    listing's entries, in the same transaction."""
+
+    __tablename__ = "skill_source_previews"
+
+    source_id: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    path: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    files: Mapped[list] = mapped_column(_JSON_BODY, nullable=False, default=list)

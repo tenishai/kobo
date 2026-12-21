@@ -26,7 +26,7 @@ from kobo_api.mcp.tools import write
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
-TOOLS_LIST_CHARS = 63_843
+TOOLS_LIST_CHARS = 67_395
 
 
 @pytest.fixture

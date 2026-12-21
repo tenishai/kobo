@@ -87,10 +87,6 @@ STAND_INS: dict[str, StandIn] = {
         (("GET", "/api/colleagues/feed"),),
         "asks the switchboard itself, with the route's helpers",
     ),
-    "kobo_list_skills": StandIn(
-        (("GET", "/api/skills/search"),),
-        "reads the catalog's index from storage; the page searches the copy the room keeps",
-    ),
     "kobo_list_tools": StandIn(
         (),
         "no page lists the shared tooling catalog; reads `kobo_api.marketplace`",
@@ -155,8 +151,6 @@ NOT_YET: dict[Route, str] = {
     ("GET", "/api/agents/{name}/context"): "kobo_get_long_task_limit: where a long task is trimmed",
     ("PUT", "/api/agents/{name}/context"): "kobo_set_long_task_limit: the agent's own percent, or the room's",
     # Skills and tooling the agent carries.
-    ("GET", "/api/agents/{name}/skills"): "kobo_list_agent_skills: each skill, where it came from, whether the catalog serves a newer one",
-    ("POST", "/api/agents/{name}/skills/catalog/batch"): "kobo_set_agent_skills should call this: several skills in one commit, not one commit each",
     ("GET", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_get_agent_skill: the text of a skill the agent keeps itself",
     ("PUT", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_edit_agent_skill: rewrite a skill the agent keeps itself",
     ("GET", "/api/agents/{name}/tooling"): "kobo_list_agent_tools: the tool files the agent carries",
@@ -230,11 +224,12 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/admin/room"): Reason.ADMIN,
     ("GET", "/api/admin/runtime"): Reason.ADMIN,
     ("POST", "/api/admin/runtime/update-all"): Reason.ADMIN,
-    ("GET", "/api/admin/skills/community"): Reason.ADMIN,
     ("POST", "/api/admin/skills/community"): Reason.ADMIN,
     ("GET", "/api/admin/skills/community/preview"): Reason.ADMIN,
     ("PUT", "/api/admin/skills/community/sources"): Reason.ADMIN,
     ("DELETE", "/api/admin/skills/community/{skill_id}"): Reason.ADMIN,
+    ("GET", "/api/admin/skills/sources"): Reason.ADMIN,
+    ("GET", "/api/admin/skills/sources/{source_id}/entries"): Reason.ADMIN,
     ("GET", "/api/admin/spend"): Reason.ADMIN,
     ("GET", "/api/admin/spend/limits"): Reason.ADMIN,
     ("PUT", "/api/admin/spend/limits"): Reason.ADMIN,
@@ -249,6 +244,7 @@ BY_DESIGN: dict[Route, Reason] = {
     ("POST", "/api/admin/sync-pairs"): Reason.REPAIR,
     ("POST", "/api/admin/org/reload"): Reason.REPAIR,
     ("POST", "/api/admin/groups/read"): Reason.REPAIR,
+    ("POST", "/api/admin/skills/sources/refresh"): Reason.REPAIR,
     ("POST", "/api/catalogs/refresh"): Reason.REPAIR,
     ("POST", "/api/agents/{name}/directory/sync"): Reason.REPAIR,
     # One way only, so a person does it with the page in front of them.
@@ -263,6 +259,9 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/people/search"): Reason.PLUMBING,
     ("GET", "/api/connect/repos"): Reason.PLUMBING,
     ("GET", "/api/skills/recommended"): Reason.PLUMBING,
+    # No page calls this one now: the Skills tab searches the whole catalogue
+    # in the page, and `kobo_list_skills` reads that same catalogue.
+    ("GET", "/api/skills/search"): Reason.PLUMBING,
     ("POST", "/api/personas/draft"): Reason.PLUMBING,
     ("GET", "/api/personas/movable"): Reason.PLUMBING,
     ("GET", "/api/teams"): Reason.PLUMBING,

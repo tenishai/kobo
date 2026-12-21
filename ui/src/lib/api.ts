@@ -283,8 +283,8 @@ export type AgentIdentity = {
   named_only?: boolean;
 };
 
-/** One catalog search result — a skill or a persona, both served by the
- * same shape (`GET /api/skills/search`, `GET /api/personas/search`). `sha`
+/** One catalog entry — a skill or a persona, both served by the same
+ * shape (`GET /api/skills/catalog`, `GET /api/personas/search`). `sha`
  * is set for skills (their content's git blob sha); `builtin` is set for
  * personas (true for the shipped defaults, false/absent for user-created
  * ones). */
@@ -1090,13 +1090,15 @@ function searchQueryString(q: string, team: string | null): string {
   return params.toString();
 }
 
-export async function searchSkills(
-  q: string,
-  team: string | null,
-): Promise<CatalogEntry[]> {
-  const res = await fetch(`/api/skills/search?${searchQueryString(q, team)}`);
-  const data = await parse<{ results: CatalogEntry[] }>(res);
-  return data.results;
+/** Every skill an agent can be given (`GET /api/skills/catalog`), by name.
+ * One answer for the whole catalogue: the Skills tab keeps it and searches
+ * it in the page (`lib/skillSearch`), so typing asks the room nothing. The
+ * room sends it with an ETag, so asking again for one that has not changed
+ * costs a 304 and no body. */
+export async function fetchSkillsCatalogue(): Promise<CatalogEntry[]> {
+  const res = await fetch("/api/skills/catalog");
+  const data = await parse<{ skills?: CatalogEntry[] }>(res);
+  return data.skills ?? [];
 }
 
 /** Which personas a search covers (persona team scope): `"mine"` is the
@@ -1664,8 +1666,10 @@ export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
   return parse<AdminMcpSetup>(res);
 }
 
-/** Community skills (`GET /api/admin/skills/community`): the public repositories the room
- * reads, the skills each holds, and which of them the room's catalog already has. */
+/** Community skills: the public repositories the room reads and the skills each
+ * holds. The page reads the room's own copy, in two answers: the sources and
+ * where each stands (`GET /api/admin/skills/sources`), then one source's skills
+ * by revision (`GET /api/admin/skills/sources/{id}/entries?rev=N`). */
 export type CommunitySkill = {
   id: string;
   name: string;
@@ -1678,19 +1682,54 @@ export type CommunitySkill = {
   files: number;
   bytes: number;
   scripts: number;
-  /** In the room's catalog, from this source. `added_commit` is the version the room holds. */
-  added: boolean;
-  added_commit: string;
-  /** The room's catalog has a skill of this name from somewhere else. */
-  taken: boolean;
 };
-export type CommunitySource = { id: string; spec: string; page: string; commit: string; error: string | null; skills: CommunitySkill[] };
-export type CommunitySkills = { sources: CommunitySource[]; writable: boolean; defaults: string[] };
+/** One source and where the room's copy of it stands. `revision` moves when the
+ * source's skills change; `read_at` is the last read that worked, `tried_at` the
+ * last one tried, `reading` whether one is under way, and `error` why the last
+ * one failed (the copy the room has is still listed). */
+export type SkillSource = {
+  id: string;
+  spec: string;
+  page: string;
+  commit: string;
+  count: number;
+  revision: number;
+  read_at: string | null;
+  tried_at: string | null;
+  reading: boolean;
+  error: string | null;
+};
+/** Where a community skill in the room's catalog came from, and at which version. */
+export type AddedSkill = { source: string; path: string; commit: string };
+export type SkillSources = {
+  sources: SkillSource[];
+  /** Whether the room's catalog is the room's to add to; null until the room has looked. */
+  writable: boolean | null;
+  /** The community skills the room's catalog holds, by skill id. */
+  added: Record<string, AddedSkill>;
+  defaults: string[];
+};
+export type SkillSourceEntries = { id: string; revision: number; commit: string; skills: CommunitySkill[] };
 export type CommunitySkillPreview = { source: string; path: string; commit: string; text: string; files: string[] };
 
-export async function fetchCommunitySkills(fresh = false): Promise<CommunitySkills> {
-  const res = await fetch(`/api/admin/skills/community${fresh ? "?fresh=true" : ""}`);
-  return parse<CommunitySkills>(res);
+export async function fetchSkillSources(): Promise<SkillSources> {
+  const res = await fetch("/api/admin/skills/sources");
+  return parse<SkillSources>(res);
+}
+
+/** One revision of one source's skills. A revision never changes, so the
+ * browser keeps the answer and a second ask costs nothing. */
+export async function fetchSkillSourceEntries(id: string, revision: number): Promise<SkillSourceEntries> {
+  const res = await fetch(`/api/admin/skills/sources/${encodeURIComponent(id)}/entries?rev=${revision}`);
+  return parse<SkillSourceEntries>(res);
+}
+
+/** Ask the room to read every source again. It answers at once and reads in
+ * the background; `asked_at` is the room's clock at the press, which each
+ * source's `tried_at` passes when its read ends. */
+export async function refreshSkillSources(): Promise<{ started: boolean; asked_at: string }> {
+  const res = await fetch("/api/admin/skills/sources/refresh", { method: "POST" });
+  return parse<{ started: boolean; asked_at: string }>(res);
 }
 
 export async function saveSkillSources(sources: string[]): Promise<{ sources: string[] }> {
@@ -3096,10 +3135,20 @@ export type AgentSkill = {
   editable: boolean;
 };
 
-export async function listSkills(name: string): Promise<AgentSkill[]> {
+/** `GET /api/agents/{name}/skills`: what the room has on record for the
+ * agent, answered at once. `checked_at` is when that record was last set
+ * against the agent's own files (null: never), and `checking` says a check
+ * is running now, after which the list may differ: a skill somebody added
+ * to the agent's files by hand joins it, one somebody removed there leaves. */
+export type AgentSkills = {
+  skills: AgentSkill[];
+  checked_at: string | null;
+  checking: boolean;
+};
+
+export async function fetchAgentSkills(name: string): Promise<AgentSkills> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/skills`);
-  const data = await parse<{ skills: AgentSkill[] }>(res);
-  return data.skills;
+  return parse<AgentSkills>(res);
 }
 
 /** Whether a skill or runtime change re-registered the agent's card with

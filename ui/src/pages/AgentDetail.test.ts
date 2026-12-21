@@ -355,6 +355,24 @@ describe("AgentDetail tabs", () => {
     expect(chatTab.getAttribute("aria-selected")).toBe("true");
   });
 
+  it("asks the room nothing about skills until the Skills section is the one showing", async () => {
+    // Every tab and every Harness section is mounted when the page opens.
+    // The Skills section used to ask for the agent's skills, the teams, a
+    // catalog search and suggestions on every page load, whoever was looking.
+    const skillsAsked = (): string[] =>
+      vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/skills"));
+    renderWithClient(AgentDetail);
+    await screen.findByRole("tab", { name: "Chat" });
+    await fireEvent.click(screen.getByRole("tab", { name: "Harness" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(skillsAsked()).toEqual([]);
+
+    await fireEvent.click(harnessItem("Skills"));
+    await vi.waitFor(() => {
+      expect(skillsAsked().sort()).toEqual(["/api/agents/warden/skills", "/api/skills/catalog"]);
+    });
+  });
+
   it("remembers the tab and the harness section in the hash", async () => {
     renderWithClient(AgentDetail);
     await fireEvent.click(await screen.findByRole("tab", { name: "Harness" }));

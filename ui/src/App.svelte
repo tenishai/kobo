@@ -21,7 +21,6 @@
     orgStatusQuery,
     personasSearchQuery,
     shouldRetry,
-    skillsSearchQuery,
     teamsQuery,
   } from "./lib/queries";
   import { route } from "./lib/router.svelte";
@@ -38,7 +37,7 @@
   });
 
   // The "warm modal" trick: the catalogs (models, teams, the unfiltered
-  // persona/skill searches, org wiring status) are only needed once the
+  // persona search, org wiring status) are only needed once the
   // Create modal opens, so they're not fetched on page load — only
   // prefetched the moment the user shows intent to create (hovering or
   // focusing the button), so the modal has data the instant it actually
@@ -59,7 +58,6 @@
     void queryClient.prefetchQuery(teamsQuery());
     void queryClient.prefetchQuery(orgStatusQuery());
     void queryClient.prefetchQuery(personasSearchQuery("", null));
-    void queryClient.prefetchQuery(skillsSearchQuery("", null));
   }
 
   // Every dialog below is fully controlled from here: a flag goes true when
