@@ -23,6 +23,14 @@ credential, works out the server's address and sends the call on (bab's
 `mcp_proxy`). So a credential is kept in one place, and a token that is
 replaced there is in use on the next call.
 
+The permission service also serves tools itself, as MCP servers of its own.
+Such a toolset is a target whose spec names the path the service answers on
+(`liminal_admin.SERVICE_PATH`, `admin_integrations.service_target_spec`): its
+address is the service's own with that path (`target_address`), and the
+agent's token is passed on the same way. The cards this gateway answers are
+the service's cards for those toolsets (`AgentGatewayAdmin.cards`), so what a
+permission opens there is read as it is for a handler of the first gateway.
+
 How the room's words map onto the gateway's:
 
 - **A target** is one MCP server: its address, and which of its tools sit
@@ -44,13 +52,14 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import yaml
 
 from kobo_api.admin_integrations import MCP_TARGET_SUFFIX, MCP_WRITE_TARGET_SUFFIX
 from kobo_api.clients import ClientError, KubectlClient
-from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
+from kobo_api.liminal_admin import SERVICE_PATH, GatewayGrant, TargetNotFound
 
 log = logging.getLogger(__name__)
 
@@ -132,13 +141,31 @@ def carried_address(carrier: str, name: str) -> str:
     return f"{carrier.rstrip('/')}{MCP_SUFFIX}/{path}"
 
 
+def service_path(spec: dict[str, Any]) -> str:
+    """The path a target's spec names for a toolset the permission service
+    serves itself, "" for any other target. Only a path that starts one: it is
+    added to the service's address as written."""
+    path = spec.get(SERVICE_PATH)
+    return path if isinstance(path, str) and path.startswith("/") else ""
+
+
+def target_address(carrier: str, name: str, spec: dict[str, Any]) -> str:
+    """Where the permission service (`carrier`, its base URL) answers for the
+    target `name`: at the path its spec names, for a toolset the service
+    serves itself; else at its address for the connection the target is named
+    after (`carried_address`)."""
+    path = service_path(spec)
+    return f"{carrier.rstrip('/')}{path}" if path else carried_address(carrier, name)
+
+
 def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
     """One `mcp.targets[]` entry. With a permission service to carry the call
     (`carrier`, its base URL), the target is the service's own address for the
-    connection and the gateway passes the agent's token on to it; without one,
-    the server's own address, with no credential (a server that needs none)."""
+    connection, or for the toolset it serves itself (`target_address`), and
+    the gateway passes the agent's token on to it; without one, the server's
+    own address, with no credential (a server that needs none)."""
     if carrier:
-        return {"name": name, "mcp": {"host": carried_address(carrier, name)},
+        return {"name": name, "mcp": {"host": target_address(carrier, name, spec)},
                 "policies": {"backendAuth": {"passthrough": {}}}}
     # A target's `url` is called as written; an older one's `address` gets its `/mcp` back.
     return {"name": name, "mcp": {"host": str(spec.get("url") or "") or _mcp_address(spec.get("address") or "")}}
@@ -238,10 +265,14 @@ class GatewayFile:
 class AgentGatewayAdmin:
     """`LiminalAdminClient`, answered for agentgateway: standalone (`GatewayFile`,
     one file) or run by its controller (`agentgateway_resources.GatewayResources`,
-    objects in the cluster). Either keeps the state and writes from it."""
+    objects in the cluster). Either keeps the state and writes from it.
+    `cards` is how it asks the permission service for the toolsets that
+    service serves itself (`bab.BabClient.tool_cards`); without it, it has no
+    card to answer."""
 
-    def __init__(self, file: GatewayFile):
+    def __init__(self, file: GatewayFile, *, cards: Callable[[], list[dict]] | None = None):
         self._file = file
+        self._cards = cards
 
     # ---- what the room asks ------------------------------------------------
 
@@ -277,9 +308,12 @@ class AgentGatewayAdmin:
             raise ClientError(f"the gateway names a tool <target>_<tool>, so a target's name cannot hold an underscore: {name}")
         if not str(spec.get("url") or spec.get("address") or "").startswith(("https://", "http://")):
             raise ClientError(f"the {name} target has no address the gateway can call")
+        if SERVICE_PATH in spec and not service_path(spec):
+            raise ClientError(f"the {name} target names no path under the permission service's address")
         with self._file.lock:
             state = self._file.state()
-            state["targets"][name] = {key: spec[key] for key in ("url", "address", "required_scope", "tool_scopes") if key in spec}
+            state["targets"][name] = {key: spec[key] for key in ("url", "address", "required_scope", "tool_scopes", SERVICE_PATH)
+                                      if key in spec}
             self._file.write(state)
         return {"name": name, "status": "ready"}
 
@@ -300,8 +334,12 @@ class AgentGatewayAdmin:
 
     def cards(self) -> list[dict]:
         """agentgateway has no handlers of its own: every tool comes from a
-        target the room put there."""
-        return []
+        target the room put there. The cards it answers are the permission
+        service's, one for each toolset that service serves itself, in the
+        shape of a handler's card with the path the toolset answers on. A
+        service that serves none answers none. Any failure raises
+        `ClientError`, never an empty list: the caller keeps what it knew."""
+        return [] if self._cards is None else [card for card in self._cards() if isinstance(card, dict)]
 
     def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
         return []

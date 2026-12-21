@@ -30,7 +30,8 @@ Where the words map (read in agentgateway v1.8.1's resource definitions):
   standalone driver, a connected server, a vendor's own included, is reached
   through the permission service (`carrier`, at
   `agentgateway_admin.carried_address`), which leases the agent the
-  connection's credential.
+  connection's credential. A toolset the service serves itself is a target at
+  the path its spec names (`agentgateway_admin.target_address`).
 - **A grant** becomes `backend.mcp.authorization` rules, the same expressions
   the standalone driver writes (`agentgateway_admin.rules_for`).
 - **Who the agent is**: its cluster token, checked against the cluster's own
@@ -51,8 +52,8 @@ from kobo_api.agentgateway_admin import (
     STATE_KEY,
     STATE_SECRET,
     _mcp_address,
-    carried_address,
     rules_for,
+    target_address,
 )
 from kobo_api.clients import ClientError, KubectlClient
 
@@ -81,8 +82,10 @@ def _meta(name: str, namespace: str, **labels: str) -> dict[str, Any]:
 def _target(name: str, spec: dict[str, Any], carrier: str) -> dict[str, Any]:
     """One `spec.mcp.targets[]` entry. The resource takes no URL: an address is
     split into its host, port and path. Through the permission service the
-    agent's token is passed on; a server's own address gets no credential."""
-    address = (carried_address(carrier, name) if carrier
+    agent's token is passed on, to a connection's address there or to a
+    toolset the service serves itself (`agentgateway_admin.target_address`);
+    a server's own address gets no credential."""
+    address = (target_address(carrier, name, spec) if carrier
                else str(spec.get("url") or "") or _mcp_address(spec.get("address") or ""))
     parts = urlsplit(address)
     if parts.scheme not in ("http", "https") or not parts.hostname:

@@ -38,8 +38,20 @@ The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
   first gateway's handler for that vendor. A grant that either gateway has
   lost a part of is then short of what the agent's permissions owe, and the
   heal pass writes both.
-- Handler cards, the audit trail and the cloud sign-in checks are the first
-  gateway's own.
+- **A toolset the permission service serves itself** (a target whose spec
+  names `liminal_admin.SERVICE_PATH`) takes the place of the first gateway's
+  handler of the same name, and the agents see one of the two. Such a target
+  is only ever put on agentgateway. While it is there the cards answer the
+  service's card for that name and not the first gateway's (`cards`), so the
+  lane a permission earns keeps its scope, its handler name and its allow
+  pattern, and no agent's bundle changes. The grant written to the first
+  gateway leaves that name out of its handlers (`grant`), and the pass that
+  puts the target takes the name off the grants the first gateway already
+  holds (`let_go`). A grant reads as holding the name when agentgateway's
+  does, as for any target, so the heal pass finds nothing to write. When the
+  target goes, the name reads as missing, and the heal pass writes it back
+  to both.
+- The audit trail and the cloud sign-in checks are the first gateway's own.
 """
 
 from __future__ import annotations
@@ -49,7 +61,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kobo_api.clients import ClientError
-from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
+from kobo_api.liminal_admin import SERVICE_PATH, GatewayGrant, TargetNotFound
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +123,11 @@ class GatewayPair:
             return False
 
     def put_target(self, name: str, spec: dict) -> dict:
+        if SERVICE_PATH in spec:
+            # The first gateway has a handler of this name and is never given a target of it.
+            if not self.serves(name):
+                raise ClientError(f"the {name} tools wait until the agents reach the gateway that serves them")
+            return self._servers.put_target(name, spec)
         if not self._is_server(spec) or not self.serves(name):
             return self._first.put_target(name, spec)
         out = self._servers.put_target(name, spec)
@@ -123,7 +140,10 @@ class GatewayPair:
 
     def delete_target(self, name: str) -> dict:
         found = None
-        for gateway in (self._servers, self._first):
+        # A toolset the permission service serves is on agentgateway alone: what the first
+        # gateway has of that name is a handler, which is not the room's to remove.
+        gateways = (self._servers,) if name in self._served()[2] else (self._servers, self._first)
+        for gateway in gateways:
             try:
                 found = gateway.delete_target(name)
             except TargetNotFound:
@@ -134,18 +154,23 @@ class GatewayPair:
 
     # ---- grants ------------------------------------------------------------
 
-    def _served(self) -> tuple[set[str], set[str]]:
-        """The (scopes, targets) agentgateway serves now."""
+    def _served(self) -> tuple[set[str], set[str], set[str]]:
+        """The (scopes, targets) agentgateway serves now, and which of those
+        targets are toolsets the permission service serves itself: each
+        stands in for the first gateway's handler of the same name."""
         scopes: set[str] = set()
         targets: set[str] = set()
+        own: set[str] = set()
         for target in self._servers.list_targets():
             spec = target.get("spec") or {}
             targets.add(str(target.get("name")))
             scopes.update(s for s in (spec.get("required_scope"), *(spec.get("tool_scopes") or {}).values()) if s)
-        return scopes, targets
+            if SERVICE_PATH in spec:
+                own.add(str(target.get("name")))
+        return scopes, targets, own
 
     def list_grants(self) -> list[GatewayGrant]:
-        scopes, targets = self._served()
+        scopes, targets, _ = self._served()
         theirs = {g.persona: g for g in self._servers.list_grants()}
         out: list[GatewayGrant] = []
         for grant in self._first.list_grants():
@@ -168,7 +193,56 @@ class GatewayPair:
         return out
 
     def grant(self, grant: GatewayGrant) -> None:
-        self._both(lambda gateway: gateway.grant(grant))
+        """Whole to agentgateway. To the first gateway without the handlers
+        the permission service serves on agentgateway now: the agent reaches
+        those tools there, under the same names. A grant that allows every
+        handler is not narrowed. A list that cannot be read leaves the grant
+        whole, and the next pass over the targets takes the names off it
+        (`let_go`)."""
+        first = grant
+        if grant.allowed_handlers is not None:
+            try:
+                own = self._served()[2]
+            except ClientError as exc:
+                log.warning("could not tell which tools the permission service serves; %s's grant goes whole: %s",
+                            grant.persona, exc)
+                own = set()
+            if own & set(grant.allowed_handlers):
+                first = GatewayGrant(issuer=grant.issuer, persona=grant.persona, scopes=grant.scopes,
+                                     allowed_handlers=tuple(h for h in grant.allowed_handlers if h not in own))
+        self._both(lambda gateway: gateway.grant(first if gateway is self._first else grant))
+
+    def let_go(self) -> list[str]:
+        """Take off the first gateway's grants each handler the permission
+        service serves on agentgateway now, for every agent whose grant on
+        agentgateway names it too, and name the agents whose grant was
+        written. `grant` writes them that way from then on; this is for a
+        grant written before the target arrived, or one something else set
+        back. The pass that puts such a target calls it
+        (`admin_integrations.reconcile_targets`). A grant that allows every
+        handler is not narrowed, and a grant only the first gateway holds is
+        left as it is. One agent's refusal never stops the rest."""
+        own = self._served()[2]
+        if not own:
+            return []
+        theirs = {(g.issuer, g.persona): g for g in self._servers.list_grants()}
+        written: list[str] = []
+        for grant in self._first.list_grants():
+            other = theirs.get((grant.issuer, grant.persona))
+            if grant.allowed_handlers is None or other is None:
+                continue
+            twice = set(grant.allowed_handlers) & (own if other.allowed_handlers is None else own & set(other.allowed_handlers))
+            if not twice:
+                continue
+            try:
+                self._first.grant(GatewayGrant(
+                    issuer=grant.issuer, persona=grant.persona, scopes=grant.scopes,
+                    allowed_handlers=tuple(h for h in grant.allowed_handlers if h not in twice)))
+            except ClientError as exc:
+                log.warning("%s's grant on the first gateway still names %s: %s", grant.persona, ", ".join(sorted(twice)), exc)
+                continue
+            written.append(grant.persona)
+        return sorted(written)
 
     def revoke(self, issuer: str, persona: str) -> None:
         self._both(lambda gateway: gateway.revoke(issuer, persona))
@@ -186,10 +260,24 @@ class GatewayPair:
         if refused is not None:
             raise refused
 
-    # ---- the first gateway's own -------------------------------------------
+    # ---- cards --------------------------------------------------------------
 
     def cards(self) -> list[dict]:
-        return self._first.cards()
+        """One card for each name: the first gateway's, except for a name the
+        permission service serves on agentgateway now, where the card is the
+        service's (`AgentGatewayAdmin.cards`). With no such target this is the
+        first gateway's answer, and the permission service is not asked. A
+        name the service lists no card for has none in this answer, and the
+        lanes keep its last card for a while (`gateway_lane.VANISHED_GRACE_S`).
+        Any failure raises `ClientError`, so the caller keeps the cards it had."""
+        cards = self._first.cards()
+        own = self._served()[2]
+        if not own:
+            return cards
+        theirs = [card for card in self._servers.cards() if card.get("name") in own]
+        return [card for card in cards if card.get("name") not in own] + theirs
+
+    # ---- the first gateway's own -------------------------------------------
 
     def audit(self, *, persona: str, since: float | None = None, limit: int = 200) -> list[dict]:
         return self._first.audit(persona=persona, since=since, limit=limit)

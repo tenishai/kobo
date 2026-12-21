@@ -8312,7 +8312,7 @@ def test_the_room_puts_a_gateway_target_an_applied_connection_owes_and_the_gatew
         liminal_admin = admin
 
     counts = admin_integrations.reconcile_targets(session, _Clients())
-    assert counts == {"put": 1, "present": 1, "failed": 0, "rules": 0}
+    assert counts == {"put": 1, "present": 1, "failed": 0, "rules": 0, "removed": 0}
     assert admin.targets["github-mcp"]["note"] == "as connect left it"
     write = admin.targets["github-mcp-write"]
     assert write["required_scope"] == "github:review" and "headers" not in write
@@ -8320,8 +8320,8 @@ def test_the_room_puts_a_gateway_target_an_applied_connection_owes_and_the_gatew
     assert write["tool_scopes"]["add_issue_comment"] == "github:never"
     assert write["tool_scopes"]["create_repository"] == "github:never"
     assert admin_integrations.gateway_target_name(pending) not in admin.targets
-    assert admin_integrations.reconcile_targets(session, _Clients()) == {"put": 0, "present": 2, "failed": 0, "rules": 0}
-    assert admin_integrations.reconcile_targets(session, None) == {"put": 0, "present": 0, "failed": 0, "rules": 0}
+    assert admin_integrations.reconcile_targets(session, _Clients()) == {"put": 0, "present": 2, "failed": 0, "rules": 0, "removed": 0}
+    assert admin_integrations.reconcile_targets(session, None) == {"put": 0, "present": 0, "failed": 0, "rules": 0, "removed": 0}
 
 
 # ---- where the permission service signs, agents use the vendor's own tools ----------------
@@ -8746,7 +8746,7 @@ def test_the_reconcile_pass_keeps_the_permission_services_rules_and_signing_curr
     factory = sessionmaker(bind=session.get_bind(), expire_on_commit=False)
     _signs(monkeypatch, session_factory=factory)
     sign = admin_integrations.sign_rules(row)
-    assert admin_integrations.reconcile_targets(session, clients) == {"put": 0, "present": 0, "failed": 0, "rules": 0}
+    assert admin_integrations.reconcile_targets(session, clients) == {"put": 0, "present": 0, "failed": 0, "rules": 0, "removed": 0}
     assert len(bab.rules_puts) == 1 and not admin_integrations.signs_writes(row)
     assert admin_integrations.target_spec(row)["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
 

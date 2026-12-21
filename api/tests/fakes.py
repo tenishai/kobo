@@ -2662,7 +2662,11 @@ class FakeBab:
     Rules and signing: the listing answers each row's `tool_rules` and `sign`
     (null for a row with none), and `put_rules` replaces those two keys of a
     row's spec and nothing else, recording each call in `rules_puts`. A test
-    sets `lists_rules` False to be a service from before it listed them."""
+    sets `lists_rules` False to be a service from before it listed them.
+
+    Tools the service serves itself: `tool_cards` answers `own_tools`, each
+    `{"name", "path", "card"}` as `GET /tools/cards` lists them. Empty, the
+    default, is a service that serves none."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2707,6 +2711,8 @@ class FakeBab:
         # Whether the listing answers `tool_rules` and `sign`, and every `put_rules` in order.
         self.lists_rules = True
         self.rules_puts: list[tuple[str, dict | None, dict | None, str]] = []
+        # The toolsets the service serves itself, as `GET /tools/cards` lists them.
+        self.own_tools: list[dict] = []
         self.amplitude_probes: list[tuple[str, str]] = []
         self.signed_identity = True
         self.mcp_probes: list[dict] = []
@@ -3188,6 +3194,10 @@ class FakeBab:
                 spec[key] = value
         row["spec"] = spec
         return {"integration": integration, "tool_rules": tool_rules, "sign": sign}
+
+    def tool_cards(self, actor):
+        self._guard()
+        return [dict(card) for card in self.own_tools]
 
     def delete_integration(self, integration, actor):
         self._guard()

@@ -6,6 +6,29 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Tools the permission service serves itself are reached on agentgateway, by the names they
+  had.** The permission service can serve a cloud's tools as an MCP server of its own and list
+  a card for each such toolset (`GET /tools/cards`: the name, the path it answers on, and a
+  card in the shape of a gateway handler's). In a room that names agentgateway, the pass that
+  fills in gateway targets every five minutes now puts a target for each listed toolset whose
+  vendor has an applied connection: named after the toolset, at the permission service's own
+  address and the card's path, with the agent's token passed on, every tool behind the card's
+  scope and a tool that names its own scope behind that one. The pass puts the target again
+  when the card's scopes or path change and takes it away when the service lists the card no
+  more; its answer counts those as `removed`. A room that names both gateways puts such a
+  target once the agents reach agentgateway, and never on the first gateway.
+- **One card for each name, so a lane does not change with the side that serves it.** While
+  agentgateway serves such a target, the cards the room reads answer the permission service's
+  card for that name in place of the first gateway's. For `aws` that is the same scope
+  (`aws:read`), the same handler name and the same allow pattern (`aws.*`), so an agent's
+  tools keep their names (`aws.whoami`), its bundle is not written and it does not restart.
+  Its grant on the first gateway lets go of the handler of that name on the same pass, so the
+  tools are offered once. When the target goes, that pass grants the handler again. A room on
+  the first gateway alone, and a room in front of a permission service that lists no tool
+  cards, read the same cards and hold the same lanes, targets and grants as before.
+
 ## [0.3.117] - 2026-12-21
 
 ### Changed

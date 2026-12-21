@@ -84,6 +84,7 @@ class BabClient(Protocol):
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
     def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict: ...
+    def tool_cards(self, actor: str) -> list[dict]: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
     def delete_agent(self, agent: str, actor: str) -> dict: ...
     def talks_to(self, agent: str, actor: str) -> list[str]: ...
@@ -322,6 +323,25 @@ class HttpxBabClient:
         pass keeps the two current (`admin_integrations.reconcile_targets`)."""
         return self._call("PUT", f"/integrations/{integration}/rules", actor,
                           json={"tool_rules": tool_rules, "sign": sign}, what=f"the rules of {integration}")
+
+    def tool_cards(self, actor: str) -> list[dict]:
+        """`GET /tools/cards`: the toolsets the service serves itself as MCP servers, each
+        `{"name", "path", "card"}`. `path` is where the toolset answers under the service's
+        own address, and `card` has the shape of a gateway handler's card
+        (`gateway_lane.parse_cards`), so a permission opens the same tools whichever side
+        serves them. A service that serves no tools has no such route (404) or answers an
+        empty list: both are `[]` here. Any other failure raises, so the caller keeps what
+        it knew."""
+        try:
+            body = self._call("GET", "/tools/cards", actor, what="its tool cards")
+        except ClientError as exc:
+            if "404" in str(exc) or "Not Found" in str(exc):
+                return []
+            raise
+        cards = body.get("cards") if isinstance(body, dict) else None
+        if not isinstance(cards, list):
+            raise ClientError("the permission service answered its tool cards without a list")
+        return [c for c in cards if isinstance(c, dict)]
 
     def org_accounts(self, integration: str, actor: str) -> list[dict]:
         return self._call("GET", f"/integrations/{integration}/accounts", actor,

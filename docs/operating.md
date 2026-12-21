@@ -362,6 +362,16 @@ each key stands alone.
   account's key. Each agent's grant is written to both, and each agent's bundle names both.
   An agent that runs its team's own code is not waited for, and reaches a moved server only
   once its own bundle names agentgateway.
+  Tools the permission service serves itself are reached on agentgateway too, by the names
+  they had. A permission service that serves a cloud's tools (`aws` is the first) lists a card
+  for each toolset. Once the agents reach agentgateway and a connection of that vendor is
+  applied, the room's next pass puts a target named after the toolset, at the permission
+  service's own address, and each agent's grant on the first gateway lets go of the handler
+  of that name. The scope, the tool names (`aws.whoami`) and the agent's allow list stay as
+  they are, so no agent is rebuilt or restarted. Nothing is set in the room for this: it
+  follows what the permission service lists, and goes back to the first gateway's handler
+  when the service lists the card no more. An agent that runs its team's own code reaches
+  these tools, like a moved server, once its own bundle names agentgateway.
   Atlassian connected with an account's email and API token is the one connection to save
   again first. The permission service keeps that pair itself, the room hands it over when
   the connection is saved, and it cannot read back a token it stored earlier. Save the

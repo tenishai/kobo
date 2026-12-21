@@ -7,9 +7,11 @@ tool, and the room touching nothing that is not its own."""
 import json
 
 import pytest
+import yaml
 
 from kobo_api import admin_integrations as ai
-from kobo_api.agentgateway_admin import AgentGatewayAdmin, subject
+from kobo_api import admin_store, gateway_lane
+from kobo_api.agentgateway_admin import AgentGatewayAdmin, render, subject
 from kobo_api.agentgateway_resources import (
     AGENT_LABEL,
     BACKENDS,
@@ -23,6 +25,7 @@ from kobo_api.config import Config, MCPConfig
 from kobo_api.gateway_pair import GatewayPair
 from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
 from kobo_api.models import AdminIntegration
+from tests.fakes import FakeBab
 
 CARRIER = "http://bab.bab.svc.cluster.local:8080"
 ISSUER = "https://cluster.example/issuer"
@@ -147,6 +150,10 @@ class _FirstGateway:
         self.targets: dict[str, dict] = {}
         self.grants: dict[str, GatewayGrant] = {}
         self.refuse = ""
+        self.handlers: list[dict] = []
+
+    def cards(self):
+        return list(self.handlers)
 
     def list_targets(self):
         return [{"name": name, "source": "live", "status": "ready", "spec": dict(spec)} for name, spec in self.targets.items()]
@@ -423,3 +430,213 @@ def test_the_permission_service_signs_a_server_only_where_the_second_gateway_ser
     notes = _owed(_row("notes", auth=ai.MCP_SERVER_AUTH, url="https://notes.example/mcp", tools={"read": ["search"]}))
     pair.put_target("notes-mcp", notes["notes-mcp"])
     assert sorted(first.targets) == ["notes-mcp"]
+
+
+def _card(name: str, scope: str, tools: list[dict]) -> dict:
+    return {"name": name, "card": {"handler": name, "required_scope": scope, "labels": {"vendor": name}, "tools": tools}}
+
+
+AWS_TOOLS = [{"name": "whoami", "permissions": ["*"], "risk": "low"},
+             {"name": "call", "permissions": ["aws_inventory_read"], "risk": "low"}]
+# The first gateway's handlers, and the permission service's card for the tools it serves itself.
+HANDLERS = [_card("aws", "aws:read", AWS_TOOLS), _card("gcp", "gcp:read", [{"name": "call", "permissions": ["*"], "risk": "low"}])]
+SERVED_AWS = {**_card("aws", "aws:read", [{**tool, "description": "as the service words it"} for tool in AWS_TOOLS]),
+              "path": "/tools/aws"}
+AWS_LANE = gateway_lane.Lane(scopes=("aws:read",), handlers=("aws",), allow=("aws.*",))
+NOTHING_DONE = {"put": 0, "present": 0, "failed": 0, "rules": 0, "removed": 0}
+
+
+class _Room:
+    """A room whose agent fred holds a read permission on an AWS connection:
+    its gateway client, its permission service, and the passes the worker runs."""
+
+    def __init__(self, session, admin, *, connected: bool = True):
+        self.session, self.liminal_admin, self.bab = session, admin, FakeBab()
+        self.bab._grants[1] = {"id": 1, "agent": "fred", "integration": "aws-prod", "permission": "aws_inventory_read",
+                               "state": "active"}
+        row = admin_store.put_integration(session, vendor="aws", name="Production", base_access="read",
+                                          spec={"auth": "aws_role"}, credential_ref=None, actor="ops@example.com")
+        if connected:
+            admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail="live")
+        session.commit()
+
+    def lanes(self) -> gateway_lane.Lanes:
+        return gateway_lane.current(self.session, self, refresh=True)
+
+    def beat(self) -> tuple[dict[str, int], list[str]]:
+        """One pass of the worker: the targets, then every grant."""
+        counts = ai.reconcile_targets(self.session, self)
+        return counts, gateway_lane.heal(self, self.bab, ["fred"], "room@kobo", lanes=self.lanes())
+
+
+def _fred(scopes=("aws:read",), handlers=("aws",)) -> GatewayGrant:
+    return GatewayGrant(issuer="cabal-core", persona="fred", scopes=scopes, allowed_handlers=handlers)
+
+
+def _signing(tmp_path, monkeypatch, admin) -> None:
+    monkeypatch.setattr(ai, "_signing", ai.signing_for(Config(workdir=tmp_path / "work", bab_url=CARRIER), admin))
+
+
+def test_a_room_whose_permission_service_serves_no_tools_keeps_its_cards_lanes_targets_and_grants(
+        session_factory, tmp_path, monkeypatch):
+    """Gate (authorization): tools the permission service serves itself change
+    nothing where there are none to serve. A room on the first gateway alone
+    reads that gateway's cards, puts no target and writes its grant there,
+    whatever the service lists. A room that names both gateways, in front of
+    a service that lists no tool cards, answers the first gateway's cards
+    without asking the service, puts and removes nothing, and writes each
+    grant whole to both."""
+    first = _FirstGateway()
+    first.handlers = HANDLERS
+    with session_factory() as session:
+        room = _Room(session, first)
+        room.bab.own_tools = [SERVED_AWS]
+        _signing(tmp_path, monkeypatch, first)
+        assert room.beat() == (NOTHING_DONE, ["fred"]) and room.beat() == (NOTHING_DONE, [])
+        assert room.lanes().lane_for("aws", "aws_inventory_read") == AWS_LANE
+        assert first.targets == {} and first.grants == {"fred": _fred()}
+
+    first, cluster, asked = _FirstGateway(), _Cluster(), []
+    first.handlers = HANDLERS
+    servers = AgentGatewayAdmin(GatewayResources(cluster, "room-gateway", gateway="shared/main", carrier=CARRIER),
+                                cards=lambda: asked.append("cards") or [])
+    pair = GatewayPair(first, servers, is_server=ai.carried_target)
+    with session_factory() as session:
+        session.query(AdminIntegration).delete()
+        room = _Room(session, pair)
+        _signing(tmp_path, monkeypatch, pair)
+        assert room.beat() == (NOTHING_DONE, ["fred"]) and room.beat() == (NOTHING_DONE, [])
+        assert pair.cards() == HANDLERS and asked == []
+        assert room.lanes().lane_for("aws", "aws_inventory_read") == AWS_LANE
+        assert pair.list_targets() == [] and (BACKENDS, NAME) not in cluster.objects
+        assert first.grants == {"fred": _fred()} and servers.list_grants() == pair.list_grants() == [_fred()]
+
+
+def test_tools_the_permission_service_serves_are_reached_on_agentgateway_under_the_names_they_had(
+        session_factory, tmp_path, monkeypatch):
+    """Gate (authorization) across a move: the permission service starts to
+    serve the `aws` tools itself. With an AWS connection applied, the pass
+    puts a target named `aws` on agentgateway, at the service's own address
+    and the card's path, with the agent's token passed on. The agent's rule
+    there names that target. The cards then answer one `aws` card, the
+    service's, so the lane a permission earns keeps its scope, its handler
+    name and its allow pattern, and what the room manages is the same: the
+    agent's bundle is not written and the agent does not restart. The grant
+    the first gateway holds lets go of the `aws` handler on that pass, so the
+    tools are offered once, and the next pass finds nothing to do. A grant
+    written later goes to the first gateway without the handler. When the
+    service lists the card no more, the target goes and the first gateway's
+    handler is granted again."""
+    first, cluster = _FirstGateway(), _Cluster()
+    first.handlers = HANDLERS
+    with session_factory() as session:
+        room = _Room(session, None)
+        servers = AgentGatewayAdmin(GatewayResources(cluster, "room-gateway", gateway="shared/main", carrier=CARRIER),
+                                    cards=lambda: room.bab.tool_cards("room@kobo"))
+        room.liminal_admin = pair = GatewayPair(first, servers, is_server=ai.carried_target)
+        _signing(tmp_path, monkeypatch, pair)
+        assert room.beat() == (NOTHING_DONE, ["fred"])
+        before = room.lanes()
+        assert first.grants["fred"] == _fred() and (BACKENDS, NAME) not in cluster.objects
+
+        room.bab.own_tools = [SERVED_AWS]
+        assert room.beat() == ({**NOTHING_DONE, "put": 1}, [])
+        assert cluster.objects[(BACKENDS, NAME)]["spec"]["mcp"]["targets"] == [{"name": "aws", "static": {
+            "host": "bab.bab.svc.cluster.local", "port": 8080, "path": "/tools/aws", "protocol": "StreamableHTTP",
+            "policies": {"auth": {"passthrough": {}}},
+        }}]
+        assert first.targets == {}
+        assert _rules(cluster, "fred") == [f'jwt.sub == "{subject("fred")}" && mcp.tool.target == "aws"']
+
+        after = room.lanes()
+        assert [card["name"] for card in pair.cards()] == ["gcp", "aws"] and pair.cards()[1] == SERVED_AWS
+        assert after.lane_for("aws", "aws_inventory_read") == before.lane_for("aws", "aws_inventory_read") == AWS_LANE
+        # What a bundle's allow list is brought in step with: the patterns the agent earns and the
+        # ones the room manages. Both are what they were, so there is nothing to write to the bundle.
+        earned = [gateway_lane.desired_allow(gateway_lane.held_lanes(room.bab, "fred", "room@kobo", lanes=lanes))
+                  for lanes in (before, after)]
+        assert earned == [{"aws.*"}, {"aws.*"}]
+        assert after.cards == before.cards and after.managed_allow == before.managed_allow
+        assert (after.managed_scopes, after.managed_handlers) == (before.managed_scopes, before.managed_handlers)
+
+        assert first.grants["fred"] == _fred(handlers=())
+        assert servers.list_grants() == pair.list_grants() == [_fred()]
+        assert room.beat() == ({**NOTHING_DONE, "present": 1}, [])
+        # A grant written from here on goes to the first gateway without the handler, and one
+        # that something else set back there is put right on the next pass.
+        pair.grant(_fred(scopes=("aws:read", "theirs:own"), handlers=("aws", "scratchpad")))
+        assert first.grants["fred"] == _fred(scopes=("aws:read", "theirs:own"), handlers=("scratchpad",))
+        first.grants["fred"] = _fred(scopes=("aws:read", "theirs:own"), handlers=("aws", "scratchpad"))
+        assert room.beat() == ({**NOTHING_DONE, "present": 1}, [])
+        assert first.grants["fred"] == _fred(scopes=("aws:read", "theirs:own"), handlers=("scratchpad",))
+        assert pair.list_grants() == [_fred(scopes=("aws:read", "theirs:own"), handlers=("aws", "scratchpad"))]
+
+        room.bab.own_tools = []
+        assert room.beat() == ({**NOTHING_DONE, "removed": 1}, ["fred"])
+        assert pair.list_targets() == [] and pair.cards() == HANDLERS
+        assert room.lanes().lane_for("aws", "aws_inventory_read") == AWS_LANE
+        assert first.grants["fred"] == _fred(scopes=("aws:read", "theirs:own"), handlers=("aws", "scratchpad"))
+        assert room.beat() == (NOTHING_DONE, [])
+
+
+def test_a_target_for_the_services_own_tools_waits_for_a_connection_and_for_the_agents(
+        session_factory, tmp_path, monkeypatch):
+    """Gate (authorization): the target is owed only while a connection of
+    the card's vendor is applied, and only once the agents reach agentgateway.
+    Until both, the first gateway's handler is the one granted, and a put of
+    such a target is never sent to the first gateway."""
+    first, cluster, agents = _FirstGateway(), _Cluster(), {"moved": True}
+    first.handlers = HANDLERS
+    with session_factory() as session:
+        room = _Room(session, None, connected=False)
+        room.bab.own_tools = [SERVED_AWS]
+        servers = AgentGatewayAdmin(GatewayResources(cluster, "room-gateway", gateway="shared/main", carrier=CARRIER),
+                                    cards=lambda: room.bab.tool_cards("room@kobo"))
+        room.liminal_admin = pair = GatewayPair(first, servers, is_server=ai.carried_target, ready=lambda: agents["moved"])
+        _signing(tmp_path, monkeypatch, pair)
+        assert room.beat() == (NOTHING_DONE, ["fred"])
+        assert pair.list_targets() == [] and first.grants["fred"] == _fred()
+
+        admin_store.set_integration_state(session, "aws", state=admin_store.STATE_APPLIED, detail="live")
+        session.commit()
+        agents["moved"] = False
+        assert room.beat() == (NOTHING_DONE, [])
+        with pytest.raises(ClientError, match="wait until the agents reach"):
+            pair.put_target("aws", ai.service_target_spec(SERVED_AWS))
+        assert pair.list_targets() == [] and first.targets == {} and first.grants["fred"] == _fred()
+
+        agents["moved"] = True
+        assert room.beat() == ({**NOTHING_DONE, "put": 1}, [])
+        assert [t["name"] for t in pair.list_targets()] == ["aws"] and first.grants["fred"] == _fred(handlers=())
+
+
+def test_a_tool_with_a_scope_of_its_own_sits_behind_it_on_the_services_target(tmp_path, monkeypatch):
+    """Gate (authorization): the target is built from the card alone. Every
+    tool sits behind the card's scope, except one that names its own, which
+    the target names too, so an agent holding only the card's scope is
+    refused that tool by name. A card that names no path under the service's
+    address makes no target."""
+    cluster = _Cluster()
+    admin = _admin(cluster)
+    _signing(tmp_path, monkeypatch, admin)
+    card = {**_card("aws", "aws:read", [*AWS_TOOLS, {"name": "run", "permissions": ["aws_run"], "risk": "write",
+                                                     "required_scope": "aws:write"},
+                                        {"name": "list", "permissions": ["*"], "risk": "low", "required_scope": "aws:read"}]),
+            "path": "/tools/aws"}
+    spec = ai.service_target_spec(card)
+    assert spec == {"url": f"{CARRIER}/tools/aws", "service_path": "/tools/aws", "required_scope": "aws:read",
+                    "tool_scopes": {"run": "aws:write"}}
+    assert ai.carried_target(spec) and ai.service_carries("aws", spec)
+    assert ai.service_target_spec({**card, "path": "tools/aws"}) is None and ai.service_target_spec({**card, "path": None}) is None
+
+    admin.put_target("aws", spec)
+    assert admin.list_targets() == [{"name": "aws", "status": "live", "spec": spec}]
+    # The gateway that runs from one file is given the same address and the same passthrough.
+    assert yaml.safe_load(render({"targets": {"aws": spec}}, carrier=CARRIER))["mcp"]["targets"] == [
+        {"name": "aws", "mcp": {"host": f"{CARRIER}/tools/aws"}, "policies": {"backendAuth": {"passthrough": {}}}}]
+    admin.grant(GatewayGrant(issuer="room", persona="reader", scopes=("aws:read",), allowed_handlers=("aws",)))
+    admin.grant(GatewayGrant(issuer="room", persona="runner", scopes=("aws:read", "aws:write"), allowed_handlers=("aws",)))
+    assert _opens(cluster, "reader", "aws", "whoami") and not _opens(cluster, "reader", "aws", "run")
+    assert _opens(cluster, "runner", "aws", "run")
+    with pytest.raises(ClientError, match="names no path"):
+        admin.put_target("aws", {**spec, "service_path": "tools/aws"})

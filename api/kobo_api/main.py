@@ -15960,6 +15960,13 @@ def build_default_app() -> FastAPI:
     # A standalone agentgateway is driven by writing its config, not by
     # calling it (`kobo_api.agentgateway_admin`); the room then drives that
     # gateway through the same interface, and no other.
+
+    def _service_tool_cards() -> list[dict]:
+        # The cards agentgateway answers: the toolsets the permission service serves
+        # itself. Asked at each read, since that service's client is built just below.
+        bab = getattr(clients, "bab", None)
+        return bab.tool_cards(BAB_ROOM_ACTOR) if bab is not None else []
+
     if config.agentgateway_namespace and config.agentgateway_gateway and clients.kubectl is not None:
         # The gateway is run by its controller: the room writes resources, not a
         # file (`kobo_api.agentgateway_resources`). Tools only; the model side
@@ -15974,7 +15981,7 @@ def build_default_app() -> FastAPI:
             clients.kubectl, config.agentgateway_namespace, gateway=config.agentgateway_gateway,
             path=urlsplit(config.agentgateway_url).path or "/", carrier=config.bab_url,
             listener=config.agentgateway_listener, hostname=config.agentgateway_hostname,
-        ))
+        ), cards=_service_tool_cards)
         if clients.liminal_admin is None:
             clients.liminal_admin = on_kubernetes
         else:
@@ -15999,7 +16006,7 @@ def build_default_app() -> FastAPI:
             clients.kubectl, config.agentgateway_namespace, carrier=config.bab_url,
             models=bool(config.agentgateway_admin_url),
         )
-        clients.liminal_admin = AgentGatewayAdmin(gateway_file)
+        clients.liminal_admin = AgentGatewayAdmin(gateway_file, cards=_service_tool_cards)
         # The same gateway for models (`kobo_api.agentgateway_models`): the
         # room's model gateway client is then the one that writes that file.
         if config.agentgateway_admin_url:
