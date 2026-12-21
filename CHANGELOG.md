@@ -6,8 +6,6 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.3.119] - 2026-12-21
-
 ### Added
 
 - **The room's MCP server follows how the room knows a person.** It used to be on only where a
@@ -45,6 +43,21 @@ All notable changes to kobo are documented here. The format follows
 - **The address Slack reaches the room at has a key of its own, `slack_relay_url`.** It was read
   from `mcp.issuer_base_url`, and still is when the new key is empty, so a room that set it
   there changes nothing. The MCP server never reads it.
+
+### Changed
+
+- **A room with no sign-in takes changes only from this machine or its own pages.** A request
+  that changes something and names another site as its origin is answered 403, and only a page
+  on this machine may read the room from another origin. The room's own pages, the UI's dev
+  server and command-line callers are unaffected. `/mcp` in such a room is answered over plain
+  http, on `localhost` only.
+- **`/oauth/token` and `/oauth/register` have a speed bump**: 300 and 30 posts a minute from one
+  address, per replica, then 429.
+
+## [0.3.119] - 2026-12-21
+
+### Added
+
 - **An agent's Access tab asks for access as a few choices.** Where the permission service
   offers levels (bab 0.4.44), each connection shows two blocks. **Read access** is a choice of
   None, Full read access, or Selected areas, with the service's own description of what each
@@ -78,13 +91,6 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
-- **A room with no sign-in takes changes only from this machine or its own pages.** A request
-  that changes something and names another site as its origin is answered 403, and only a page
-  on this machine may read the room from another origin. The room's own pages, the UI's dev
-  server and command-line callers are unaffected. `/mcp` in such a room is answered over plain
-  http, on `localhost` only.
-- **`/oauth/token` and `/oauth/register` have a speed bump**: 300 and 30 posts a minute from one
-  address, per replica, then 429.
 - **An agent's owner can give a permission back.** `DELETE /api/agents/{name}/access/grants/{id}`
   was for room admins only. It now takes the request route's gate: the agent's owner, a person
   who manages it (not for agent-to-agent asks), or an operator, and only for a grant that agent
