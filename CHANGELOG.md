@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.118] - 2026-12-21
+
 ### Added
 
 - **Tools the permission service serves itself are reached on agentgateway, by the names they
