@@ -6,6 +6,20 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A table of what the room's MCP server offers of the room's API, and a test that keeps it.**
+  `api/kobo_api/mcp/coverage.py` accounts for every `/api` route: a tool calls it (read off the
+  tools' own code), a tool stands in for it without calling it (`STAND_INS`, nine tools today),
+  or it is not offered, with a reason (`NOT_OFFERED`). Of 181 routes, tools call 46 and stand in
+  for 8; 79 are not for an assistant (admin pages, review, repairs, destroying an agent,
+  pictures and streams, page plumbing) and 48 are `NOT_YET`: what a person can do on a page and
+  an assistant cannot, each with the tool it would become. `api/tests/test_mcp_contract.py`
+  fails when a new route is in none of these, when the table names a route that is gone, when a
+  tool's `readOnlyHint` disagrees with the routes it calls, and when `tools/list` grows more
+  than 5% past its recorded size (63,843 characters). No tool does or returns anything
+  different, and nothing in the table runs in the room. If you add a route, see `AGENTS.md`.
+
 ## [0.3.118] - 2026-12-21
 
 ### Added
