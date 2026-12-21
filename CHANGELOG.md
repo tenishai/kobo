@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.119] - 2026-12-21
+
 ### Added
 
 - **An agent's Access tab asks for access as a few choices.** Where the permission service
