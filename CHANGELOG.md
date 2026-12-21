@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.116] - 2026-12-20
+
 ### Added
 
 - **The room sends the permission service the same tool rules it gives the gateway.** A
