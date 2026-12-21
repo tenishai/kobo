@@ -6,43 +6,6 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- **The skills pages open at once.** An agent's Skills section no longer clones the agent's
-  repository to answer: `GET /api/agents/{name}/skills` reads the room's own record
-  (`agents.skills`) and adds `checked_at` and `checking`. The record is set against the agent's
-  files in the background, at most every ten minutes per agent and after each change the room
-  makes to its skills, one check at a time across every replica. A skill added to the
-  repository by hand shows after the next check, and one removed there stays listed until
-  then. The picker reads the whole catalogue once (`GET /api/skills/catalog`, gzipped, with an
-  ETag and a 304 when unchanged) and searches it in the page: no request per keystroke and no
-  fifty-row cut, with a name match first. Suggestions are ranked from that same kept list
-  (`GET /api/skills/recommended` ran up to twelve full-text queries) and asked for when their
-  list is opened. The section is mounted hidden on every agent page and now asks nothing until
-  it is shown.
-- **The admin Skills page is served from the room's own copy of its sources.** The room reads
-  each public source shortly after it starts and every six hours, in the instance that runs its
-  background work, one read at a time across replicas, sending the host's ETag back so an
-  unchanged source costs one small request. What it reads is kept in two new tables
-  (`skill_source_listings`, `skill_source_previews`), so every replica and every restart has
-  it, and no archive is held in memory. The page reads `GET /api/admin/skills/sources` (each
-  source's count, commit, revision, when it was read, why the last read failed) and
-  `GET /api/admin/skills/sources/{id}/entries?rev=N` (kept by the browser for good, since a
-  revision never changes). Preview comes from the same copy. **Check the sources for new
-  skills** is `POST /api/admin/skills/sources/refresh`: it answers 202 and reads in the
-  background. Add fetches the one skill at the commit the listing recorded, so what was
-  previewed is what is copied. `GET /api/admin/skills/community` and its `fresh` flag are gone.
-  **Upgrading:** one migration (`a2c4e6f8b0d3`), two new tables and two nullable columns on
-  `agents`. The page says it is reading its sources for the first time until the first read
-  lands, about half a minute after the worker starts.
-- **The room's MCP tools for skills use the room's own routes.** `kobo_list_skills` answers
-  with the catalogue the Skills section picks from (`id`, `name`, `description`, `team`,
-  `tags`, `sha`), in a room that keeps its own index as well as one whose index is published
-  from a repository; it no longer carries `when_to_use`, `owner` or `version`, which the room's
-  copy of the catalogue does not hold. `kobo_set_agent_skills` sends its adds as one commit and
-  one restart, takes `team/id` where two teams publish one id, and answers `refused` for a
-  skill the agent already carries. `kobo_list_agent_skills` is new.
-
 ### Added
 
 - **The room's MCP server follows how the room knows a person.** It used to be on only where a
@@ -105,6 +68,40 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The skills pages open at once.** An agent's Skills section no longer clones the agent's
+  repository to answer: `GET /api/agents/{name}/skills` reads the room's own record
+  (`agents.skills`) and adds `checked_at` and `checking`. The record is set against the agent's
+  files in the background, at most every ten minutes per agent and after each change the room
+  makes to its skills, one check at a time across every replica. A skill added to the
+  repository by hand shows after the next check, and one removed there stays listed until
+  then. The picker reads the whole catalogue once (`GET /api/skills/catalog`, gzipped, with an
+  ETag and a 304 when unchanged) and searches it in the page: no request per keystroke and no
+  fifty-row cut, with a name match first. Suggestions are ranked from that same kept list
+  (`GET /api/skills/recommended` ran up to twelve full-text queries) and asked for when their
+  list is opened. The section is mounted hidden on every agent page and now asks nothing until
+  it is shown.
+- **The admin Skills page is served from the room's own copy of its sources.** The room reads
+  each public source shortly after it starts and every six hours, in the instance that runs its
+  background work, one read at a time across replicas, sending the host's ETag back so an
+  unchanged source costs one small request. What it reads is kept in two new tables
+  (`skill_source_listings`, `skill_source_previews`), so every replica and every restart has
+  it, and no archive is held in memory. The page reads `GET /api/admin/skills/sources` (each
+  source's count, commit, revision, when it was read, why the last read failed) and
+  `GET /api/admin/skills/sources/{id}/entries?rev=N` (kept by the browser for good, since a
+  revision never changes). Preview comes from the same copy. **Check the sources for new
+  skills** is `POST /api/admin/skills/sources/refresh`: it answers 202 and reads in the
+  background. Add fetches the one skill at the commit the listing recorded, so what was
+  previewed is what is copied. `GET /api/admin/skills/community` and its `fresh` flag are gone.
+  **Upgrading:** one migration (`a2c4e6f8b0d3`), two new tables and two nullable columns on
+  `agents`. The page says it is reading its sources for the first time until the first read
+  lands, about half a minute after the worker starts.
+- **The room's MCP tools for skills use the room's own routes.** `kobo_list_skills` answers
+  with the catalogue the Skills section picks from (`id`, `name`, `description`, `team`,
+  `tags`, `sha`), in a room that keeps its own index as well as one whose index is published
+  from a repository; it no longer carries `when_to_use`, `owner` or `version`, which the room's
+  copy of the catalogue does not hold. `kobo_set_agent_skills` sends its adds as one commit and
+  one restart, takes `team/id` where two teams publish one id, and answers `refused` for a
+  skill the agent already carries. `kobo_list_agent_skills` is new.
 - **A room with no sign-in takes changes only from this machine or its own pages.** A request
   that changes something and names another site as its origin is answered 403, and only a page
   on this machine may read the room from another origin. The room's own pages, the UI's dev
