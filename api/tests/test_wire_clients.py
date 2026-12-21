@@ -1294,6 +1294,27 @@ def test_bab_discover_waits_longer_than_an_ordinary_call():
     assert seen["timeout"]["read"] < DISCOVER_TIMEOUT_S  # the ordinary call keeps the client's own timeout
 
 
+def test_a_connections_rules_go_to_the_permission_service_alone():
+    """Wire shape: the room writes a connection's tool rules and signing to the permission
+    service on a route of their own, as the room itself. The body carries the two keys and
+    nothing else, a key with nothing to say as null, so the service changes those two and keeps
+    the rest of what it holds for the connection."""
+    import json
+
+    from kobo_api.bab import ROOM_ACTOR, HttpxBabClient
+
+    seen: list[tuple[str, str, dict, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, json.loads(request.content), request.headers["X-Bab-Actor"]))
+        return httpx.Response(200, json={"integration": "github"})
+
+    bab = HttpxBabClient("http://bab.local", "tok", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    sign = {"add_issue_comment": {"body": {"before": "**{agent}**\n\n"}}}
+    bab.put_rules("github", None, sign, ROOM_ACTOR)
+    assert seen == [("PUT", "/integrations/github/rules", {"tool_rules": None, "sign": sign}, "room@kobo")]
+
+
 SOFT_DELETED = (
     "ERROR: (gcloud.iam.service-accounts.describe) PERMISSION_DENIED: Permission "
     "'iam.serviceAccounts.get' denied on resource (or it may not exist)."

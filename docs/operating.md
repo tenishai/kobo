@@ -367,11 +367,30 @@ each key stands alone.
   the connection is saved, and it cannot read back a token it stored earlier. Save the
   connection again under Admin, Integrations before the room names the second gateway; in a
   room that already names both, save it as soon as the room is upgraded.
-  The same save sends the permission service the connection's tool rules: which permissions
-  open which of its tools. An Atlassian connection, or an MCP server connected with one token,
-  that was made before the room sent tool rules is saved again once, so the permission service
-  holds its rules (and, for Atlassian, its email and token); until then the permission service
-  opens none of an Atlassian connection's tools.
+  A save also sends the permission service the connection's tool rules: which permissions
+  open which of its tools. Nothing is saved again for those. Every five minutes the room reads
+  the rules the permission service lists for each connection and writes them again where they
+  are not its own, so an Atlassian connection, or an MCP server connected with one token, that
+  was made before the room sent tool rules gets them on the next pass. Only Atlassian's email
+  and token still need the save above.
+  For a server agentgateway serves, the permission service can also sign what an agent writes.
+  The room sends it what to put in front of a GitHub comment, review and new pull request and
+  of a Jira issue and comment: the agent's name and, on GitHub, its portrait, read from the
+  agent's repository in `github_org`; in Jira a link to the agent's page, built from the
+  room's own address (`sign_in.room_url`, else `mcp.issuer_base_url`, https only; with neither
+  the line carries no link). A connection is signed once the permission service answers those
+  rules back, which the room checks on its five-minute pass. From that pass GitHub's write
+  target opens the vendor's own tools for a comment and a review (Review pull requests) and
+  for a new pull request (Open pull requests), Atlassian's opens a new issue and a comment
+  (Write issues), and the first gateway's `github-write` and `jira-write` handlers leave the
+  grant and allow list of every agent the room writes. A permission service from before it
+  listed rules never answers them, so in front of one nothing opens and the handlers stay; the
+  change arrives on the first pass after it is upgraded, in either order. An agent on its
+  team's own code keeps the handlers. Atlassian connected with a service account's key stays
+  on the first gateway and keeps its handler.
+  The first gateway's `datadog` handler is left out the same way, for agents the room writes,
+  as soon as agentgateway serves Datadog's own server: that server has a tool for each of the
+  handler's reads.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

@@ -6,6 +6,43 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Where the permission service signs what agents write, agents use the vendor's own tools.**
+  In a room that names agentgateway, for a target that gateway serves, the room sends the
+  permission service `spec.sign` for GitHub and for Atlassian connected with an account's email
+  and API token: the agent's portrait, name and a rule in front of a GitHub comment, review and
+  new pull request, the agent's name in front of a new pull request's title and a new issue's
+  summary, and one signature line with a link to the agent's page in front of a Jira
+  description and comment. The wording is the one the first gateway's `github-write` and
+  `jira-write` handlers write. A connection counts as signed once the permission service is
+  known to hold those rules: its listing answers them, or its answer to a write of them does.
+  From then GitHub's write target opens `add_issue_comment` and `pull_request_review_write` at
+  Review pull requests and `create_pull_request` at Open pull requests, and Atlassian's opens
+  `createJiraIssue` and `addOrEditJiraIssueComment` at Write issues. The first gateway's two
+  signing handlers are then no longer granted to an agent the room writes, so an agent holding
+  Review pull requests is offered `add_issue_comment` and not
+  `github-write.comment_on_pull_request` as well: the handler leaves its gateway grant and its
+  allow list on that pass, with one restart. An agent on its team's own code keeps the
+  handlers. Until a connection is signed, and for good in front of a permission service that
+  lists no rules, its target, lanes and grants are the ones a room on the first gateway has.
+  A room whose vendor servers are on the first gateway builds what it built before.
+- **The room keeps the permission service's tool rules and signing current.** The pass that
+  fills in a missing gateway target every five minutes now reads the `tool_rules` and `sign`
+  the permission service lists for each connection and writes them again, alone, where they are
+  not what the room would send (`PUT /integrations/{id}/rules`). A connection made before the
+  room sent rules gets them on the next pass, with no save. The same pass puts a signed
+  connection's target again when its scopes on the gateway are not the ones the room builds
+  now. A permission service that lists neither key is not written to.
+- **Datadog's own server stands in for the first gateway's `datadog` handler.** Where the room
+  serves Datadog's server through the permission service, an agent the room writes is offered
+  that server's tools alone: the handler's four reads (monitors, a metric query, events) each
+  have a tool there. The handler leaves the agent's gateway grant and allow list on the next
+  pass, with one restart. An agent on its team's own code keeps it.
+- **An agent's note about itself says who signs its work, not which tools do.** A new agent is
+  told that the room puts its name on every comment, review, pull request and issue it writes.
+  That holds whichever tools it writes them with.
+
 ## [0.3.116] - 2026-12-20
 
 ### Added

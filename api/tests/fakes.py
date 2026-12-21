@@ -2657,7 +2657,12 @@ class FakeBab:
     `mcp_probes` (never the secret), refuses a token address with "refuse" in
     it as the app would, and answers who the service signed in as. A save
     whose spec says `sign_in: identity` is refused with a credential and
-    forgets one kept before, as the service does."""
+    forgets one kept before, as the service does.
+
+    Rules and signing: the listing answers each row's `tool_rules` and `sign`
+    (null for a row with none), and `put_rules` replaces those two keys of a
+    row's spec and nothing else, recording each call in `rules_puts`. A test
+    sets `lists_rules` False to be a service from before it listed them."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2699,6 +2704,9 @@ class FakeBab:
         # Vendors whose rows the listing answers `credential_kept` for: a service that
         # carries vendors' MCP servers says it of the ones it keeps a credential for.
         self.keeps: set[str] = set()
+        # Whether the listing answers `tool_rules` and `sign`, and every `put_rules` in order.
+        self.lists_rules = True
+        self.rules_puts: list[tuple[str, dict | None, dict | None, str]] = []
         self.amplitude_probes: list[tuple[str, str]] = []
         self.signed_identity = True
         self.mcp_probes: list[dict] = []
@@ -2773,7 +2781,9 @@ class FakeBab:
         # Listed the way the service lists them (0.4.12): a child's repository
         # set rides the row as `repositories`, beside the spec the fake keeps.
         return [{**dict(i), "repositories": list(((i.get("spec") or {}).get("repositories")) or []) or None,
-                 **({"credential_kept": i["integration"] in self.credentials} if i["vendor"] in self.keeps else {})}
+                 **({"credential_kept": i["integration"] in self.credentials} if i["vendor"] in self.keeps else {}),
+                 **({"tool_rules": (i.get("spec") or {}).get("tool_rules"), "sign": (i.get("spec") or {}).get("sign")}
+                    if self.lists_rules else {})}
                 for i in self._integrations]
 
     def catalogue(self, vendor, actor):
@@ -3165,6 +3175,19 @@ class FakeBab:
             models = list(self.BEDROCK_MODELS if vendor == "aws" else self.VERTEX_MODELS)
         provider = "bedrock" if region or any(m.get("via") for m in models) else "vertex_ai"
         return {"integration": integration, "provider": provider, "models": models, "fetched_at": "2026-11-02T12:00:00Z"}
+
+    def put_rules(self, integration, tool_rules, sign, actor):
+        self._guard()
+        row = next((i for i in self._integrations if i["integration"] == integration), None)
+        if row is None:
+            raise ClientError(f"the permission service refused the rules of {integration}: no integration {integration!r}")
+        self.rules_puts.append((integration, tool_rules, sign, actor))
+        spec = {k: v for k, v in (row.get("spec") or {}).items() if k not in ("tool_rules", "sign")}
+        for key, value in (("tool_rules", tool_rules), ("sign", sign)):
+            if value is not None:
+                spec[key] = value
+        row["spec"] = spec
+        return {"integration": integration, "tool_rules": tool_rules, "sign": sign}
 
     def delete_integration(self, integration, actor):
         self._guard()

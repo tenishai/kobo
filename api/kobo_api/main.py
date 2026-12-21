@@ -4092,6 +4092,10 @@ def create_app(
             reprovision=delivery.reprovisioner(session_factory, getattr(clients, "gojira", None)),
         ) if config.bundle_registry else None
     )
+    # Where the permission service carries the room's vendor servers it can sign what
+    # agents write there, and the room's own specs follow (`admin_integrations.signs_writes`).
+    admin_integrations_flow.configure_signing(
+        admin_integrations_flow.signing_for(config, getattr(clients, "liminal_admin", None), session_factory))
     app.state.session_factory = session_factory
     if session_factory is not None:
         room_people.apply_quietly(app)

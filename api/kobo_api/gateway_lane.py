@@ -52,6 +52,19 @@ every agent signs in to with one credential: which permissions open which of
 its tools. It is read off the connection's gateway target and these lanes,
 so the service and the gateway decide a call by one set of facts.
 
+Some of the first gateway's handlers do what a vendor's own server also does,
+and an agent the room writes is offered one of the two, not both. Two exist
+to put an agent's name on what it writes (`SUPERSEDED_HANDLERS`): where the
+permission service signs a vendor's writes instead
+(`admin_integrations.signed_vendors`), the vendor's own tools are open for
+them. One reads what a vendor's own server reads (`REPLACED_HANDLERS`): where
+the room serves that server through the permission service
+(`admin_integrations.carried_vendors`), its tools are the ones offered. Such
+a handler is then in no lane of a room-written agent. It stays managed, so it
+leaves the grant and the allow list of every such agent that held it. An
+agent on its team's own code keeps it: its bundle is its team's to point at
+the vendor's server, not the room's.
+
 Import-light on purpose: it takes the clients bag and the permission-service
 client it is handed, and never imports the app.
 """
@@ -180,6 +193,20 @@ RETIRED_ALLOW: dict[str, str] = {"github.*": "github"}
 # entry under one of these prefixes that no lane earns, on the next sync. "github-mcp." does not
 # match "github.".
 RETIRED_PREFIXES: tuple[str, ...] = ("github.", "jira.")
+
+# The first gateway's handlers that only sign an agent's writes at their vendor (GitHub: comments,
+# reviews, new pull requests; Atlassian: new issues, comments). Where the permission service signs
+# that vendor's writes (`Lanes.signed`), no permission opens the vendor's handler for an agent the
+# room writes: the vendor's own tools do the same work (`admin_integrations.github_write_target_spec`,
+# `admin_integrations.target_spec`).
+SUPERSEDED_HANDLERS: frozenset[str] = frozenset({"github-write", "jira-write"})
+# The first gateway's handlers a vendor's own server replaces: every read they make, the server
+# has a tool for (Datadog's `search_datadog_monitors`, `get_datadog_metric`,
+# `search_datadog_metrics` and `search_datadog_events` for the handler's `monitor_search`,
+# `monitor_get`, `metric_query` and `events`, as the vendor listed them on 2026-12-21). Where the
+# room serves that vendor's server through the permission service (`Lanes.carried`), no
+# permission opens the handler for an agent the room writes. Nothing to do with signing.
+REPLACED_HANDLERS: frozenset[str] = frozenset({"datadog"})
 
 # A card's `labels.audience` for a handler only an agent running its team's own code may hold.
 OWN_CODE = "own-code"
@@ -310,21 +337,36 @@ class Lanes:
     `remembered` is every (kind, value, vendor) a card's lane has named.
     `servers` is the same for every MCP server an admin has connected by its
     address, now or before: the room wrote those lanes itself, so they are
-    managed whether or not the cards were ever read."""
+    managed whether or not the cards were ever read. `signed` names the
+    vendors whose writes the permission service signs
+    (`admin_integrations.signed_vendors`) and `carried` the vendors whose own
+    server the room serves through that service
+    (`admin_integrations.carried_vendors`): such a vendor's handler in
+    `SUPERSEDED_HANDLERS` or in `REPLACED_HANDLERS` opens for no permission
+    of an agent the room writes, and is still managed."""
 
     cards: tuple[HandlerCard, ...] = ()
     known: bool = False
     remembered: frozenset[tuple[str, str, str]] = frozenset()
     servers: frozenset[tuple[str, str, str]] = frozenset()
+    signed: frozenset[str] = frozenset()
+    carried: frozenset[str] = frozenset()
+
+    def _stood_in_for(self, card: HandlerCard) -> bool:
+        """Whether the vendor's own server does this handler's work in this room."""
+        return ((card.name in SUPERSEDED_HANDLERS and card.vendor in self.signed)
+                or (card.name in REPLACED_HANDLERS and card.vendor in self.carried))
 
     def lane_for(self, vendor: str, permission: str, *, own_code: bool = False) -> Lane | None:
         """The lane one active grant earns: the room's target lane for it, and
         every handler with a tool the permission opens, with the scopes those
         tools need. `own_code` admits the handlers kept to agents that run
-        their team's own code. None for a permission that opens nothing."""
+        their team's own code, and keeps the handlers a vendor's own server
+        stands in for (`_stood_in_for`), which only an agent the room writes
+        gives up. None for a permission that opens nothing."""
         parts = [lane] if (lane := _target_lane(vendor, permission)) is not None else []
         for card in self.cards:
-            if card.vendor != vendor or (card.own_code and not own_code):
+            if card.vendor != vendor or (card.own_code and not own_code) or (not own_code and self._stood_in_for(card)):
                 continue
             if opened := card.opened_by(permission):
                 parts.append(Lane(scopes=tuple(sorted({t.scope for t in opened if t.scope})), handlers=(card.name,),
@@ -344,7 +386,8 @@ class Lanes:
         tooled = TARGET_TOOLED.get(vendor)
         if _target_lane(vendor, permission) is not None and (tooled is None or permission in tooled):
             return True
-        return any(card.vendor == vendor and not card.own_code and card.opened_by(permission) for card in self.cards)
+        return any(card.vendor == vendor and not card.own_code and not self._stood_in_for(card)
+                   and card.opened_by(permission) for card in self.cards)
 
     def parts(self) -> frozenset[tuple[str, str, str]]:
         """(kind, value, vendor) for every scope, handler and allow pattern
@@ -504,8 +547,20 @@ def current(session: Session | None, clients, *, refresh: bool = False) -> Lanes
     remembered = frozenset(part for part in kept if not part[2].startswith(SERVER_PREFIX))
     servers = frozenset((kind, value, vendor[len(SERVER_PREFIX):]) for kind, value, vendor in kept
                         if vendor.startswith(SERVER_PREFIX))
+    signed, carried = _vendors_served(session)
     return Lanes(cards=parse_cards(raw) if raw is not None else (), known=raw is not None, remembered=remembered,
-                 servers=servers)
+                 servers=servers, signed=signed, carried=carried)
+
+
+def _vendors_served(session: Session | None) -> tuple[frozenset[str], frozenset[str]]:
+    """The vendors whose writes the permission service signs in this room now,
+    and the ones whose own server the room serves through it. Imported here,
+    not at module top, to keep this module import-light."""
+    if session is None:
+        return frozenset(), frozenset()
+    from .admin_integrations import carried_vendors, signed_vendors
+
+    return signed_vendors(session), carried_vendors(session)
 
 
 def remember(session: Session, clients, lanes: Lanes) -> None:
@@ -948,9 +1003,11 @@ __all__ = [
     "MCP_VENDOR",
     "MCP_WRITE",
     "OWN_CODE",
+    "REPLACED_HANDLERS",
     "RETIRED_HANDLERS",
     "RETIRED_PREFIXES",
     "RISKS",
+    "SUPERSEDED_HANDLERS",
     "TARGET_LANES",
     "TARGET_PERMISSION_LANES",
     "TARGET_TOOLED",

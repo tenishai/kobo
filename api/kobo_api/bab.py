@@ -83,6 +83,7 @@ class BabClient(Protocol):
                   client_secret: str | None = None) -> dict: ...
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
+    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
     def delete_agent(self, agent: str, actor: str) -> dict: ...
     def talks_to(self, agent: str, actor: str) -> list[str]: ...
@@ -310,6 +311,17 @@ class HttpxBabClient:
         if credential is not None:
             body["credential"] = credential
         return self._call("PUT", f"/integrations/{integration}", actor, json=body, what=f"connecting {integration}")
+
+    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict:
+        """Replace the two keys of a connection's spec the service decides and
+        signs a carried call by: `tool_rules` (which permissions open which
+        tools) and `sign` (what it puts in front of an agent's words); None
+        takes a key away. Everything else the service holds for the
+        connection stays, a kept credential included, and none is sent. The
+        room may call it as itself (`ROOM_ACTOR`): it is how the reconcile
+        pass keeps the two current (`admin_integrations.reconcile_targets`)."""
+        return self._call("PUT", f"/integrations/{integration}/rules", actor,
+                          json={"tool_rules": tool_rules, "sign": sign}, what=f"the rules of {integration}")
 
     def org_accounts(self, integration: str, actor: str) -> list[dict]:
         return self._call("GET", f"/integrations/{integration}/accounts", actor,

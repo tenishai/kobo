@@ -1,8 +1,8 @@
 ---
 card: arch-card:kobo-platform-clients
-updated: 2026-12-20
+updated: 2026-12-21
 anchor: api/kobo_api/clients.py sha=95d661f1da5ce17f5668ef892c9fd458d833bf80
-anchor: api/tests/fakes.py sha=699f90ac6f1e4e605cf886b7fe820ca18ee1f86d
+anchor: api/tests/fakes.py sha=4aab65961ff4d611f5c94438b4cc56391cc63bd6
 ---
 # platform-clients — one Protocol per outside system, one real impl, one fake
 
@@ -61,3 +61,4 @@ API: `Clients.real(config)`; `cabal_enabled(config)`; `installation_token_provid
 - 2026-12-19: `KubectlCLI.annotate_pods(namespace, selector, annotations)` stamps the pods a selector matches; a changed annotation makes the kubelet refresh a pod's mounted Secrets at once (the agentgateway driver stamps the gateway's pods after it writes their file, `agentgateway_admin.GatewayFile`). `Clients` builds the sero client with `FileIdentityTokenProvider(config.sero_token_file)` when that setting names a file: a cluster token, for a room with no cloud identity to sign in to the secrets service with. Two more clients are built from settings and have no Protocol here yet: `agentgateway_admin.AgentGatewayAdmin` (the tool gateway's rules and targets, in the liminal admin client's shape) and `agentgateway_models.AgentGatewayModels` (the model gateway's keys, models and spend, in the LiteLLM client's shape).
 - 2026-12-20: four more `KubectlCLI` calls, used by `kobo_api.agentgateway_resources` to configure an agentgateway its controller runs: `raw(path)` (`kubectl get --raw`, the cluster's token issuer and signing keys), `apply_objects(objects)` (one apply of a List, each object in the namespace it names), `names_labelled(namespace, resource, selector)` and `delete_named(namespace, resource, names)` (the room prunes only objects that carry its own labels). Not on the Protocol: the gateway writer is the only caller.
 - 2026-12-20: `FakeBab.keeps` names the vendors whose rows the fake's listing answers `credential_kept` for (true once a `put_integration` carried a credential for the row), as a permission service that carries the vendors' MCP servers does. `admin_integrations._keep_basic_credential` reads that answer before it hands an Atlassian connection's email and API token over with `put_integration(..., credential={"email", "token"})`; a service that gives no answer for the row is sent no credential.
+- 2026-12-21: `BabClient.put_rules(integration, tool_rules, sign, actor)` (`PUT /integrations/{id}/rules`) replaces the two keys of a connection's spec the service decides and signs a carried call by, and nothing else: no credential is sent and a kept one stays. `admin_integrations.reconcile_targets` calls it as `ROOM_ACTOR` for a connection whose listed `tool_rules` or `sign` are not the room's. `FakeBab`'s listing answers both keys for every row (null for none), `put_rules` records each call in `rules_puts`, and `lists_rules = False` makes the fake a service from before it listed them.
