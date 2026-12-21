@@ -787,7 +787,10 @@ def register(mcp: FastMCP, app: Any) -> None:
         """What `agent` did outside the room over the last `days` (1 to
         90): the Activity tab, from chat. `calls` is every tool call the
         gateway let through or refused, newest first, with the tool, the
-        outcome and why a refusal was refused. `leases` is every credential
+        `connection` it ran on where known, the `outcome` (`ok`, `error`,
+        or `denied` for a refusal) and in `detail` why it ended that way.
+        `args_kept` false marks a call whose arguments were not recorded:
+        `args` is then the operation at most. `leases` is every credential
         it borrowed and the task it named. Each list is cut to `limit` (at
         most 200) and `*_total` says how many there were. A list the room
         cannot read comes back empty with `*_available` false and a note

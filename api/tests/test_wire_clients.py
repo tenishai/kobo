@@ -1339,6 +1339,42 @@ def test_the_tools_the_permission_service_serves_are_read_as_cards_and_no_route_
     assert seen == [("GET", "/tools/cards", "tok", "room@kobo")] * 4
 
 
+def test_an_agents_tool_calls_and_its_last_one_are_read_from_the_permission_service():
+    """Wire shape (bab 0.4.45): the calls the permission service recorded for an agent are
+    its `tool.called` events, `GET /events` with the kind, the agent, the window's start and a
+    limit, newest first by the service's default, so no order is sent and an older service is
+    asked what it always was. The newest alone is `GET /agents/{agent}/last-call`. Both go with
+    the console token, as the room itself, and an instant comes back with its `Z`. No call
+    recorded is the service's 404, and so is a service with no such route: both are None. Any
+    other refusal is raised, so it is never read as "no call"."""
+    from kobo_api.bab import ROOM_ACTOR, TOOL_CALLED, HttpxBabClient
+
+    event = {"id": 7, "at": "2026-12-20T10:01:00", "kind": "tool.called", "actor": "agent:clio",
+             "detail": {"agent": "clio", "via": "proxy", "integration": "github", "tool": "create_issue", "outcome": "ok", "ms": 840}}
+    last = {"agent": "clio", "at": "2026-12-20T10:01:00", "via": "proxy", "toolset": None, "integration": "github",
+            "tool": "create_issue", "outcome": "ok"}
+    answers = [httpx.Response(200, json={"events": [event]}), httpx.Response(200, json=last),
+               httpx.Response(404, json={"detail": "clio has made no tool call"}), httpx.Response(404, json={"detail": "Not Found"}),
+               httpx.Response(503, json={"detail": "starting"})]
+    seen: list[tuple[str, str, dict, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, dict(request.url.params),
+                     request.headers["X-Bab-Console-Token"], request.headers["X-Bab-Actor"]))
+        return answers[len(seen) - 1]
+
+    bab = HttpxBabClient("http://bab.local", "tok", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    since = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+    assert bab.events(since, None, [TOOL_CALLED], "clio", 500, ROOM_ACTOR) == [{**event, "at": "2026-12-20T10:01:00Z"}]
+    assert bab.last_call("clio", ROOM_ACTOR) == {**last, "at": "2026-12-20T10:01:00Z"}
+    assert [bab.last_call("clio", ROOM_ACTOR) for _ in range(2)] == [None, None]
+    with pytest.raises(ClientError, match="starting"):
+        bab.last_call("clio", ROOM_ACTOR)
+    assert seen[0] == ("GET", "/events", {"kind": "tool.called", "agent": "clio", "since": "2026-12-13T10:00:00+00:00",
+                                         "limit": "500"}, "tok", "room@kobo")
+    assert seen[1:] == [("GET", "/agents/clio/last-call", {}, "tok", "room@kobo")] * 4
+
+
 SOFT_DELETED = (
     "ERROR: (gcloud.iam.service-accounts.describe) PERMISSION_DENIED: Permission "
     "'iam.serviceAccounts.get' denied on resource (or it may not exist)."

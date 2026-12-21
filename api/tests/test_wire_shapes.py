@@ -2073,6 +2073,67 @@ def test_a_connected_agents_page_claims_nothing_it_could_not_see(
     assert called["gateway"] == ("ok", "Reaching the tool gateway.")
 
 
+def test_a_connected_agents_last_call_is_the_newer_of_the_two_gateways(
+    session_factory__api_slack, config__api_slack, monkeypatch
+):
+    """Wire shape (bab 0.4.45): a call through the room's second gateway is
+    recorded by the permission service, so "last used a tool" asks that service
+    for the agent's newest call, one question and never a read of its events,
+    and says the newer of that and the first gateway's newest audited call. An
+    older permission service has no such answer, and the line is the first
+    gateway's as before. A service that does not answer is not "no call"."""
+    from kobo_api.gateway_pair import GatewayPair
+    from kobo_api.kinds import RUN_MODE_HTTP
+    from kobo_api.timefmt import rfc3339
+
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "op-token")
+    gateway_config = config__api_slack.model_copy(update={
+        "cabal_url": "http://switchboard.internal",
+        "agent_endpoint_template": "http://agent-{name}.internal",
+        "liminal_url": "http://gateway.internal/mcp",
+    })
+    contract = (
+        f"name: clio\nsecrets_from:\n  - {AGENT_NAME}-cabal\n"
+        "env:\n  KOBO_SWITCHBOARD_URL: http://switchboard.internal\n  KOBO_GATEWAY_URL: http://gateway.internal/mcp\n"
+    )
+    client = _make_client__api_slack(
+        session_factory__api_slack, gateway_config, github=FakeGitHub(repo_files={"gojira.yaml": contract}), kubectl=FakeKubectl()
+    )
+    _seed_agent__api_slack(session_factory__api_slack, gateway_config)
+    _connected__api_slack(session_factory__api_slack, run_mode=RUN_MODE_HTTP)
+    bab = FakeBab()
+    servers = _recorded_calls(bab)
+
+    def line(first_rows, *, alone: bool = False) -> tuple[str, str, str | None]:
+        first = FakeAudit(first_rows)
+        client.app.state.clients.liminal_admin = servers if alone else GatewayPair(first, servers, is_server=lambda spec: True)
+        check = {c["id"]: c for c in client.get(f"/api/agents/{AGENT_NAME}/checks").json()["checks"]}["gateway"]
+        return check["state"], check["line"], check["at"]
+
+    def stamp(ts: float) -> str:
+        return rfc3339(datetime.fromtimestamp(ts, UTC))
+
+    now = time.time()
+    grant = {"ts": now - 7200, "action": "grant", "persona": AGENT_NAME, "detail": {}}
+    an_hour_ago = {"ts": float(int(now - 3600)), "action": "access_allow", "persona": AGENT_NAME, "detail": {}}
+    idle = ("idle", "Set up to reach the tool gateway. No call from it in the last 7 days.", None)
+    assert line([grant]) == idle and line([], alone=True) == idle, "an older permission service"
+    assert line([grant, an_hour_ago]) == ("ok", "Reaching the tool gateway.", stamp(an_hour_ago["ts"]))
+
+    recorded = _tool_called(bab, AGENT_NAME, 5, via="proxy", integration="github", tool="get_file_contents", outcome="ok", ms=30)
+    bab.events = lambda *a, **k: pytest.fail("the last call is asked for alone, not read from the events")
+    assert line([grant, an_hour_ago]) == ("ok", "Reaching the tool gateway.", stamp(recorded))
+    assert line([], alone=True) == ("ok", "Reaching the tool gateway.", stamp(recorded))
+    just_now = {"ts": float(int(now - 60)), "action": "access_deny", "persona": AGENT_NAME, "detail": {}}
+    assert line([grant, just_now]) == ("ok", "Reaching the tool gateway.", stamp(just_now["ts"]))
+    assert bab.last_call_asks == [AGENT_NAME] * 6, "one question each time the page asks"
+
+    bab.error = "the permission service is unreachable: ConnectError"
+    assert line([grant]) == ("ok", "Set up to reach the tool gateway.", None)
+    assert line([], alone=True) == ("ok", "Set up to reach the tool gateway.", None)
+    assert line([grant, just_now]) == ("ok", "Reaching the tool gateway.", stamp(just_now["ts"]))
+
+
 def test_a_connected_agents_page_says_whether_chat_can_reach_it(
     session_factory__api_slack, config__api_slack, monkeypatch
 ):
@@ -3656,10 +3717,94 @@ def test_activity_shapes_calls_and_refusals_for_the_table(session_factory__web_l
     assert body["available"] is True and fake.asked == [(AGENT_NAME__web_learnings, 500)]
     assert [r["outcome"] for r in body["rows"]] == ["ok", "denied"], "grants are not activity"
     call, deny = body["rows"]
-    assert call == {"ts": 1700000000.0, "handler": "aws", "tool": "aws.call", "outcome": "ok", "args": "action=DescribeInstances service=ec2", "ms": 412, "detail": ""}
+    assert call == {"ts": 1700000000.0, "handler": "aws", "tool": "aws.call", "outcome": "ok", "args": "action=DescribeInstances service=ec2",
+                    "ms": 412, "detail": "", "connection": None, "args_kept": True}
     assert deny["tool"] == "github.read_file" and deny["detail"] == "needs github:read" and deny["ms"] is None
     # No switchboard in this room: said, not shown as nothing.
     assert "messages to this agent are not listed" in body["note"]
+
+
+def _recorded_calls(bab, kubectl=None):
+    """agentgateway's admin client, asking `bab` for an agent's calls the way the room wires it."""
+    from kobo_api.agentgateway_admin import AgentGatewayAdmin, GatewayFile
+    from kobo_api.bab import ROOM_ACTOR, TOOL_CALLED
+
+    return AgentGatewayAdmin(
+        GatewayFile(kubectl or FakeKubectl(), "agentgateway", carrier="http://bab.internal"),
+        calls=lambda agent, since, limit: bab.events(since, None, [TOOL_CALLED], agent, limit, ROOM_ACTOR),
+        last_call=lambda agent: bab.last_call(agent, ROOM_ACTOR),
+    )
+
+
+def _tool_called(bab, agent, minutes_ago, **detail) -> float:
+    """Append one `tool.called` event to the fake service, `minutes_ago` back, and
+    answer its time in seconds since the epoch."""
+    at = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).replace(microsecond=0)
+    bab._events.append({"id": len(bab._events) + 1, "at": at.replace(tzinfo=None).isoformat(), "kind": "tool.called",
+                        "actor": f"agent:{agent}", "detail": {"agent": agent, **detail}})
+    return at.timestamp()
+
+
+def test_activity_lists_the_calls_the_permission_service_recorded_and_says_how_each_ended(
+    session_factory__web_learnings, config__web_learnings
+):
+    """Wire shape (bab 0.4.45): a call through the room's second gateway is
+    recorded by the permission service, and Activity lists it beside the first
+    gateway's rows, newest first: the tool by the name the agent calls it, the
+    connection it ran on, and how it ended in words written once on the server
+    (`agentgateway_admin.CALL_ENDINGS`). A refusal counts as `denied` and any
+    other bad ending as `error`, the two the page already counts. Arguments
+    are never recorded, and the row says so (`args_kept`); the operation stands
+    in their place where the record names one. The first gateway's rows read
+    as they did. An older permission service lists no such call and the answer
+    is what it was. The room's MCP server answers what the route answers. A
+    permission service that does not answer is named, never shown as an empty
+    list: beside the first gateway's rows nothing is lost, and alone the page
+    says what it could not read."""
+    from kobo_api.gateway_pair import GatewayPair
+
+    name = AGENT_NAME__web_learnings
+    client = _make_client__web_learnings(session_factory__web_learnings, config__web_learnings)
+    _seed_agent__web_learnings(session_factory__web_learnings, config__web_learnings)
+    client.app.state.clients.liminal_admin = FakeAudit(ROWS)
+    before = client.get(f"/api/agents/{name}/activity?days=30").json()
+
+    bab = FakeBab()
+    client.app.state.clients.liminal_admin = GatewayPair(FakeAudit(ROWS), _recorded_calls(bab), is_server=lambda spec: True)
+    assert client.get(f"/api/agents/{name}/activity?days=30").json() == before, "an older permission service"
+
+    own = _tool_called(bab, name, 9, via="tools", toolset="aws", integration="aws-prod", tool="call",
+                       operation="ec2:DescribeInstances", outcome="ok", ms=212)
+    carried = _tool_called(bab, name, 8, via="proxy", integration="github", tool="create_issue", outcome="ok", ms=840)
+    for minutes_ago, ending in ((7, "refused"), (6, "denied"), (5, "invalid"), (4, "failed"), (3, "busy"), (2, "error")):
+        _tool_called(bab, name, minutes_ago, via="tools", toolset="aws", integration="aws-prod", tool="call", outcome=ending, ms=5)
+
+    body = client.get(f"/api/agents/{name}/activity?days=30").json()
+    rows = body["rows"]
+    assert body["available"] is True and len(rows) == 10
+    assert [r["ts"] for r in rows] == sorted((r["ts"] for r in rows), reverse=True)
+    assert rows[8:] == before["rows"], "the first gateway's rows, as they read before"
+    assert rows[7] == {"ts": own, "handler": "aws", "tool": "aws.call", "outcome": "ok", "args": "ec2:DescribeInstances",
+                       "ms": 212, "detail": "", "connection": "aws-prod", "args_kept": False}
+    assert rows[6] == {"ts": carried, "handler": "github-mcp", "tool": "github-mcp.create_issue", "outcome": "ok", "args": "",
+                       "ms": 840, "detail": "", "connection": "github", "args_kept": False}
+    assert [(r["outcome"], r["detail"]) for r in rows[:6]] == [
+        ("error", "The tool returned an error"), ("error", "The service was busy"), ("error", "Could not be completed"),
+        ("error", "The call was not valid"), ("denied", "Refused by the service"), ("denied", "Refused by the room's rules"),
+    ]
+
+    client.app.state.config = client.app.state.config.model_copy(update={"mcp": MCPConfig(
+        allow_without_iap=True, oauth_client_id="cid", workspace_domain="example.com",
+        issuer_base_url="https://room.example.com")})
+    told = _call_tool(build_mcp_server(client.app), "kobo_agent_activity", _ctx_for("sam@example.com"), agent=name, days=30, limit=200)
+    assert (told["calls_available"], told["calls_total"], told["calls"]) == (True, 10, rows)
+
+    bab.error = "the permission service is unreachable: ConnectError"
+    assert client.get(f"/api/agents/{name}/activity?days=30").json() == before, "the first gateway's rows stand"
+    client.app.state.clients.liminal_admin = _recorded_calls(bab)
+    unread = client.get(f"/api/agents/{name}/activity?days=30").json()
+    # No switchboard in this room either, so nothing at all could be read.
+    assert unread == {"available": False, "note": "the permission service is unreachable: ConnectError", "rows": []}
 
 
 def test_activity_lists_the_messages_an_agent_was_sent_and_sent(config__web_learnings, monkeypatch):

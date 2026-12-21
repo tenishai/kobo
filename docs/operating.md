@@ -471,6 +471,21 @@ each key stands alone.
   The first gateway's `datadog` handler is left out the same way, for agents the room writes,
   as soon as agentgateway serves Datadog's own server: that server has a tool for each of the
   handler's reads.
+  What an agent did is read from both. The first gateway keeps an audit of its own. A call
+  through agentgateway passes through the permission service, which records each one from
+  0.4.45: the tool, the connection, how it ended and how long it took, never the call's
+  arguments or its answer. An agent's Activity lists those calls beside the first gateway's
+  rows, newest first, each with the connection it ran on and how it ended in words, and a
+  connected agent's "last used a tool" line asks the permission service for the newest call
+  alone and says the newer of the two. A tool the permission service serves is named as it
+  was (`aws.call`); a call carried to a vendor's server is named after the connection's first
+  target (`github-mcp.create_issue`), because the record names the connection and not which
+  of its two targets the call came through. A room that names agentgateway alone lists what
+  the permission service recorded. In front of an older permission service nothing changes:
+  Activity and that line show what the first gateway saw. If the permission service does not
+  answer, the first gateway's rows are still listed and the room's log says what was missed.
+  With no row to list, and in a room that names agentgateway alone, Activity says the
+  permission service's record could not be read, and the last-call line claims nothing.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

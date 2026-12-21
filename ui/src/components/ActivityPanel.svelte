@@ -6,6 +6,8 @@
   // folded), an errors-only switch, and 25 rows at a time (#300). Rows are
   // newest first whatever the gateway returned, and a row opens on click to
   // show the whole call: its arguments wrapped, and what happened (#308).
+  // A call says the connection it ran on where the record names one, and how
+  // it ended in the server's words (`detail`): nothing here words an outcome.
   import { createQuery } from "@tanstack/svelte-query";
   import type { AgentActivityRow } from "../lib/api";
   import { activityQuery, agentLeasesQuery, whoamiQuery } from "../lib/queries";
@@ -94,6 +96,8 @@
     return new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   }
   const TONE: Record<string, "on" | "warn" | "fail"> = { ok: "on", error: "warn", denied: "fail" };
+  // Said in place of the arguments of a call whose record keeps none.
+  const NOT_KEPT = "Arguments are not recorded for this call.";
 </script>
 
 <section class="panel" aria-labelledby="activity-heading">
@@ -173,7 +177,10 @@
                         <span class="row__chev" aria-hidden="true">{isOpenRow ? "▾" : "▸"}</span>{when(r.ts)}
                       </button>
                     </td>
-                    <td><span class="tool">{r.tool || r.handler}</span></td>
+                    <td>
+                      <span class="tool">{r.tool || r.handler}</span>
+                      {#if r.connection}<span class="quiet detail">on {r.connection}</span>{/if}
+                    </td>
                     <td>
                       <span class="status status--{TONE[r.outcome] ?? "warn"}" title={r.detail}><span class="status__dot" aria-hidden="true"></span>{r.outcome}</span>
                       {#if r.detail && !isOpenRow}<span class="quiet detail">{r.detail}</span>{/if}
@@ -184,7 +191,9 @@
                   {#if isOpenRow}
                     <tr class="row--details" class:row--problem={r.outcome !== "ok"}>
                       <td colspan="5">
-                        {#if r.handler !== "messages"}<pre class="args-full">{r.args || "(no arguments)"}</pre>{/if}
+                        {#if r.handler !== "messages"}
+                          <pre class="args-full">{r.args || (r.args_kept === false ? NOT_KEPT : "(no arguments)")}</pre>
+                        {/if}
                         {#if r.detail}<p class="detail-full">{r.detail}</p>{/if}
                       </td>
                     </tr>
