@@ -137,6 +137,16 @@ room in front of a permission service that lists no rules stays. The room is
 told once, at boot, whether and where the service carries
 (`configure_signing`). A room whose vendor servers are on the first gateway
 is told nothing, and builds what it always built.
+
+The permission service can also serve tools itself, as MCP servers of its
+own (`BabClient.tool_cards`: one card per toolset, in the shape of a gateway
+handler's card, with the path it answers on). Such a toolset is a target too,
+built from its card and nothing else (`service_target_spec`), on the gateway
+that reaches servers through the service, under the toolset's own name. The
+pass owes it while a connection of the card's vendor is applied, keeps its
+scopes the card's, and takes it away when the service lists the card no more
+(`reconcile_targets`). The first gateway has a handler of the same name, so
+it is never given one.
 """
 
 from __future__ import annotations
@@ -170,7 +180,12 @@ from . import bab as bab_mod
 from .agent_env import require_our_branch
 from .clients import ClientError, Clients, GitHubClient
 from .config import SHARED_GROUP, Config
-from .liminal_admin import TargetNotFound, older_target_spec, targets_unsupported
+from .liminal_admin import (
+    SERVICE_PATH,
+    TargetNotFound,
+    older_target_spec,
+    targets_unsupported,
+)
 from .models import AdminIntegration
 
 log = logging.getLogger(__name__)
@@ -469,12 +484,15 @@ class Signing:
     the pass and a process that saves a connection give one answer).
     `github_org` is the organization the agents' repositories are in, for the
     portrait; `room_url` the room's own https address, for the link to an
-    agent's page. Either may be empty."""
+    agent's page. Either may be empty. `carrier` is the permission service's
+    own address, which a toolset it serves itself is reached under
+    (`service_target_spec`)."""
 
     carries: Callable[[str], bool]
     github_org: str = ""
     room_url: str = ""
     confirmed: Callable[[], dict[str, Any]] = _none_confirmed
+    carrier: str = ""
 
 
 _signing: Signing | None = None
@@ -518,7 +536,8 @@ def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
     room_url = (config.sign_in.room_url if config.sign_in_enabled else "") or config.mcp.issuer_base_url
     room_url = room_url.strip().rstrip("/")
     return Signing(carries=serves, github_org=config.github_org.strip(),
-                   room_url=room_url if room_url.startswith("https://") else "", confirmed=confirmed)
+                   room_url=room_url if room_url.startswith("https://") else "", confirmed=confirmed,
+                   carrier=config.bab_url.strip().rstrip("/"))
 
 
 def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> None:
@@ -1174,11 +1193,15 @@ def carried_target(spec: dict[str, Any]) -> bool:
     - GitHub, both targets: the catalog fetch mints from the room's App;
     - Atlassian by an account's email and API token (`BASIC_AUTH`): the basic
       scheme, behind the scope Atlassian's lane names. The service keeps that
-      pair (`_keep_basic_credential`).
+      pair (`_keep_basic_credential`);
+    - a toolset the service serves itself (`service_target_spec`): the spec
+      names the path the service answers on.
 
     Every other target is the first gateway's own. That is any other token
     vendor's, whose token only that gateway holds, and Atlassian connected
     with a service account's key, which the service does not keep."""
+    if spec.get(SERVICE_PATH):
+        return True
     provider = str(spec.get("catalog_token_provider") or "")
     if provider.startswith(LEASE_CATALOG_PREFIX) or provider == GITHUB_MCP_CATALOG_PROVIDER:
         return True
@@ -1186,6 +1209,32 @@ def carried_target(spec: dict[str, Any]) -> bool:
         return True
     return (spec.get("auth_scheme") == "basic"
             and spec.get("required_scope") == gateway_lane.TARGET_LANES[ATLASSIAN_VENDOR].scopes[0])
+
+
+def service_target_spec(card: dict[str, Any]) -> dict[str, Any] | None:
+    """The target for a toolset the permission service serves itself, from the
+    service's card for it (`BabClient.tool_cards`: `{"name", "path", "card"}`).
+    The toolset is an MCP server at `path` under the service's own address;
+    the gateway in front passes the agent's token on to it, and the service
+    needs nothing else from the gateway. Every tool sits behind the card's
+    `required_scope`, except a tool that names a scope of its own, which goes
+    to `tool_scopes`: what the first gateway reads off its handler's card, so
+    a permission opens the same tools on either side.
+
+    None for a card that names no path under the service's address, and in a
+    room that was told nothing (`configure_signing`): only a gateway that
+    reaches servers through the service can reach this one."""
+    path, body = card.get("path"), card.get("card")
+    # The path is added to the service's address as written, so it has to start one.
+    if _signing is None or not isinstance(path, str) or not path.startswith("/") or not isinstance(body, dict):
+        return None
+    scope = body.get("required_scope") if isinstance(body.get("required_scope"), str) else None
+    own = {
+        tool["name"]: tool["required_scope"] for tool in body.get("tools") or []
+        if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+        and isinstance(tool.get("required_scope"), str) and tool["required_scope"] != scope
+    }
+    return {"url": f"{_signing.carrier}{path}", SERVICE_PATH: path, "required_scope": scope, "tool_scopes": own}
 
 
 def service_carries(name: str, spec: dict[str, Any]) -> bool:
@@ -1697,9 +1746,13 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
     (`_reconcile_rules`), so the service signs before a tool it signs opens.
     A connection that is not signed keeps its target as it is. Best effort:
     one row's refusal never stops the rest, and no admin plane means no
-    target to put."""
+    target to put.
+
+    The toolsets the permission service serves itself come last
+    (`_reconcile_service_targets`); `removed` counts the targets of theirs
+    the pass took away."""
     admin = _admin(clients)
-    counts = {"put": 0, "present": 0, "failed": 0, "rules": 0}
+    counts = {"put": 0, "present": 0, "failed": 0, "rules": 0, "removed": 0}
     _reconcile_rules(session, clients, counts)
     if admin is None:
         return counts
@@ -1735,7 +1788,96 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
                 log.info("the %s target of connection %s was put again with the scopes the room builds now", name, row.id)
             else:
                 log.warning("the gateway lacked the %s target of connection %s; put it back", name, row.id)
+    _reconcile_service_targets(session, clients, admin, live, counts)
     return counts
+
+
+def _reconcile_service_targets(session: Session, clients: Clients | None, admin, live: dict[str, dict[str, Any]],
+                               counts: dict[str, int]) -> None:
+    """The second half of `reconcile_targets`: the toolsets the permission
+    service serves itself (`BabClient.tool_cards`), each a target built from
+    its card (`service_target_spec`). `live` is what the gateway serves now.
+
+    A card's target is owed when the gateway that reaches servers through the
+    service is where it is served (`service_carries`) and a connection of the
+    card's vendor is applied: with none, no agent holds a permission the
+    toolset could act on. An owed target the gateway lacks is put. One it
+    holds is put again when the card now says other scopes or another path:
+    these targets are the card's and nobody else's, so the room keeps them
+    the card's. A target that names a service path and that no card names any
+    more is taken away, and the first gateway's handler of that name is the
+    one agents are granted again (`gateway_pair.GatewayPair`).
+
+    While the gateway serves any such target, a room with two gateways has the
+    first one's grants let go of the handlers of those names
+    (`gateway_pair.GatewayPair.let_go`), so an agent is offered each tool
+    once. It is asked on every pass and writes only a grant that still names
+    one.
+
+    A room that was told nothing asks nothing here. Cards that cannot be read
+    change nothing: an unanswered question is not "no cards"."""
+    bab = _bab(clients)
+    if bab is None or _signing is None:
+        return
+    try:
+        cards = bab.tool_cards(bab_mod.ROOM_ACTOR)
+    except ClientError as exc:
+        log.warning("the permission service's tool cards could not be read for the reconcile pass: %s", exc)
+        return
+    connected = {_lane_vendor(row) for row in admin_store.list_integrations(session)
+                 if row.state == admin_store.STATE_APPLIED}
+    named: set[str] = set()
+    serving = any(SERVICE_PATH in held for held in live.values())
+    for card in cards:
+        name, spec = card.get("name"), service_target_spec(card)
+        if not isinstance(name, str) or not name or spec is None:
+            continue
+        named.add(name)
+        labels = card["card"].get("labels")
+        vendor = labels.get("vendor") if isinstance(labels, dict) else None
+        if vendor not in connected or not service_carries(name, spec):
+            continue
+        held = live.get(name)
+        if held is not None and SERVICE_PATH not in held:
+            # A connection's target of the same name: a connect decides it, not a card.
+            log.warning("the %s tools the permission service serves have no target: a connection's target has that name", name)
+            counts["failed"] += 1
+            continue
+        if held is not None and _scopes(held) == _scopes(spec) and held.get(SERVICE_PATH) == spec[SERVICE_PATH]:
+            counts["present"] += 1
+            continue
+        try:
+            admin.put_target(name, spec)
+        except ClientError as exc:
+            counts["failed"] += 1
+            log.warning("the gateway refused the %s target for the tools the permission service serves: %s", name, exc)
+            continue
+        counts["put"] += 1
+        serving = True
+        log.info("the %s tools the permission service serves are a target on the gateway, as their card says now", name)
+    for name, held in live.items():
+        if SERVICE_PATH not in held or name in named:
+            continue
+        try:
+            admin.delete_target(name)
+        except TargetNotFound:
+            continue
+        except ClientError as exc:
+            counts["failed"] += 1
+            log.warning("the gateway kept the %s target, which the permission service serves no more: %s", name, exc)
+            continue
+        counts["removed"] += 1
+        log.info("the permission service serves the %s tools no more; their target was taken off the gateway", name)
+    let_go = getattr(admin, "let_go", None)
+    if serving and let_go is not None:
+        try:
+            agents = let_go()
+        except ClientError as exc:
+            counts["failed"] += 1
+            log.warning("the first gateway's grants could not be read to take the permission service's tools off them: %s", exc)
+            return
+        if agents:
+            log.info("the first gateway's grants for %s no longer name the tools the permission service serves", ", ".join(agents))
 
 
 PR_SENTENCE = "; pull request open on the gateway:"

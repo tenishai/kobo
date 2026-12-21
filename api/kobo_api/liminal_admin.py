@@ -60,6 +60,11 @@ def targets_unsupported(exc: BaseException) -> bool:
     return "does not take targets yet" in str(exc)
 
 
+# A target's spec key for a toolset the permission service serves itself as an MCP server: the
+# path it answers on, under the service's own address (`admin_integrations.service_target_spec`).
+# Only a gateway that reaches servers through the permission service is given such a target.
+SERVICE_PATH = "service_path"
+
 # How a gateway that predates `url` on a target (tenishai/liminal#279) names an MCP server: a base
 # address its client adds this ending to. Only an address that ends in it can be said that way.
 OLDER_ADDRESS_ENDING = "/mcp"
@@ -311,6 +316,6 @@ def build_liminal_admin(config, cabal: CabalClient | None) -> LiminalAdminClient
 
 
 __all__ = [
-    "ADMIN_SCOPE", "CARDS_UNSUPPORTED", "ISSUER", "ROOM_PERSONA", "TARGETS_UNSUPPORTED", "CabalError", "GatewayGrant", "HttpxLiminalAdminClient",
-    "LiminalAdminClient", "RoomAdminToken", "TargetNotFound", "build_liminal_admin", "targets_unsupported",
+    "ADMIN_SCOPE", "CARDS_UNSUPPORTED", "ISSUER", "ROOM_PERSONA", "SERVICE_PATH", "TARGETS_UNSUPPORTED", "CabalError", "GatewayGrant",
+    "HttpxLiminalAdminClient", "LiminalAdminClient", "RoomAdminToken", "TargetNotFound", "build_liminal_admin", "targets_unsupported",
 ]

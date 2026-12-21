@@ -1315,6 +1315,30 @@ def test_a_connections_rules_go_to_the_permission_service_alone():
     assert seen == [("PUT", "/integrations/github/rules", {"tool_rules": None, "sign": sign}, "room@kobo")]
 
 
+def test_the_tools_the_permission_service_serves_are_read_as_cards_and_no_route_is_none():
+    """Wire shape: the room reads the toolsets the permission service serves itself from
+    `GET /tools/cards`, with the console token, as the room itself: each a name, the path it is
+    served on and its card. A service that serves no tools has no such route; its 404 is an
+    empty list. Any other refusal is raised, so it is never read as "none"."""
+    from kobo_api.bab import ROOM_ACTOR, HttpxBabClient
+
+    card = {"name": "aws", "path": "/tools/aws", "card": {"handler": "aws", "required_scope": "aws:read",
+                                                         "labels": {"vendor": "aws"}, "tools": []}}
+    answers = [httpx.Response(200, json={"cards": [card]}), httpx.Response(404, json={"detail": "Not Found"}),
+               httpx.Response(200, json={"cards": []}), httpx.Response(503, json={"detail": "starting"})]
+    seen: list[tuple[str, str, str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, request.headers["X-Bab-Console-Token"], request.headers["X-Bab-Actor"]))
+        return answers[len(seen) - 1]
+
+    bab = HttpxBabClient("http://bab.local", "tok", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert [bab.tool_cards(ROOM_ACTOR) for _ in range(3)] == [[card], [], []]
+    with pytest.raises(ClientError, match="starting"):
+        bab.tool_cards(ROOM_ACTOR)
+    assert seen == [("GET", "/tools/cards", "tok", "room@kobo")] * 4
+
+
 SOFT_DELETED = (
     "ERROR: (gcloud.iam.service-accounts.describe) PERMISSION_DENIED: Permission "
     "'iam.serviceAccounts.get' denied on resource (or it may not exist)."

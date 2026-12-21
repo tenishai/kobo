@@ -25,7 +25,10 @@ What a permission opens comes from two places:
   must hold to call it. `labels.audience: own-code` keeps a handler to agents
   that run their team's own code (kobo#483: `github-clone` hands its caller a
   token, which a model must never hold). A new handler, or a new tool, reaches
-  agents with no change to the room.
+  agents with no change to the room. The cards are the gateway client's to
+  answer: in a room that names agentgateway, the card for a toolset the
+  permission service serves itself is that service's
+  (`gateway_pair.GatewayPair.cards`), in the same shape.
 
 `follow` recomputes the managed part of the agent's gateway grant from its
 grants in the permission service and writes it live through the gateway's
@@ -64,6 +67,12 @@ a handler is then in no lane of a room-written agent. It stays managed, so it
 leaves the grant and the allow list of every such agent that held it. An
 agent on its team's own code keeps it: its bundle is its team's to point at
 the vendor's server, not the room's.
+
+A toolset the permission service serves itself is not one of these. It keeps
+the handler's name, its scope and its tool names, so its card takes the place
+of the handler's card and the lane a permission earns is the same lane. No
+name is listed here for it: which side serves the tools is decided where the
+grant is written (`gateway_pair.GatewayPair.grant`).
 
 Import-light on purpose: it takes the clients bag and the permission-service
 client it is handed, and never imports the app.
