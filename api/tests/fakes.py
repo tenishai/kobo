@@ -2666,7 +2666,13 @@ class FakeBab:
 
     Tools the service serves itself: `tool_cards` answers `own_tools`, each
     `{"name", "path", "card"}` as `GET /tools/cards` lists them. Empty, the
-    default, is a service that serves none."""
+    default, is a service that serves none.
+
+    Tool calls (bab 0.4.45): a test appends `tool.called` events to `_events`,
+    shaped like the service's; `events` lists them and `last_call` answers the
+    newest for an agent, recording who it was asked about in `last_call_asks`.
+    With no such event the fake is a service from before it recorded calls:
+    `events` lists none and `last_call` is None."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2723,6 +2729,8 @@ class FakeBab:
         # The ledger's events (kobo#371), as `GET /events` lists them; a test
         # appends rows shaped like the service's.
         self._events: list[dict] = []
+        # Every agent `last_call` was asked about, in order.
+        self.last_call_asks: list[str] = []
         self._integrations = integrations if integrations is not None else [
             {"integration": "aws-prod", "vendor": "aws", "ceiling": ["aws_inventory_read", "aws_cloudtrail_lake_query"],
              "created_at": "2026-10-29T12:00:00", "updated_at": "2026-10-29T12:00:00"},
@@ -3200,6 +3208,21 @@ class FakeBab:
     def tool_cards(self, actor):
         self._guard()
         return [dict(card) for card in self.own_tools]
+
+    def last_call(self, agent, actor):
+        """The newest `tool.called` event for `agent` in the shape of
+        `GET /agents/{agent}/last-call`, None when there is none (the
+        service's 404, and the 404 of a service with no such route)."""
+        self._guard()
+        self.last_call_asks.append(agent)
+        calls = [e for e in self._events
+                 if e["kind"] == "tool.called" and (e.get("detail") or {}).get("agent") == agent]
+        if not calls:
+            return None
+        newest = max(calls, key=lambda e: e["id"])
+        detail = newest.get("detail") or {}
+        return {"agent": agent, "at": newest["at"],
+                **{key: detail.get(key) for key in ("via", "toolset", "integration", "tool", "outcome")}}
 
     def delete_integration(self, integration, actor):
         self._guard()

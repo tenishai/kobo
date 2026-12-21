@@ -48,6 +48,20 @@ active grant is what the switchboard's dispatch pair follows; bab never leases
 it (a lease on an `agents` integration is 409)."""
 
 
+TOOL_CALLED = "tool.called"
+"""The ledger event the service writes for each tool call it serves or carries
+(bab 0.4.45): who called, which tool, on which connection, how it ended and how
+long it took. Never the call's arguments or its answer."""
+
+
+class ServiceRefused(ClientError):
+    """The permission service answered with an error status; `status` is that status."""
+
+    def __init__(self, message: str, *, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 def _external_id(token: str, subject: str) -> str:
     import hmac
     from hashlib import sha256
@@ -85,6 +99,7 @@ class BabClient(Protocol):
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
     def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict: ...
     def tool_cards(self, actor: str) -> list[dict]: ...
+    def last_call(self, agent: str, actor: str) -> dict | None: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
     def delete_agent(self, agent: str, actor: str) -> dict: ...
     def talks_to(self, agent: str, actor: str) -> list[str]: ...
@@ -154,7 +169,7 @@ class HttpxBabClient:
         except httpx.HTTPError as exc:
             raise ClientError(f"the permission service is unreachable: {exc.__class__.__name__}") from exc
         if resp.status_code >= 400:
-            raise ClientError(f"the permission service refused {what}: {_detail(resp)}")
+            raise ServiceRefused(f"the permission service refused {what}: {_detail(resp)}", status=resp.status_code)
         try:
             body = resp.json()
         except ValueError as exc:
@@ -346,6 +361,20 @@ class HttpxBabClient:
         if not isinstance(cards, list):
             raise ClientError("the permission service answered its tool cards without a list")
         return [c for c in cards if isinstance(c, dict)]
+
+    def last_call(self, agent: str, actor: str) -> dict | None:
+        """`GET /agents/{agent}/last-call` (bab 0.4.45): the newest tool call the service
+        recorded for `agent`, as `{"agent", "at", "via", "toolset", "integration", "tool",
+        "outcome"}` with null where a key does not apply. None when it recorded none: the
+        service answers 404 for that, and a service from before it recorded calls has no
+        such route, which is a 404 too. Any other failure raises, so it is never read as
+        "no call"."""
+        try:
+            return self._call("GET", f"/agents/{agent}/last-call", actor, what=f"{agent}'s last tool call")
+        except ServiceRefused as exc:
+            if exc.status == 404:
+                return None
+            raise
 
     def org_accounts(self, integration: str, actor: str) -> list[dict]:
         return self._call("GET", f"/integrations/{integration}/accounts", actor,
@@ -1129,8 +1158,10 @@ __all__ = [
     "AGENTS_VENDOR",
     "ROOM_ACTOR",
     "TOKEN_ENV",
+    "TOOL_CALLED",
     "BabClient",
     "HttpxBabClient",
+    "ServiceRefused",
     "actor_for",
     "agent_access_summary",
     "agent_connections",

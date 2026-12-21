@@ -2996,7 +2996,11 @@ export type SystemTaskStatus = {
 export type LearningsList = { learnings: Learning[]; system_tasks?: SystemTaskStatus[] };
 
 /** What the agent did: tool gateway calls and refusals, and (handler
- * `messages`) what it was asked or asked a colleague through the switchboard. */
+ * `messages`) what it was asked or asked a colleague through the switchboard.
+ * `detail` says in the server's words why a call ended as it did.
+ * `connection` is the connection a call ran on, where the record names one.
+ * `args_kept` is false for a call whose record keeps no arguments: `args` is
+ * then the operation at most. */
 export type AgentActivityRow = {
   ts: number | null;
   handler: string;
@@ -3005,6 +3009,8 @@ export type AgentActivityRow = {
   args: string;
   ms: number | null;
   detail: string;
+  connection?: string | null;
+  args_kept?: boolean;
 };
 export type AgentActivity = { available: boolean; note: string | null; rows: AgentActivityRow[] };
 

@@ -105,7 +105,7 @@ Model, runtime, colleague mode, identity, persona, skills, guardrails, memory, l
 
 ### Activity
 
-Every call the agent made through the tool gateway, every refusal, and every message it was sent or sent a colleague through the room, newest first, over the last day, 7 days (the default) or 30 days, filtered by tool if you like. Why: to see what an agent really did with a vendor, and when it was refused, what it was missing. Tool calls need the gateway's admin plane and messages need the switchboard; the section shows what it can read and says what is missing instead of showing an empty list. Messages in Slack and the tools built into the agent are not listed yet.
+Every call the agent made through the tool gateway, every refusal, and every message it was sent or sent a colleague through the room, newest first, over the last day, 7 days (the default) or 30 days, filtered by tool if you like. A call names the connection it ran on and says in a few words how it ended. Why: to see what an agent really did with a vendor, and when it was refused, what it was missing. Tool calls need the gateway's admin plane and messages need the switchboard; the section shows what it can read and says what is missing instead of showing an empty list. Messages in Slack and the tools built into the agent are not listed yet.
 
 ## How the room itself is run
 
