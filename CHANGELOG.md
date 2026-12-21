@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.117] - 2026-12-21
+
 ### Changed
 
 - **Where the permission service signs what agents write, agents use the vendor's own tools.**
