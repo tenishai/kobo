@@ -24,3 +24,7 @@ It fails when an anchored file has changed without its card, or when a card and 
 ## The user guide
 
 The room's user guide is `api/kobo_api/templates/guide/NN-<id>.md`, served on the Getting started page and by the `kobo_guide` MCP tool. `what-kobo-is` is the overview an assistant reads first. When you change something a person sees, update the section that describes it; `api/tests/test_guide.py` holds the house rules (no em dashes, no infrastructure words).
+
+## The room's MCP server
+
+A new `/api` route is either offered to assistants as an MCP tool that calls that same route (`api/kobo_api/mcp/tools/`, the route looked up with `_endpoint`), or listed in `api/kobo_api/mcp/coverage.py` with a reason; `NOT_YET` there is the list of what a person can do on a page and an assistant cannot. `api/tests/test_mcp_contract.py` holds it. A change to what a page's route returns is a change to the tool that calls it: read the tool, and update its description and the fields it passes on.
