@@ -62,6 +62,10 @@ SETTING_KEYS: dict[str, int] = {
     # Which agents the room has moved onto its tool gateway, and for which
     # address (`kobo_api.gateway_block`): never edited by a person.
     "gateway.adopted": 1,
+    # The connections the permission service is known to hold the room's sign
+    # rules for (`kobo_api.admin_integrations.confirmed_signs`): never edited
+    # by a person.
+    "service.signs": 1,
 }
 
 

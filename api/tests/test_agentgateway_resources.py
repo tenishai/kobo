@@ -19,6 +19,7 @@ from kobo_api.agentgateway_resources import (
     GatewayResources,
 )
 from kobo_api.clients import ClientError
+from kobo_api.config import Config, MCPConfig
 from kobo_api.gateway_pair import GatewayPair
 from kobo_api.liminal_admin import GatewayGrant, TargetNotFound
 from kobo_api.models import AdminIntegration
@@ -336,3 +337,89 @@ def test_an_agent_is_offered_a_vendors_tool_only_when_it_holds_the_scope_the_too
     assert not any(tools & never for tools in opened.values())
     # A grant opens nothing on a target it was not given, whatever scopes it holds.
     assert not _opens(cluster, "editor", "github-mcp-write", "search") and not _opens(cluster, "author", "atlassian", "search")
+
+
+def test_the_permission_service_signs_a_server_only_where_the_second_gateway_serves_it(tmp_path, monkeypatch):
+    """Gate (authorization) across a move: a call goes through the permission
+    service only on its way through the second gateway, so that is the only
+    place the service can sign it. A room with the first gateway alone, or
+    with no permission service, is told nothing. While the agents are on
+    their way the servers are on the first gateway, the room sends no sign
+    rules, and every target is built as such a room builds it. Once they
+    move the room sends the rules, and the targets stay as they were until
+    the service is known to hold them. Then GitHub's write target and
+    Atlassian's open the tools the service signs, at the level that earns
+    each. A server that has moved stays moved while an agent made later is
+    on its way; one connected in that time waits on the first gateway like
+    any other. A room that names agentgateway alone serves every target
+    there."""
+    import dataclasses
+
+    first, cluster = _FirstGateway(), _Cluster()
+    agents = {"moved": False}
+    pair = GatewayPair(first, _admin(cluster), is_server=ai.carried_target, ready=lambda: agents["moved"])
+    config = Config(workdir=tmp_path / "work", bab_url=CARRIER, github_org="example-org",
+                    mcp=MCPConfig(issuer_base_url="https://room.example.com/"))
+    assert ai.signing_for(config, first) is None
+    assert ai.signing_for(config.model_copy(update={"bab_url": ""}), pair) is None
+    alone = ai.signing_for(config, _admin(_Cluster()))
+    assert alone is not None and alone.carries("github-mcp-write") and alone.confirmed() == {}
+
+    def owed() -> dict[str, dict]:
+        return {**_owed(GITHUB), **_owed(ATLASSIAN)}
+
+    plain = owed()
+    held: dict[str, dict] = {}
+    signing = dataclasses.replace(ai.signing_for(config, pair), confirmed=lambda: held)
+    assert (signing.github_org, signing.room_url) == ("example-org", "https://room.example.com")
+    monkeypatch.setattr(ai, "_signing", signing)
+
+    for name, spec in owed().items():
+        pair.put_target(name, spec)
+    assert first.targets == plain and (BACKENDS, NAME) not in cluster.objects
+    assert ai.sign_rules(GITHUB) is None and ai.sign_rules(ATLASSIAN) is None
+
+    agents["moved"] = True
+    for name, spec in owed().items():
+        pair.put_target(name, spec)
+    assert first.targets == {} and ai.sign_rules(GITHUB) and ai.sign_rules(ATLASSIAN)
+    served = {t["name"]: t["spec"] for t in pair.list_targets()}
+    assert sorted(served) == ["atlassian", "github-mcp", "github-mcp-write"]
+    assert {name: spec["tool_scopes"] for name, spec in served.items() if "tool_scopes" in spec} == {
+        name: spec["tool_scopes"] for name, spec in plain.items() if "tool_scopes" in spec}
+    assert not ai.signs_writes(GITHUB) and not ai.signs_writes(ATLASSIAN)
+
+    # The service is known to hold the rules: the same puts now open the signed tools.
+    held.update({row.id: ai.sign_rules(row) for row in (GITHUB, ATLASSIAN)})
+    for name, spec in owed().items():
+        pair.put_target(name, spec)
+    served = {t["name"]: t["spec"] for t in pair.list_targets()}
+    assert served["github-mcp"]["required_scope"] == plain["github-mcp"]["required_scope"]
+    for agent, scopes, target in (
+        ("reader", ("atlassian:read",), "atlassian"),
+        ("editor", ("atlassian:jira-write", "atlassian:read"), "atlassian"),
+        ("reviewer", ("github:review",), "github-mcp-write"),
+        ("author", ("github:review", "github:write"), "github-mcp-write"),
+    ):
+        pair.grant(GatewayGrant(issuer="room", persona=agent, scopes=scopes, allowed_handlers=(target,)))
+    signed = {"atlassian": {"createJiraIssue", "addOrEditJiraIssueComment"},
+              "github-mcp-write": {"add_issue_comment", "pull_request_review_write", "create_pull_request"}}
+    opened = {
+        (agent, target): {tool for tool in plain[target]["tool_scopes"] if _opens(cluster, agent, target, tool)}
+        for agent, target in (("reader", "atlassian"), ("editor", "atlassian"),
+                              ("reviewer", "github-mcp-write"), ("author", "github-mcp-write"))
+    }
+    assert opened[("reader", "atlassian")] == set()
+    assert opened[("editor", "atlassian")] == set(ai.ATLASSIAN_JIRA_WRITE_TOOLS) | signed["atlassian"]
+    assert opened[("reviewer", "github-mcp-write")] == {"add_issue_comment", "pull_request_review_write"}
+    assert opened[("author", "github-mcp-write")] == signed["github-mcp-write"] | {
+        "create_branch", "create_or_update_file", "push_files", "update_pull_request", "update_pull_request_branch"}
+
+    agents["moved"] = False
+    assert ai.signs_writes(GITHUB) and ai.signs_writes(ATLASSIAN)
+    for name, spec in owed().items():
+        pair.put_target(name, spec)
+    assert first.targets == {} and {t["name"]: t["spec"] for t in pair.list_targets()} == served
+    notes = _owed(_row("notes", auth=ai.MCP_SERVER_AUTH, url="https://notes.example/mcp", tools={"read": ["search"]}))
+    pair.put_target("notes-mcp", notes["notes-mcp"])
+    assert sorted(first.targets) == ["notes-mcp"]

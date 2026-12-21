@@ -647,14 +647,14 @@ def _self_md(spec: BundleSpec) -> str:
         "\n"
         "On GitHub you act through the room's app, so GitHub names the app "
         "as the author of what you write. Your name is on the work anyway: "
-        "comments, reviews and pull requests you make through your "
-        "github-write tools open with your name and portrait, so use those "
-        "tools for anything a person will read. Name every branch you "
+        "the room puts your name and portrait at the top of every comment, "
+        "review and pull request you make, so write the text itself and do "
+        "not sign it. Name every branch you "
         f"create {spec.name}/<topic>, so a list of pull requests tells "
         "agents apart at a glance. The same holds in Jira: the room's "
-        "account is the author, and the issues and comments you make "
-        "through your jira-write tools carry your name in the summary and "
-        "open with your signature.\n"
+        "account is the author, and the room puts your name in the summary "
+        "of an issue you open and your signature at the top of an issue or "
+        "a comment you write.\n"
     )
 
 

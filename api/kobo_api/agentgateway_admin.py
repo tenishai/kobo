@@ -283,6 +283,12 @@ class AgentGatewayAdmin:
             self._file.write(state)
         return {"name": name, "status": "ready"}
 
+    def serves(self, name: str) -> bool:
+        """Whether this gateway is where the target `name` is served: always,
+        for a room that names no other (`gateway_pair.GatewayPair.serves`
+        answers for a room that names two)."""
+        return True
+
     def delete_target(self, name: str) -> dict:
         with self._file.lock:
             state = self._file.state()

@@ -26,7 +26,9 @@ The room still drives one admin interface (`liminal_admin.LiminalAdminClient`).
   (`gateway_block.adopt_gateway`). Until `ready()` says every agent does, a
   server stays on the first gateway, new ones included, and is listed there;
   then all of them move on one pass. Moved first, a server would be out of
-  reach of every agent still on its way.
+  reach of every agent still on its way. A server that has moved stays moved
+  (`serves`): an agent made later is on its way for a few minutes, and a
+  server saved in that time is put where the other agents already reach it.
 - **A grant** is written to both, whole. Each gateway reads the part it
   serves: a scope or a target it does not know opens nothing there.
 - **Reading a grant back** answers with the first gateway's, except for the
@@ -92,8 +94,24 @@ class GatewayPair:
         ]
         return sorted([*kept, *moved], key=lambda t: str(t.get("name")))
 
+    def serves(self, name: str) -> bool:
+        """Whether `servers` is where a carried server named `name` is served,
+        or where a put of it goes now: the agents reach `servers`, or the
+        server is there already. The second half keeps the answer the same
+        while an agent made after the move is still on its way. It is what
+        `admin_integrations.service_carries` asks, since a call goes through
+        the permission service only on its way through `servers`. A list that
+        cannot be read is no."""
+        if self._moving():
+            return True
+        try:
+            return name in {str(t.get("name")) for t in self._servers.list_targets()}
+        except ClientError as exc:
+            log.warning("could not tell whether the second gateway serves %s; taken as no: %s", name, exc)
+            return False
+
     def put_target(self, name: str, spec: dict) -> dict:
-        if not self._is_server(spec) or not self._moving():
+        if not self._is_server(spec) or not self.serves(name):
             return self._first.put_target(name, spec)
         out = self._servers.put_target(name, spec)
         # Served twice, an agent would be offered every one of its tools twice.

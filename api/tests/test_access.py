@@ -8312,7 +8312,7 @@ def test_the_room_puts_a_gateway_target_an_applied_connection_owes_and_the_gatew
         liminal_admin = admin
 
     counts = admin_integrations.reconcile_targets(session, _Clients())
-    assert counts == {"put": 1, "present": 1, "failed": 0}
+    assert counts == {"put": 1, "present": 1, "failed": 0, "rules": 0}
     assert admin.targets["github-mcp"]["note"] == "as connect left it"
     write = admin.targets["github-mcp-write"]
     assert write["required_scope"] == "github:review" and "headers" not in write
@@ -8320,8 +8320,454 @@ def test_the_room_puts_a_gateway_target_an_applied_connection_owes_and_the_gatew
     assert write["tool_scopes"]["add_issue_comment"] == "github:never"
     assert write["tool_scopes"]["create_repository"] == "github:never"
     assert admin_integrations.gateway_target_name(pending) not in admin.targets
-    assert admin_integrations.reconcile_targets(session, _Clients()) == {"put": 0, "present": 2, "failed": 0}
-    assert admin_integrations.reconcile_targets(session, None) == {"put": 0, "present": 0, "failed": 0}
+    assert admin_integrations.reconcile_targets(session, _Clients()) == {"put": 0, "present": 2, "failed": 0, "rules": 0}
+    assert admin_integrations.reconcile_targets(session, None) == {"put": 0, "present": 0, "failed": 0, "rules": 0}
+
+
+# ---- where the permission service signs, agents use the vendor's own tools ----------------
+
+# The scopes a room whose vendor servers are on the first gateway puts on the two targets that
+# carry words a person reads, written out: what such a room builds does not change.
+FIRST_GATEWAY_GITHUB_WRITE_SCOPES = {
+    "create_branch": "github:write", "create_or_update_file": "github:write", "push_files": "github:write",
+    "update_pull_request": "github:write", "update_pull_request_branch": "github:write",
+    "merge_pull_request": "github:never", "delete_file": "github:never", "create_repository": "github:never",
+    "fork_repository": "github:never", "issue_write": "github:never", "sub_issue_write": "github:never",
+    "request_copilot_review": "github:never", "create_pull_request": "github:never", "add_issue_comment": "github:never",
+    "add_comment_to_pending_review": "github:never", "add_reply_to_pull_request_comment": "github:never",
+    "update_issue_comment": "github:never", "pull_request_review_write": "github:never",
+}
+FIRST_GATEWAY_ATLASSIAN_SCOPES = {
+    "editJiraIssue": "atlassian:jira-write", "transitionJiraIssue": "atlassian:jira-write",
+    "createConfluenceContent": "atlassian:confluence-write", "updateConfluenceContent": "atlassian:confluence-write",
+    "createJiraIssue": "atlassian:never", "addOrEditJiraIssueComment": "atlassian:never", "executeWrite": "atlassian:never",
+    "executeDestructive": "atlassian:never", "addGraphContext": "atlassian:never", "addTeamworkGraphContext": "atlassian:never",
+}
+GITHUB_SIGNATURE = ('<img src="https://github.com/example-org/agent-{agent}/raw/main/bundle/avatar.png" width="40" '
+                    'align="left" alt="{agent}">\n\n**{agent}** · room agent\n\n<br clear="all">\n\n---\n\n')
+GITHUB_SIGNATURE_NO_PORTRAIT = '**{agent}** · room agent\n\n<br clear="all">\n\n---\n\n'
+JIRA_SIGNATURE = "🤖 **{agent}** · room agent · [open in the room](https://room.example.com/#/agents/{agent})\n\n---\n\n"
+JIRA_SIGNATURE_NO_LINK = "🤖 **{agent}** · room agent\n\n---\n\n"
+
+
+def _signing_rows():
+    from kobo_api.models import AdminIntegration
+    github = AdminIntegration(id="github", vendor="github", name="GitHub", base_access="read", state="applied",
+                              spec={"auth": "github_app", "identity": {"app_id": "1", "installation_id": "2", "account": "acme"}})
+    atlassian = AdminIntegration(id="atlassian", vendor="atlassian", name="Atlassian", base_access="write", state="applied",
+                                 spec={"auth": "basic_token", "url": "https://mcp.atlassian.com/v2/mcp",
+                                       "identity": {"email": "bot@example.com"}})
+    by_key = AdminIntegration(id="atlassian", vendor="atlassian", name="Atlassian", base_access="write", state="applied",
+                              spec={"auth": "token", "url": "https://mcp.atlassian.com/v2/mcp"})
+    return github, atlassian, by_key
+
+
+def _signs(monkeypatch, *, github_org="example-org", room_url="https://room.example.com", carries=lambda name: True,
+           confirmed=(), session_factory=None):
+    """The room as one whose vendor servers the permission service carries. `confirmed` are the
+    connections the service is known to hold the room's sign rules for; with `session_factory`
+    that record is the room's own, as the reconcile pass keeps it in the database."""
+    from kobo_api import admin_integrations
+
+    def stored() -> dict:
+        with session_factory() as session:
+            return admin_integrations.confirmed_signs(session)
+
+    held: dict = {}
+    monkeypatch.setattr(admin_integrations, "_signing", admin_integrations.Signing(
+        carries=carries, github_org=github_org, room_url=room_url,
+        confirmed=stored if session_factory is not None else lambda: held))
+    held.update({row.id: admin_integrations.sign_rules(row) for row in confirmed})
+
+
+def test_a_room_on_the_first_gateway_alone_builds_the_targets_lanes_and_grants_it_always_built(tmp_path, session__admin_store):
+    """Gate (authorization): a room whose vendor servers are on the first gateway is told nothing
+    about signing, and builds what it always built. The vendors' tools that carry words a person
+    reads stay behind the scope no lane grants, Review pull requests and Write issues open the
+    first gateway's two signing handlers, the permission service is sent no `sign`, and an
+    agent's grant carries the handler."""
+    from kobo_api import admin_integrations, gateway_lane
+    github, atlassian, by_key = _signing_rows()
+    config = _config(tmp_path, bab_url="http://bab.bab.svc:8080")
+    assert admin_integrations.signing_for(config, FakeLiminalAdmin()) is None and admin_integrations._signing is None
+
+    write = admin_integrations.github_write_target_spec(github)
+    assert write["required_scope"] == "github:review" and write["tool_scopes"] == FIRST_GATEWAY_GITHUB_WRITE_SCOPES
+    assert write["tool_scopes"] == admin_integrations.GITHUB_WRITE_TOOL_SCOPES
+    for row in (atlassian, by_key):
+        target = admin_integrations.target_spec(row)
+        assert target["required_scope"] == "atlassian:read" and target["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
+
+    lanes = _lanes()
+    assert lanes.signed == frozenset() and admin_integrations.signed_vendors(session__admin_store) == frozenset()
+    review, jira = lanes.lane_for("github", "github_pulls_review"), lanes.lane_for("atlassian", "atlassian_jira_issues_write")
+    assert (review.scopes, review.handlers, review.allow) == (
+        ("github:review",), ("github-mcp-write", "github-write"), ("github-mcp-write.*", "github-write.*"))
+    assert (jira.scopes, jira.handlers, jira.allow) == (
+        ("atlassian:jira-write", "atlassian:read"), ("atlassian", "jira-write"), ("atlassian.*", "jira-write.*"))
+
+    offered = ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
+    assert admin_integrations.sign_rules(github) is None and admin_integrations.sign_rules(atlassian) is None
+    assert admin_integrations.service_spec(github, GITHUB_LEVELS, lanes) is None
+    sent = admin_integrations.service_spec(atlassian, offered, lanes)
+    assert set(sent) == {"tool_rules"} and sent["tool_rules"]["tools"]["createJiraIssue"] == []
+
+    bab = FakeBab(integrations=[{"integration": "github-ledger", "vendor": "github", "ceiling": GITHUB_LEVELS}])
+    bab._grants[1] = {"id": 1, "agent": "ledger", "integration": "github-ledger", "permission": "github_pulls_review",
+                      "state": "active"}
+    admin = FakeLiminalAdmin()
+
+    class _Clients:
+        liminal_admin = admin
+
+    assert gateway_lane.heal(_Clients(), bab, ["ledger"], "room@kobo", lanes=lanes) == ["ledger"]
+    grant = admin.grants[("cabal-core", "ledger")]
+    assert (grant.scopes, grant.allowed_handlers) == (("github:review",), ("github-mcp-write", "github-write"))
+    assert gateway_lane.desired_allow(gateway_lane.held_lanes(bab, "ledger", "room@kobo", lanes=lanes)) == {
+        "github-mcp-write.*", "github-write.*"}
+
+
+def test_where_the_permission_service_signs_the_vendors_own_writing_tools_open_and_the_service_is_told_what_to_sign(
+        monkeypatch, session__admin_store):
+    """Gate (authorization): where the permission service carries a vendor's server, the room
+    sends it the text to put in front of what an agent writes there, with the agent's portrait
+    when the room names its GitHub organization and a link to the agent's page when it knows its
+    own address. Sending is not being signed. Until the service is known to hold those rules the
+    targets and the lanes are the first gateway's. Once it is, GitHub's write target opens a
+    comment and a review at the Review level and a new pull request at Open pull requests,
+    Atlassian's opens a new issue and a comment at Write issues, and no other tool moves; no
+    permission opens the first gateway's signing handler for an agent the room writes, and it
+    leaves that agent's grant. An agent on its team's own code keeps the handler. Atlassian
+    connected with a service account's key is not carried, so nothing of it changes."""
+    from kobo_api import admin_integrations, gateway_lane
+    github, atlassian, by_key = _signing_rows()
+    plain_write, plain_jira = admin_integrations.github_write_target_spec(github), admin_integrations.target_spec(atlassian)
+    offered = ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
+    cards = gateway_lane.parse_cards(GATEWAY_CARDS)
+
+    # Carried, and nothing confirmed: the rules are sent, and every spec is the first gateway's.
+    _signs(monkeypatch)
+    body = {"before": GITHUB_SIGNATURE}
+    assert admin_integrations.sign_rules(github) == {
+        "add_issue_comment": {"body": body}, "pull_request_review_write": {"body": body},
+        "create_pull_request": {"title": {"before": "[{agent}] ", "once": True}, "body": body}}
+    text = {"before": JIRA_SIGNATURE}
+    assert admin_integrations.sign_rules(atlassian) == {
+        "createJiraIssue": {"summary": {"before": "[{agent}] ", "once": True}, "description": text,
+                            "contentFormat": {"value": "markdown"}},
+        "addOrEditJiraIssueComment": {"commentBody": text, "contentFormat": {"value": "markdown"}}}
+    assert admin_integrations.sign_rules(by_key) is None
+    assert not admin_integrations.signs_writes(github) and not admin_integrations.signs_writes(atlassian)
+    assert admin_integrations.github_write_target_spec(github) == plain_write
+    assert admin_integrations.target_spec(atlassian) == plain_jira
+    assert admin_integrations.service_spec(github, GITHUB_LEVELS, _lanes()) == {
+        "installation_id": "2", "name": "GitHub", "account": "acme", "sign": admin_integrations.sign_rules(github)}
+    sent = admin_integrations.service_spec(atlassian, offered, _lanes())
+    assert sent["sign"] == admin_integrations.sign_rules(atlassian) and sent["tool_rules"]["tools"]["createJiraIssue"] == []
+
+    # Rules held in another wording are not the room's rules.
+    other = {"github": {"add_issue_comment": {"body": {"before": "**{agent}**"}}},
+             "atlassian": admin_integrations.sign_rules(atlassian)}
+    monkeypatch.setattr(admin_integrations, "_signing", admin_integrations.Signing(
+        carries=lambda name: True, github_org="example-org", room_url="https://room.example.com", confirmed=lambda: other))
+    assert not admin_integrations.signs_writes(github) and admin_integrations.signs_writes(atlassian)
+
+    _signs(monkeypatch, confirmed=(github, atlassian))
+    write = admin_integrations.github_write_target_spec(github)
+    assert write["tool_scopes"] == {
+        **{tool: scope for tool, scope in FIRST_GATEWAY_GITHUB_WRITE_SCOPES.items()
+           if tool not in ("add_issue_comment", "pull_request_review_write")},
+        "create_pull_request": "github:write"}
+    assert {k: v for k, v in write.items() if k != "tool_scopes"} == {k: v for k, v in plain_write.items() if k != "tool_scopes"}
+    assert admin_integrations.github_target_spec(github)["required_scope"] == "github:read"
+    jira = admin_integrations.target_spec(atlassian)
+    assert jira["tool_scopes"] == {**FIRST_GATEWAY_ATLASSIAN_SCOPES, "createJiraIssue": "atlassian:jira-write",
+                                   "addOrEditJiraIssueComment": "atlassian:jira-write"}
+    assert {k: v for k, v in jira.items() if k != "tool_scopes"} == {k: v for k, v in plain_jira.items() if k != "tool_scopes"}
+    assert admin_integrations.target_spec(by_key)["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
+    # Atlassian's rules now open the two tools to Write issues, beside its sign.
+    sent = admin_integrations.service_spec(atlassian, offered, _lanes())
+    assert set(sent) == {"tool_rules", "sign"} and sent["sign"] == admin_integrations.sign_rules(atlassian)
+    assert {tool for tool, allowed in sent["tool_rules"]["tools"].items() if allowed} == {
+        "editJiraIssue", "transitionJiraIssue", "createJiraIssue", "addOrEditJiraIssueComment"}
+    assert sent["tool_rules"]["tools"]["createJiraIssue"] == ["atlassian_jira_issues_write"]
+
+    # The lanes: a room with GitHub and Atlassian by a service account's key signs GitHub alone.
+    session = session__admin_store
+    for row in (github, by_key):
+        admin_store.put_integration(session, vendor=row.vendor, name=row.name, base_access=row.base_access, spec=row.spec,
+                                    credential_ref=None, actor="ops@example.com")
+    admin_store.put_setting(session, admin_integrations.SIGNED_KEY,
+                            {"connections": {"github": admin_integrations.sign_rules(github)}}, actor="room", recorded=False)
+    session.commit()
+    assert admin_integrations.signed_vendors(session) == {"github"}
+    one = gateway_lane.Lanes(cards=cards, known=True, signed=frozenset({"github"}))
+    assert one.lane_for("atlassian", "atlassian_jira_issues_write").handlers == ("atlassian", "jira-write")
+    both = gateway_lane.Lanes(cards=cards, known=True, signed=frozenset({"github", "atlassian"}))
+    review, write, jira = (both.lane_for(vendor, permission) for vendor, permission in (
+        ("github", "github_pulls_review"), ("github", "github_pulls_write"), ("atlassian", "atlassian_jira_issues_write")))
+    assert (review.scopes, review.handlers, review.allow) == (("github:review",), ("github-mcp-write",), ("github-mcp-write.*",))
+    assert (write.scopes, write.handlers, write.allow) == (
+        ("github:review", "github:write"), ("github-mcp-write",), ("github-mcp-write.*",))
+    assert (jira.scopes, jira.handlers, jira.allow) == (("atlassian:jira-write", "atlassian:read"), ("atlassian",), ("atlassian.*",))
+    assert {"github-write", "jira-write"} <= both.managed_handlers and {"github-write.*", "jira-write.*"} <= both.managed_allow
+
+    bab = FakeBab(integrations=[{"integration": "github-ledger", "vendor": "github", "ceiling": GITHUB_LEVELS},
+                                {"integration": "github-lumen", "vendor": "github", "ceiling": GITHUB_LEVELS},
+                                {"integration": "atlassian", "vendor": "atlassian", "ceiling": ["atlassian_jira_issues_write"]}])
+    for i, (agent, integration, permission) in enumerate((
+            ("ledger", "github-ledger", "github_pulls_write"), ("ledger", "atlassian", "atlassian_jira_issues_write"),
+            ("lumen", "github-lumen", "github_pulls_write"), ("lumen", "atlassian", "atlassian_jira_issues_write")), start=1):
+        bab._grants[i] = {"id": i, "agent": agent, "integration": integration, "permission": permission, "state": "active"}
+    scopes = ("atlassian:jira-write", "atlassian:read", "github:review", "github:write")
+    handlers = ("atlassian", "github-mcp-write", "github-write", "jira-write", "scratchpad")
+    admin = FakeLiminalAdmin([GatewayGrant(issuer="cabal-core", persona=name, scopes=scopes, allowed_handlers=handlers)
+                              for name in ("ledger", "lumen")])
+
+    class _Clients:
+        liminal_admin = admin
+
+    # ledger is the room's to write; lumen runs its team's own code and keeps both handlers.
+    assert gateway_lane.heal(_Clients(), bab, ["ledger", "lumen"], "room@kobo", lanes=both,
+                             own_code=frozenset({"lumen"})) == ["ledger"]
+    grant = admin.grants[("cabal-core", "ledger")]
+    assert grant.scopes == scopes and grant.allowed_handlers == ("atlassian", "github-mcp-write", "scratchpad")
+    assert admin.grants[("cabal-core", "lumen")].allowed_handlers == handlers
+    assert both.lane_for("github", "github_pulls_review", own_code=True).handlers == ("github-mcp-write", "github-write")
+    assert gateway_lane.desired_allow(gateway_lane.held_lanes(bab, "ledger", "room@kobo", lanes=both)) == {
+        "atlassian.*", "github-mcp-write.*"}
+
+    _signs(monkeypatch, github_org="", room_url="")
+    assert admin_integrations.sign_rules(github)["add_issue_comment"] == {"body": {"before": GITHUB_SIGNATURE_NO_PORTRAIT}}
+    assert admin_integrations.sign_rules(atlassian)["addOrEditJiraIssueComment"]["commentBody"] == {"before": JIRA_SIGNATURE_NO_LINK}
+
+
+def test_the_first_gateways_datadog_handler_is_left_out_where_the_vendors_own_server_is_served_through_the_service(
+        monkeypatch, session__admin_store):
+    """Gate (authorization): the first gateway's `datadog` handler reads what Datadog's own server
+    reads. Where the room serves that server through the permission service, an agent the room
+    writes is offered the server's tools alone: no permission opens the handler, and it leaves
+    the agent's grant. That follows where the server is served and has nothing to do with
+    signing. An agent on its team's own code keeps the handler, and so does every agent in a
+    room whose Datadog server is on the first gateway."""
+    from kobo_api import admin_integrations, gateway_lane
+    session = session__admin_store
+    admin_store.put_integration(session, vendor="datadog", name="Datadog", base_access="read", credential_ref=None,
+                                spec={"auth": admin_integrations.DATADOG_AUTH, "url": "https://mcp.datadoghq.com/v1/mcp"},
+                                actor="ops@example.com")
+    session.commit()
+    assert admin_integrations.carried_vendors(session) == frozenset()
+    plain = _lanes().lane_for("datadog", "datadog_monitors_read")
+    assert (plain.scopes, plain.handlers, plain.allow) == (
+        ("datadog:read",), ("datadog", "datadog-mcp"), ("datadog-mcp.*", "datadog.*"))
+
+    served = {"datadog-mcp": False}
+    _signs(monkeypatch, carries=lambda name: served[name])
+    assert admin_integrations.carried_vendors(session) == frozenset()
+    served["datadog-mcp"] = True
+    assert admin_integrations.carried_vendors(session) == {"datadog"} and admin_integrations.signed_vendors(session) == frozenset()
+
+    class _Clients:
+        liminal_admin = None
+
+    lanes = gateway_lane.current(session, _Clients())
+    assert lanes.carried == {"datadog"} and lanes.signed == frozenset()
+    lanes = gateway_lane.Lanes(cards=gateway_lane.parse_cards(GATEWAY_CARDS), known=True, carried=lanes.carried)
+    lane = lanes.lane_for("datadog", "datadog_monitors_read")
+    assert (lane.scopes, lane.handlers, lane.allow) == (("datadog:read",), ("datadog-mcp",), ("datadog-mcp.*",))
+    assert lanes.lane_for("datadog", "datadog_monitors_read", own_code=True) == plain
+    assert "datadog" in lanes.managed_handlers and "datadog.*" in lanes.managed_allow
+    assert lanes.opens_tool("datadog", "datadog_monitors_read")
+
+    bab = FakeBab(integrations=[{"integration": "datadog", "vendor": "datadog", "ceiling": ["datadog_monitors_read"]}])
+    bab._grants[1] = {"id": 1, "agent": "ledger", "integration": "datadog", "permission": "datadog_monitors_read", "state": "active"}
+    admin = FakeLiminalAdmin([GatewayGrant(issuer="cabal-core", persona="ledger", scopes=("datadog:read",),
+                                           allowed_handlers=("datadog", "datadog-mcp", "scratchpad"))])
+    _Clients.liminal_admin = admin
+    assert gateway_lane.heal(_Clients(), bab, ["ledger"], "room@kobo", lanes=lanes) == ["ledger"]
+    grant = admin.grants[("cabal-core", "ledger")]
+    assert (grant.scopes, grant.allowed_handlers) == (("datadog:read",), ("datadog-mcp", "scratchpad"))
+
+
+def test_an_agent_holding_review_gives_up_the_signing_handler_only_once_the_service_holds_the_sign_rules(
+        tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): an agent is offered one way to write a comment, and it is always one
+    that signs. On the first gateway alone that is the gateway's signing handler, and the heal
+    pass changes nothing. Nor does it in front of a permission service that lists no rules: the
+    room cannot know that one signs, so the target, the grant and the allow list stay as they
+    are. In front of one that lists them, the pass writes the sign rules, and the connection
+    counts as signed once the service answers them. From that pass the write target has the
+    vendor's own tools open, and the handler is off the agent's grant and its allow list, which
+    keep the vendor's target."""
+    import yaml as _yaml
+
+    from kobo_api import admin_integrations, gateway_lane
+    c, _, bab, github, admin = _github_room(tmp_path, fake_storage)
+    github._extra_clone_files["bundle/agent.yaml"] = _BARE_AGENT_YAML.replace(
+        "allow: [colleagues.list_colleagues, github.*]", "allow: [colleagues.list_colleagues, github-mcp-write.*, github-write.*]")
+    bab._integrations.append({"integration": "github-ledger", "vendor": "github", "kind": "account", "parent": "github",
+                              "ceiling": GITHUB_LEVELS, "spec": {"repositories": ["acme/infra"]}})
+    bab._grants[1] = {"id": 1, "agent": "ledger", "integration": "github-ledger", "permission": "github_pulls_review",
+                      "state": "active"}
+    held = GatewayGrant(issuer="cabal-core", persona="ledger", scopes=("github:review", "x:read"),
+                        allowed_handlers=("github-mcp-write", "github-write", "scratchpad"))
+    admin.grants[("cabal-core", "ledger")] = held
+    with c.app.state.session_factory() as s:
+        row = admin_store.put_integration(
+            s, vendor="github", name="GitHub", base_access="read", credential_ref=None, actor="ops@example.com",
+            spec={"auth": admin_integrations.GITHUB_AUTH, "identity": {"app_id": "1", "installation_id": "151256501"}})
+        admin_store.set_integration_state(s, row.id, state=admin_store.STATE_APPLIED, detail="live")
+        s.commit()
+        admin.targets = {"github-mcp": admin_integrations.github_target_spec(row),
+                         "github-mcp-write": admin_integrations.github_write_target_spec(row)}
+
+    def unchanged() -> bool:
+        return (admin.grants[("cabal-core", "ledger")] == held and github.pushes == []
+                and admin.targets["github-mcp-write"]["tool_scopes"] == FIRST_GATEWAY_GITHUB_WRITE_SCOPES
+                and admin_integrations.github_write_target_spec(row)["tool_scopes"] == FIRST_GATEWAY_GITHUB_WRITE_SCOPES)
+
+    # The first gateway alone.
+    assert gateway_lane._heal_ready_agents(c.app) == [] and unchanged() and bab.rules_puts == []
+
+    # The service carries the server and lists no rules: as before, pass after pass.
+    _signs(monkeypatch, session_factory=c.app.state.session_factory)
+    bab.lists_rules = False
+    for _ in range(2):
+        assert gateway_lane._heal_ready_agents(c.app) == [] and unchanged() and bab.rules_puts == []
+
+    # It lists them, and answers a write with nothing: the rules are written, and nothing opens yet.
+    bab.lists_rules = True
+    sign = admin_integrations.sign_rules(row)
+    put = bab.put_rules
+    monkeypatch.setattr(bab, "put_rules", lambda *args: put(*args) and {})
+    assert gateway_lane._heal_ready_agents(c.app) == [] and unchanged()
+    assert bab.rules_puts == [("github", None, sign, "room@kobo")]
+
+    # The next pass reads them back in the listing: signed from here.
+    assert gateway_lane._heal_ready_agents(c.app) == ["ledger"]
+    grant = admin.grants[("cabal-core", "ledger")]
+    assert (grant.scopes, grant.allowed_handlers) == (("github:review", "x:read"), ("github-mcp-write", "scratchpad"))
+    assert _yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]["allow"] == [
+        "colleagues.list_colleagues", "github-mcp-write.*"]
+    assert github.pushes[-1][1] == "kobo: withdraw the github tools"
+    assert "add_issue_comment" not in admin.targets["github-mcp-write"]["tool_scopes"]
+    assert admin.targets["github-mcp-write"]["tool_scopes"]["create_pull_request"] == "github:write"
+    assert admin.targets["github-mcp-write"] == admin_integrations.github_write_target_spec(row)
+    with c.app.state.session_factory() as s:
+        assert admin_integrations.confirmed_signs(s) == {"github": sign}
+    # In step from here: the next pass writes nothing.
+    github._extra_clone_files["bundle/agent.yaml"] = github.pushed_file("bundle/agent.yaml")
+    pushes = len(github.pushes)
+    assert gateway_lane._heal_ready_agents(c.app) == [] and len(github.pushes) == pushes and len(bab.rules_puts) == 1
+
+
+def test_a_save_opens_a_signed_tool_only_on_a_connection_the_service_is_known_to_sign(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): saving a connection the permission service carries sends the sign
+    rules with it and builds the target as the first gateway has it: the two tools the service
+    would sign stay behind the scope no lane grants, on the gateway and in the rules the service
+    is sent. The pass then reads the sign rules back from the service, and from there the
+    connection is signed: the rules and the target open the two tools at Write issues. Saved
+    again, it is built open, and the service still holds its sign rules."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_basic_probe", lambda *a: None)
+    bab = FakeBab(integrations=[], catalogue=ATLASSIAN_CATALOGUE)
+    bab.keeps = {"atlassian"}
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    _signs(monkeypatch, session_factory=client.app.state.session_factory)
+    body = {"vendor": "atlassian", "name": "Atlassian", "base_access": "write", "auth": "basic_token",
+            "identity": {"email": "bot@example.com"}, "secrets": {"TOKEN": "tok-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
+
+    assert client.post("/api/admin/integrations", json=body, headers=headers).json()["state"] == "applied"
+    assert admin.targets["atlassian"]["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
+    (held,) = bab.integrations("x")
+    assert held["sign"]["createJiraIssue"]["description"] == {"before": JIRA_SIGNATURE}
+    assert held["tool_rules"]["tools"]["createJiraIssue"] == held["tool_rules"]["tools"]["addOrEditJiraIssueComment"] == []
+
+    with client.app.state.session_factory() as session:
+        counts = admin_integrations.reconcile_targets(session, client.app.state.clients)
+    assert (counts["rules"], counts["put"]) == (1, 1)
+    opened = {**FIRST_GATEWAY_ATLASSIAN_SCOPES, "createJiraIssue": "atlassian:jira-write",
+              "addOrEditJiraIssueComment": "atlassian:jira-write"}
+    assert admin.targets["atlassian"]["tool_scopes"] == opened
+    (listed,) = bab.integrations("x")
+    assert listed["sign"] == held["sign"] and listed["tool_rules"]["tools"]["createJiraIssue"] == ["atlassian_jira_issues_write"]
+
+    assert client.post("/api/admin/integrations", json=body, headers=headers).json()["state"] == "applied"
+    assert admin.targets["atlassian"]["tool_scopes"] == opened
+    (saved,) = bab.integrations("x")
+    assert saved["sign"] == held["sign"] and saved["tool_rules"] == listed["tool_rules"]
+
+
+def test_the_reconcile_pass_keeps_the_permission_services_rules_and_signing_current(session__admin_store, monkeypatch):
+    """Gate (authorization): the permission service lists the tool rules and the signing it holds
+    for each connection, and the pass that fills in missing targets writes them again where they
+    are not the room's: on a connection that has none and on one that holds other ones. One that
+    holds the same rules, in whatever order, is left alone. The write carries the two keys and
+    nothing else, so what the service keeps for the connection stays. Where the service carries
+    the connection, the sign rules go first, beside the tool rules it holds; once the service
+    answers them the connection is signed, and the rules that open the signed tools follow in
+    the same pass. A service that lists neither key is one from before it listed them: it is
+    not written to, and its connection is not signed."""
+    from kobo_api import admin_integrations
+    session = session__admin_store
+    row = admin_store.put_integration(
+        session, vendor="atlassian", name="Atlassian", base_access="write", credential_ref="apps/kobo/integrations/atlassian",
+        spec={"auth": "basic_token", "url": "https://mcp.atlassian.com/v2/mcp", "identity": {"email": "bot@example.com"}},
+        actor="ops@example.com")
+    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail="live")
+    session.commit()
+    offered = ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
+    bab = FakeBab(integrations=[{"integration": "atlassian", "vendor": "atlassian", "ceiling": offered, "spec": {}}],
+                  catalogue=ATLASSIAN_CATALOGUE)
+    bab.keeps, bab.credentials["atlassian"] = {"atlassian"}, {"email": "bot@example.com", "token": "tok-1"}
+
+    class _Clients:
+        liminal_admin = None
+
+    clients = _Clients()
+    clients.bab = bab
+    closed = admin_integrations.service_spec(row, offered, admin_integrations.gateway_lane.current(session, clients))
+    assert set(closed) == {"tool_rules"} and closed["tool_rules"]["tools"]["createJiraIssue"] == []
+
+    # None held: written. The same held: left alone.
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 1
+    assert bab.rules_puts == [("atlassian", closed["tool_rules"], None, "room@kobo")]
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.rules_puts) == 1
+    # The same rules in another order are the same rules.
+    held = bab._integrations[0]["spec"]
+    held["tool_rules"] = {"default": list(reversed(closed["tool_rules"]["default"])),
+                          "tools": dict(reversed(list(closed["tool_rules"]["tools"].items())))}
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.rules_puts) == 1
+
+    # The service carries the connection and lists no rules: nothing is written, nothing is signed.
+    bab.lists_rules = False
+    factory = sessionmaker(bind=session.get_bind(), expire_on_commit=False)
+    _signs(monkeypatch, session_factory=factory)
+    sign = admin_integrations.sign_rules(row)
+    assert admin_integrations.reconcile_targets(session, clients) == {"put": 0, "present": 0, "failed": 0, "rules": 0}
+    assert len(bab.rules_puts) == 1 and not admin_integrations.signs_writes(row)
+    assert admin_integrations.target_spec(row)["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
+
+    # It lists them: the sign rules beside the rules it holds, then, signed, the rules that open the tools.
+    bab.lists_rules = True
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 2
+    (_, kept, first_sign, _), (integration, rules, sent_sign, actor) = bab.rules_puts[1:]
+    assert kept == held["tool_rules"] and kept["tools"]["createJiraIssue"] == []
+    assert first_sign == sign and (integration, sent_sign, actor) == ("atlassian", sign, "room@kobo")
+    assert rules["tools"]["createJiraIssue"] == rules["tools"]["addOrEditJiraIssueComment"] == ["atlassian_jira_issues_write"]
+    assert admin_integrations.signs_writes(row) and admin_integrations.confirmed_signs(session) == {"atlassian": sign}
+    assert admin_integrations.target_spec(row)["tool_scopes"]["createJiraIssue"] == "atlassian:jira-write"
+    (listed,) = bab.integrations("x")
+    assert listed["sign"] == sign and listed["tool_rules"] == rules and listed["credential_kept"] is True
+    assert bab.credentials["atlassian"] == {"email": "bot@example.com", "token": "tok-1"}
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.rules_puts) == 3
+
+    # The service stops listing them: the connection is no longer signed, and nothing is written.
+    bab.lists_rules = False
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.rules_puts) == 3
+    assert not admin_integrations.signs_writes(row) and admin_integrations.confirmed_signs(session) == {}
 
 
 def test_the_room_sets_back_a_gateway_grant_something_else_rewrote():

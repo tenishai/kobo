@@ -115,8 +115,28 @@ permission service which permissions open which of its tools
 (`spec.tool_rules`), so the service decides each call it carries the way the
 gateway does. The rules are read off the connection's gateway target and the
 lanes (`gateway_lane.tool_rules`) and sent with every put of the connection
-(`service_spec`). Saving a connection is what sends them, so one made before
-the room sent any gets its rules when it is saved again.
+(`service_spec`). The pass that fills in missing targets also keeps them
+current (`reconcile_targets`): it reads what the service lists for each such
+connection and writes the rules again, alone, where they differ.
+
+Where the permission service carries a vendor's server it can also sign what
+an agent writes there: a room that names agentgateway, for GitHub's write
+target and for Atlassian by an account's email and API token
+(`service_carries`). The room sends such a connection `spec.sign`
+(`sign_rules`), the text the service puts in front of a comment, a review, a
+new pull request, a new issue. A connection counts as signed (`signs_writes`)
+once the service is known to hold those rules: its listing answers them, or
+its answer to a write of them does. The pass keeps that record
+(`_reconcile_rules`, the `SIGNED_KEY` setting), so every process reads one
+answer. For a signed connection the target opens the vendor's own tools for
+those writes at the level that earns them, and the first gateway's two
+signing handlers are left out of a room-written agent's lanes
+(`gateway_lane.SUPERSEDED_HANDLERS`). Until then the target, the lanes and
+the grants are the ones a room on the first gateway has, which is where a
+room in front of a permission service that lists no rules stays. The room is
+told once, at boot, whether and where the service carries
+(`configure_signing`). A room whose vendor servers are on the first gateway
+is told nothing, and builds what it always built.
 """
 
 from __future__ import annotations
@@ -127,6 +147,8 @@ import logging
 import re
 import tempfile
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -193,11 +215,13 @@ ATLASSIAN_NEVER_SCOPE = "atlassian:never"
 ATLASSIAN_JIRA_WRITE_TOOLS: tuple[str, ...] = ("editJiraIssue", "transitionJiraIssue")
 ATLASSIAN_CONFLUENCE_WRITE_TOOLS: tuple[str, ...] = ("createConfluenceContent", "updateConfluenceContent")
 # The vendor's tools that write words a person reads in Jira (a new issue, a comment) are closed
-# for good (2026-11-08): those writes go through the gateway's `jira-write` handler, which signs
+# on the first gateway (2026-11-08): those writes go through its `jira-write` handler, which signs
 # each with the agent's name, so a Jira page tells agents apart. The field tools (edit, transition)
-# stay under the writing scope.
+# stay under the writing scope. Where the permission service signs (`signs_writes`) the two
+# tools in `ATLASSIAN_SIGNED_TOOLS` sit behind the writing scope instead (`target_spec`).
 ATLASSIAN_NEVER_TOOLS: tuple[str, ...] = ("createJiraIssue", "addOrEditJiraIssueComment",
                                           "executeWrite", "executeDestructive", "addGraphContext", "addTeamworkGraphContext")
+ATLASSIAN_SIGNED_TOOLS: tuple[str, ...] = ("createJiraIssue", "addOrEditJiraIssueComment")
 ATLASSIAN_WRITE_TOOLS: tuple[str, ...] = ATLASSIAN_JIRA_WRITE_TOOLS + ATLASSIAN_CONFLUENCE_WRITE_TOOLS + ATLASSIAN_NEVER_TOOLS
 TARGET_EXTRAS: dict[str, dict[str, Any]] = {
     ATLASSIAN_VENDOR: {"session": "per-persona", "tool_scopes": {
@@ -261,6 +285,7 @@ AUTH_KINDS = {
     "amplitude_service_account": "an Amplitude service account the permission service exchanges for short-lived read tokens",
 }
 DATADOG_AUTH = "datadog_service_account"
+DATADOG_VENDOR = "datadog"
 GITHUB_AUTH = room_credentials.GITHUB_AUTH
 SLACK_AUTH = room_credentials.SLACK_AUTH
 GITHUB_SECRET = room_credentials.BAB_GITHUB_SECRET
@@ -290,6 +315,10 @@ GITHUB_NEVER_SCOPE = "github:never"
 # the agent's name and portrait, since GitHub shows the room's App as the
 # author of everything an installation token writes. Repository creation and
 # forking, issue writes and Copilot requests are no level the room grants.
+# Where the permission service signs (`signs_writes`) three of the prose
+# tools open instead (`github_write_target_spec`): the two in
+# `GITHUB_SIGNED_REVIEW_TOOLS` at the Review level, `GITHUB_SIGNED_OPEN_TOOL`
+# at Open pull requests.
 GITHUB_WRITE_TOOL_SCOPES: dict[str, str] = {
     **dict.fromkeys((
         "create_branch", "create_or_update_file", "push_files", "update_pull_request",
@@ -302,6 +331,31 @@ GITHUB_WRITE_TOOL_SCOPES: dict[str, str] = {
         "pull_request_review_write",
     ), GITHUB_NEVER_SCOPE),
 }
+GITHUB_SIGNED_REVIEW_TOOLS: tuple[str, ...] = ("add_issue_comment", "pull_request_review_write")
+GITHUB_SIGNED_OPEN_TOOL = "create_pull_request"
+# The setting that names the connections the permission service is known to hold the room's
+# sign rules for, with the rules it holds: `{"connections": {id: sign}}`. Written by the
+# reconcile pass alone (`_reconcile_rules`), never by a person.
+SIGNED_KEY = "service.signs"
+# What the permission service puts in front of an agent's words where it carries the vendor's
+# server (`spec.sign`, built by `sign_rules`). The wording is the one the first gateway's two
+# signing handlers write (`github-write` and `jira-write`), which these rules stand in for, so a
+# page reads the same whichever way an agent's words reached it. `{agent}` is the service's to
+# fill in, with the name of the agent whose call it is; `{org}` and `{room}` are filled in here.
+# GitHub: the agent's portrait (its own `bundle/avatar.png`, which GitHub serves to anyone who
+# may see the agent's repository), its name in bold, a rule. Jira shows no image a browser
+# cannot fetch with the page's own session, so its signature is one line of text and a rule,
+# with a link to the agent's page when the room knows its own address.
+SIGN = "sign"
+SIGN_NAME_PREFIX = "[{agent}] "
+GITHUB_SIGN_PORTRAIT = ('<img src="https://github.com/{org}/agent-{agent}/raw/main/bundle/avatar.png" '
+                        'width="40" align="left" alt="{agent}">\n\n')
+GITHUB_SIGN_NAME = '**{agent}** · room agent\n\n<br clear="all">\n\n---\n\n'
+JIRA_SIGN_NAME = "🤖 **{agent}** · room agent"
+JIRA_SIGN_LINK = " · [open in the room]({room}/#/agents/{agent})"
+JIRA_SIGN_RULE = "\n\n---\n\n"
+# The signature is Markdown, so a signed call is made to say its text is.
+JIRA_SIGN_FORMAT = "markdown"
 GITHUB_PRIVATE_KEY_FIELD = "PRIVATE_KEY"
 _DIGITS = re.compile(r"^\d+$")
 # How long a connect waits for the permission service to see the Secret it just wrote
@@ -396,6 +450,75 @@ MODELS_PROVIDER_BEDROCK = model_providers.PROVIDER_BEDROCK
 BEDROCK_DEFAULT_REGION = cloud_access.BEDROCK_DEFAULT_REGION
 BEDROCK_AUTHS = frozenset({"aws_role", "aws_spoke"})
 _AWS_REGION = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
+
+
+def _none_confirmed() -> dict[str, Any]:
+    return {}
+
+
+@dataclass(frozen=True)
+class Signing:
+    """Where the permission service carries the room's vendor servers, and
+    what a signature needs of the room. `carries(name)` says whether the
+    gateway that reaches servers through the service is where the target
+    `name` is served (`gateway_pair.GatewayPair.serves` for a room that names
+    two gateways, `agentgateway_admin.AgentGatewayAdmin.serves` for one that
+    names only agentgateway). `confirmed()` answers the connections the
+    service is known to hold the room's sign rules for, each with those rules
+    (`confirmed_signs`, read from the room's database so the worker that runs
+    the pass and a process that saves a connection give one answer).
+    `github_org` is the organization the agents' repositories are in, for the
+    portrait; `room_url` the room's own https address, for the link to an
+    agent's page. Either may be empty."""
+
+    carries: Callable[[str], bool]
+    github_org: str = ""
+    room_url: str = ""
+    confirmed: Callable[[], dict[str, Any]] = _none_confirmed
+
+
+_signing: Signing | None = None
+
+
+def configure_signing(signing: Signing | None) -> None:
+    """Set at boot (`main.create_app`, from `signing_for`). None is a room
+    whose vendor servers are on the first gateway: its handlers sign, and
+    every spec here is built as it always was."""
+    global _signing
+    _signing = signing
+
+
+def confirmed_signs(session: Session) -> dict[str, Any]:
+    """The connections the permission service is known to hold the room's sign
+    rules for, each with the rules it holds, as the reconcile pass last kept
+    them (`_reconcile_rules`)."""
+    return dict((admin_store.get_setting(session, SIGNED_KEY) or {}).get("connections") or {})
+
+
+def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
+    """What `configure_signing` is given for this room: a `Signing` when the
+    room's gateway client says which targets it serves through the permission
+    service (`serves`, which only agentgateway's clients have) and the room
+    names that service; None otherwise. `session_factory` is how the confirmed
+    connections are read; without one, none is confirmed.
+
+    The room's address is the one a person's browser opens: the one its own
+    sign-in names (`sign_in.room_url`), else the one it declares to the
+    outside (`mcp.issuer_base_url`). Only an https address makes a link."""
+    serves = getattr(admin, "serves", None)
+    if serves is None or not config.bab_url:
+        return None
+
+    def confirmed() -> dict[str, Any]:
+        if session_factory is None:
+            return {}
+        with session_factory() as session:
+            return confirmed_signs(session)
+
+    room_url = (config.sign_in.room_url if config.sign_in_enabled else "") or config.mcp.issuer_base_url
+    room_url = room_url.strip().rstrip("/")
+    return Signing(carries=serves, github_org=config.github_org.strip(),
+                   room_url=room_url if room_url.startswith("https://") else "", confirmed=confirmed)
 
 
 def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> None:
@@ -697,7 +820,20 @@ def target_spec(row: AdminIntegration) -> dict[str, Any]:
     `[[target]]` keys without `name`): address, trust tier, bearer token from
     the env the synced Secret feeds. Scopes are the gateway operator's call
     and stay out of here. Only the `token` kind has a spec the gateway knows
-    whole; the other kinds go by pull request (`target_stanza`)."""
+    whole; the other kinds go by pull request (`target_stanza`).
+
+    Where the permission service signs an Atlassian connection's writes
+    (`signs_writes`), the two tools that write words a person reads sit behind
+    the Jira writing scope, not the scope no lane grants: the service puts the
+    agent's name on each call (`sign_rules`)."""
+    out = _token_target_spec(row)
+    if signs_writes(row):
+        out["tool_scopes"].update(dict.fromkeys(ATLASSIAN_SIGNED_TOOLS, ATLASSIAN_JIRA_WRITE_SCOPE))
+    return out
+
+
+def _token_target_spec(row: AdminIntegration) -> dict[str, Any]:
+    """`target_spec` as a room whose vendor servers are on the first gateway builds it."""
     spec = row.spec or {}
     auth = spec.get("auth", "token")
     if auth not in TOKEN_AUTHS:
@@ -963,10 +1099,20 @@ def github_write_target_spec(row: AdminIntegration) -> dict[str, Any]:
     requests level), with `tool_scopes` sending the creating tools to
     `github:write` (Open pull requests) and merge and delete to a scope no lane
     grants. The leased installation token is what the vendor enforces; the
-    scopes are what the gateway enforces before the call leaves."""
+    scopes are what the gateway enforces before the call leaves.
+
+    Where the permission service signs the connection's writes
+    (`signs_writes`), a comment and a review are not named, so they open with
+    the target at the Review level, and a new pull request sits behind
+    `github:write`: the service puts the agent's name on each (`sign_rules`).
+    Every other tool stays where it is."""
     spec = {k: v for k, v in github_target_spec(row).items() if k != "headers"}
     spec["required_scope"] = GITHUB_MCP_WRITE_SCOPE
     spec["tool_scopes"] = dict(GITHUB_WRITE_TOOL_SCOPES)
+    if signs_writes(row):
+        for tool in GITHUB_SIGNED_REVIEW_TOOLS:
+            del spec["tool_scopes"][tool]
+        spec["tool_scopes"][GITHUB_SIGNED_OPEN_TOOL] = GITHUB_WRITE_SCOPE
     return spec
 
 
@@ -1040,6 +1186,120 @@ def carried_target(spec: dict[str, Any]) -> bool:
         return True
     return (spec.get("auth_scheme") == "basic"
             and spec.get("required_scope") == gateway_lane.TARGET_LANES[ATLASSIAN_VENDOR].scopes[0])
+
+
+def service_carries(name: str, spec: dict[str, Any]) -> bool:
+    """Whether a call on the target `name`, whose spec is `spec`, goes through
+    the permission service: the service carries the target (`carried_target`)
+    and the room serves it from the gateway that reaches servers through the
+    service (`Signing.carries`). False in a room that was told nothing
+    (`configure_signing`)."""
+    return _signing is not None and carried_target(spec) and _signing.carries(name)
+
+
+def _carries_writes(row: AdminIntegration) -> bool:
+    """Whether the words agents write on this connection go through the
+    permission service: the room's GitHub App, asked of its write target, or
+    Atlassian, asked of its one target. Any other connection has no words to
+    sign. Atlassian connected with a service account's key is not carried, so
+    it keeps the first gateway's handler."""
+    spec = row.spec or {}
+    if _signing is None or spec.get("room_only"):
+        return False
+    auth = spec.get("auth", "token")
+    if auth == GITHUB_AUTH:
+        return service_carries(mcp_write_target_name(row.id), github_target_spec(row))
+    if row.vendor == ATLASSIAN_VENDOR and auth in TOKEN_AUTHS:
+        return service_carries(row.id, _token_target_spec(row))
+    return False
+
+
+def sign_rules(row: AdminIntegration) -> dict[str, Any] | None:
+    """`spec.sign` as the room sends it for a connection whose writes go
+    through the permission service (`_carries_writes`), None for any other:
+    `{tool: {field: rule}}`, where a rule is `{"before": text}` (the text goes
+    in front of the field), `{"before": text, "once": true}` (a field that
+    already starts with the text is left as it is) or `{"value": text}` (the
+    field is set to it). The service replaces `{agent}` in a text with the
+    name of the agent whose call it is.
+
+    GitHub: the signature in front of the body of a comment, a review and a
+    new pull request, and the agent's name in front of a new pull request's
+    title. Atlassian: the agent's name in front of a new issue's summary, the
+    signature in front of its description and of a comment, and both said to
+    be Markdown.
+
+    Sending the rules is not yet being signed: `signs_writes` says when the
+    service is known to hold them."""
+    if not _carries_writes(row) or _signing is None:
+        return None
+    prefix = {"before": SIGN_NAME_PREFIX, "once": True}
+    if (row.spec or {}).get("auth") == GITHUB_AUTH:
+        org = _signing.github_org
+        body = {"before": (GITHUB_SIGN_PORTRAIT.replace("{org}", org) if org else "") + GITHUB_SIGN_NAME}
+        return {**{tool: {"body": dict(body)} for tool in GITHUB_SIGNED_REVIEW_TOOLS},
+                GITHUB_SIGNED_OPEN_TOOL: {"title": prefix, "body": dict(body)}}
+    room = _signing.room_url
+    text = {"before": JIRA_SIGN_NAME + (JIRA_SIGN_LINK.replace("{room}", room) if room else "") + JIRA_SIGN_RULE}
+    create, comment = ATLASSIAN_SIGNED_TOOLS
+    return {create: {"summary": prefix, "description": dict(text), "contentFormat": {"value": JIRA_SIGN_FORMAT}},
+            comment: {"commentBody": dict(text), "contentFormat": {"value": JIRA_SIGN_FORMAT}}}
+
+
+def signs_writes(row: AdminIntegration, confirmed: dict[str, Any] | None = None) -> bool:
+    """Whether the permission service signs the words agents write on this
+    connection: it is known to hold, for the connection, the sign rules the
+    room sends today (`sign_rules`). `confirmed` is the record to read
+    (`confirmed_signs`); left out, the room's own (`Signing.confirmed`).
+
+    This is what opens the vendor's own writing tools on the connection's
+    target and takes the first gateway's signing handler out of the lanes. A
+    connection the service does not hold the rules for yet, or a service that
+    lists no rules, leaves both as a room on the first gateway has them."""
+    if _signing is None:
+        return False
+    held = (_signing.confirmed() if confirmed is None else confirmed).get(row.id)
+    if held is None:
+        return False
+    sign = sign_rules(row)
+    return sign is not None and _unordered(held) == _unordered(sign)
+
+
+def signed_vendors(session: Session) -> frozenset[str]:
+    """The vendors with a connection whose writes the permission service
+    signs now (`signs_writes`): what `gateway_lane.current` leaves the first
+    gateway's signing handlers out by. Empty in a room that was told nothing."""
+    if _signing is None:
+        return frozenset()
+    confirmed = confirmed_signs(session)
+    return frozenset(_lane_vendor(row) for row in admin_store.list_integrations(session) if signs_writes(row, confirmed))
+
+
+def carried_vendors(session: Session) -> frozenset[str]:
+    """The vendors whose own MCP server the room serves through the permission
+    service now, of the vendors' servers the room connects by name (Datadog's
+    and GitHub's): what `gateway_lane.current` leaves out the first gateway's
+    handlers such a server replaces by. Nothing to do with signing. Empty in
+    a room that was told nothing."""
+    if _signing is None:
+        return frozenset()
+    out: set[str] = set()
+    for row in admin_store.list_integrations(session):
+        spec = row.spec or {}
+        if spec.get("auth") not in MCP_AUTHS or spec.get("room_only"):
+            continue
+        target = datadog_target_spec(row) if spec.get("auth") == DATADOG_AUTH else github_target_spec(row)
+        if service_carries(mcp_target_name(row.id), target):
+            out.add(_lane_vendor(row))
+    return frozenset(out)
+
+
+def _lane_vendor(row: AdminIntegration) -> str:
+    """The vendor a grant on this connection is held under, as the lanes name it."""
+    auth = (row.spec or {}).get("auth")
+    if auth == GITHUB_AUTH:
+        return room_credentials.GITHUB_VENDOR
+    return DATADOG_VENDOR if auth == DATADOG_AUTH else row.vendor
 
 
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -1130,9 +1390,17 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     address and owner, `bab.mcp_connection`; nothing for Atlassian) plus
     `tool_rules`, read off the target the gateway gets for the same row
     (`gateway_lane.tool_rules`). `permissions` is every permission the
-    service offers the vendor. Never a credential."""
+    service offers the vendor. Never a credential.
+
+    Where the connection's writes go through the service it also carries
+    `sign` (`sign_rules`), on every put, so a save never takes away what the
+    service signs by. That holds for the room's GitHub App too, which is then
+    the one other kind with a spec here: what the service is told of it
+    (`_github_service_spec`) plus `sign`, and no `tool_rules`, since its
+    credential is made for each agent."""
+    sign = sign_rules(row)
     if not shares_one_credential(row):
-        return None
+        return None if sign is None else {**_github_service_spec(row), SIGN: sign}
     spec = row.spec or {}
     out: dict[str, Any] = {}
     if spec.get("auth") == MCP_SERVER_AUTH:
@@ -1140,13 +1408,25 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
                                         owner=str((spec.get("identity") or {}).get("owner") or ""))
     out[TOOL_RULES] = gateway_lane.tool_rules(live_target_spec(row) or {}, gateway_lane.connection_vendor(row.vendor, row.id) or "",
                                               permissions, lanes)
+    if sign is not None:
+        out[SIGN] = sign
     return out
+
+
+def _github_service_spec(row: AdminIntegration) -> dict[str, Any]:
+    """What the permission service is told of the room's GitHub App: the
+    installation it mints from, the connection's name, and the account the
+    installation is on when the probe named one."""
+    identity = (row.spec or {}).get("identity") or {}
+    account = str(identity.get("account") or "")
+    return {"installation_id": identity.get("installation_id"), "name": row.name, **({"account": account} if account else {})}
 
 
 def _spec_for_service(session: Session, clients: Clients | None, bab, row: AdminIntegration, actor: str) -> dict[str, Any] | None:
     """`service_spec` from what the service offers the vendor and the lanes as they stand now."""
     if not shares_one_credential(row):
-        return None
+        # Only a sign, which needs neither.
+        return service_spec(row, [], gateway_lane.Lanes())
     return service_spec(row, bab_mod.all_permissions(bab, row.vendor, actor), gateway_lane.current(session, clients))
 
 
@@ -1287,9 +1567,118 @@ def apply_target_live(clients: Clients | None, row: AdminIntegration, *, remove:
     return "live on the gateway: " + "; ".join(states)
 
 
+def _unordered(value: Any) -> Any:
+    """`value` with every list in it sorted, so two sets of rules that name
+    the same permissions in another order compare equal."""
+    if isinstance(value, dict):
+        return {key: _unordered(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return sorted((_unordered(item) for item in value), key=repr)
+    return value
+
+
+def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str, int]) -> None:
+    """Bring the tool rules and the signing the permission service holds for
+    each applied connection in step with what the room would send today
+    (`service_spec`), count each write under `rules`, and keep the record of
+    which connections the service signs (`confirmed_signs`).
+
+    The service lists both for every connection (`tool_rules` and `sign`, null
+    for one that has none). A write is of the two alone (`bab.put_rules`):
+    nothing else of what the service holds for the connection changes, and no
+    credential is sent. A service whose listing carries neither key is one
+    from before it listed them: it is not written to, and no connection of
+    its is ever confirmed.
+
+    Signing first. A connection the room sends sign rules for (`sign_rules`)
+    is confirmed when the listing answers those rules; one whose listing
+    answers others is written the room's, beside the tool rules it holds, and
+    is confirmed when the service answers the write with them (else by the
+    listing, on the next pass). The record is stored before anything is built
+    from it. Then the tool rules, which for a confirmed connection are the
+    ones that open the tools the service signs: any that differ are written.
+    So the service holds the signature before it holds a rule that opens a
+    signed tool, and both before `reconcile_targets` opens the target.
+
+    A vendor whose permissions cannot be read this pass is left for the next:
+    the rules are worked out from them. A pass that cannot read the service's
+    listing changes nothing, the record included, and a connection that is
+    being saved as the pass runs (not applied yet) keeps the record it had."""
+    bab = _bab(clients)
+    if bab is None:
+        return
+    actor = bab_mod.ROOM_ACTOR
+    try:
+        listed = {str(i.get("integration")): dict(i) for i in bab.integrations(actor)}
+    except ClientError as exc:
+        log.warning("the permission service's connections could not be read for the reconcile pass: %s", exc)
+        return
+    every = admin_store.list_integrations(session)
+    rows = [row for row in every if row.state == admin_store.STATE_APPLIED]
+    refused: set[str] = set()
+
+    def write(row: AdminIntegration, rules: Any, sign: Any) -> dict | None:
+        try:
+            answer = bab.put_rules(row.id, rules, sign, actor)
+        except ClientError as exc:
+            counts["failed"] += 1
+            refused.add(row.id)
+            log.warning("the permission service refused the rules of connection %s: %s", row.id, exc)
+            return None
+        counts["rules"] += 1
+        listed[row.id].update({TOOL_RULES: rules, SIGN: sign})
+        log.info("the permission service's rules for connection %s were brought in step with the room's", row.id)
+        return answer if isinstance(answer, dict) else {}
+
+    before = confirmed_signs(session)
+    confirmed: dict[str, Any] = {row.id: before[row.id] for row in every
+                                 if row.state != admin_store.STATE_APPLIED and row.id in before}
+    for row in rows:
+        held, sign = listed.get(row.id), sign_rules(row)
+        if sign is None or held is None or TOOL_RULES not in held or SIGN not in held:
+            continue
+        if _unordered(held[SIGN]) == _unordered(sign):
+            confirmed[row.id] = sign
+            continue
+        answer = write(row, held[TOOL_RULES], sign)
+        if answer is not None and _unordered(answer.get(SIGN)) == _unordered(sign):
+            confirmed[row.id] = sign
+    if _unordered(confirmed) != _unordered(before):
+        admin_store.put_setting(session, SIGNED_KEY, {"connections": confirmed}, actor="room", recorded=False)
+        # Stored now: the specs built below, here and in any other process, read it.
+        session.commit()
+
+    lanes: gateway_lane.Lanes | None = None
+    offered: dict[str, list[str]] = {}
+    for row in rows:
+        held = listed.get(row.id)
+        if held is None or TOOL_RULES not in held or SIGN not in held or row.id in refused:
+            continue
+        permissions: list[str] = []
+        if shares_one_credential(row):
+            if row.vendor not in offered:
+                offered[row.vendor] = bab_mod.all_permissions(bab, row.vendor, actor)
+            permissions = offered[row.vendor]
+            if not permissions:
+                continue
+            lanes = lanes if lanes is not None else gateway_lane.current(session, clients)
+        wanted = service_spec(row, permissions, lanes if lanes is not None else gateway_lane.Lanes())
+        if wanted is None:
+            continue
+        rules, sign = wanted.get(TOOL_RULES), wanted.get(SIGN)
+        if _unordered(held[TOOL_RULES]) != _unordered(rules) or _unordered(held[SIGN]) != _unordered(sign):
+            write(row, rules, sign)
+
+
+def _scopes(spec: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """The part of a target's spec that says which scope each tool sits behind."""
+    return spec.get("required_scope"), dict(spec.get("tool_scopes") or {})
+
+
 def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, int]:
     """Put on the gateway every live target an applied connection owes and the
-    gateway lacks, and count what was done (`put`, `present`, `failed`).
+    gateway lacks, and count what was done (`put`, `present`, `failed`, and
+    `rules` for `_reconcile_rules`, which runs first).
 
     Connect is otherwise the only place a target is written, so a connection
     made before the room learned a target type never got it: GitHub connected
@@ -1298,14 +1687,24 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
     pull requests earned a lane to a door that was not there (2026-11-06).
     Runs with the gateway grant heal pass and from the admin access sync.
     Never overwrites a target the gateway already serves, whatever its spec:
-    a connect decides specs, this only fills gaps. Best effort: one row's
-    refusal never stops the rest, and no admin plane means nothing to do."""
+    a connect decides specs, this only fills gaps. One kind of target is the
+    exception: where the permission service signs a connection's writes
+    (`signs_writes`), a target whose tools sit behind other scopes than the
+    room builds today is put again, so a connection made before the service
+    signed opens the vendor's own writing tools without being saved again.
+    The rules go to the service first and the target after, and a connection
+    counts as signed only once the service is known to hold its sign rules
+    (`_reconcile_rules`), so the service signs before a tool it signs opens.
+    A connection that is not signed keeps its target as it is. Best effort:
+    one row's refusal never stops the rest, and no admin plane means no
+    target to put."""
     admin = _admin(clients)
-    counts = {"put": 0, "present": 0, "failed": 0}
+    counts = {"put": 0, "present": 0, "failed": 0, "rules": 0}
+    _reconcile_rules(session, clients, counts)
     if admin is None:
         return counts
     try:
-        live = {str(t.get("name")) for t in admin.list_targets()}
+        live = {str(t.get("name")): t.get("spec") or {} for t in admin.list_targets()}
     except ClientError as exc:
         log.warning("gateway targets could not be read for the reconcile pass: %s", exc)
         return counts
@@ -1316,18 +1715,26 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
         if spec is None:
             continue
         owed = {gateway_target_name(row): spec, **extra_live_targets(row)}
+        signed = signs_writes(row)
         for name, target_spec_ in owed.items():
-            if name in live:
+            there = name in live
+            if there and not (signed and _scopes(live[name]) != _scopes(target_spec_)):
                 counts["present"] += 1
                 continue
             try:
                 admin.put_target(name, target_spec_)
             except ClientError as exc:
                 counts["failed"] += 1
-                log.warning("the gateway lacked the %s target of connection %s and refused it: %s", name, row.id, exc)
+                if there:
+                    log.warning("the gateway refused the %s target of connection %s its new scopes: %s", name, row.id, exc)
+                else:
+                    log.warning("the gateway lacked the %s target of connection %s and refused it: %s", name, row.id, exc)
                 continue
             counts["put"] += 1
-            log.warning("the gateway lacked the %s target of connection %s; put it back", name, row.id)
+            if there:
+                log.info("the %s target of connection %s was put again with the scopes the room builds now", name, row.id)
+            else:
+                log.warning("the gateway lacked the %s target of connection %s; put it back", name, row.id)
     return counts
 
 
@@ -1695,7 +2102,8 @@ def _connect_github(
         detail = (f"GitHub agreed: the permission service read installation {inst}"
                   + (f" on {account}" if account else "") + f" and minted a probe token that sees "
                   f"{probed.get('repositories', 0)} repositories; the app is in {where}")
-    spec_for_bab = {"installation_id": inst, "name": name, **({"account": account} if account else {})}
+    # With `sign` where this connection's writes go through the permission service (`service_spec`).
+    spec_for_bab = _spec_for_service(session, clients, bab, row, actor) or _github_service_spec(row)
     try:
         # Every github permission, not the read tier alone: the levels (Read, Review
         # pull requests, Open pull requests) are each agent's to ask on its own
