@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.120] - 2026-12-22
+
 ### Added
 
 - **The room's MCP server follows how the room knows a person.** It used to be on only where a
