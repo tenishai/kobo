@@ -647,11 +647,44 @@ def register(mcp: FastMCP, app: Any) -> None:
     ) -> dict:
         """What `agent` may reach outside the room: the Access tab, from
         chat. `grants` is what it holds, `pending` what waits for a
-        reviewer, and `vendors` what it can ask for, each with its `id` and
-        its tree of permission ids (what `kobo_request_access` takes).
-        `can_request` says whether you may ask on its behalf. For an agent
-        that runs its team's own code, `wiring` says whether its repository
-        carries what it needs to use a grant.
+        reviewer, and `vendors` what it can ask for, each with its
+        `accounts` (a request names one account's `id`) and its tree of
+        permissions (a request names permissions by `name`); both are what
+        `kobo_request_access` takes. `can_request` says whether you may ask
+        on its behalf. For an agent that runs its team's own code, `wiring`
+        says whether its repository carries what it needs to use a grant.
+
+        A permission that carries `level` stands for several read
+        permissions at once: `all` is every read permission on the
+        connection (full read access), `area` is one part of it, and
+        `covers` names the read permissions it includes. Ask for a level by
+        its `name`, like any other permission. An agent that holds a level
+        holds what it covers, so prefer one level to the permissions under
+        it, and do not ask for both. No level includes a write permission
+        (`tier` `mutate` or `destroy`): each of those is asked for by
+        itself. A permission marked `hidden` is no longer offered: do not
+        ask for it. It is listed because an agent may still hold it under
+        `grants`; the level that covers it is what to ask for in its place.
+        A room whose permission service has no levels sends none of these
+        three fields, and every permission is then asked for by itself.
+
+        Where there are levels, each of a vendor's `accounts` also carries
+        `read` and `write`: that connection as the Access tab shows it,
+        worked out by the room, so you do not derive it from the tree.
+        `read.state` is where the agent stands: `none`, `areas` (part) or
+        `all` (full read access, held or asked for). `read.all` is the full
+        read access row, null for a vendor without one. `read.areas` are
+        the rows to pick in its place (`areas_kind` says whether they are
+        `areas` or single `permissions`), `read.other` are read permissions
+        no level includes, and `read.individual` are permissions no longer
+        offered that the agent still holds. `write` is one row per write
+        permission. Each row has the `name` to ask for, a `label`, a
+        `description` and a `status`: `granted` (with `expires_at`),
+        `pending` (waiting for a reviewer), `included` (reached through the
+        held level named in `included_in`), `not_permitted` (the connection
+        does not allow it), `no_tool` (no tool uses it yet),
+        `repositories_required` (GitHub: needs picked repositories) or
+        `available`. Ask only for rows that are `available` or `included`.
 
         `github` is its repository set, when you may read it: `selected` is
         the set in force, `waiting` a pick held for review, `total` how many

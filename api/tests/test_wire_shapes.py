@@ -5471,6 +5471,106 @@ def test_a_request_on_a_github_child_carries_the_repository_set_for_review(a2a_r
     assert [g["integration"] for g in page["grants"]] == ["github-asker"]
 
 
+def test_a_level_reaches_the_access_tab_and_an_assistant_as_the_permission_service_sent_it(a2a_room):
+    """Wire shape (`GET /api/agents/{name}/access`, read by the Access tab, and the room's MCP
+    tools `kobo_get_agent_access` and `kobo_request_access`, read by an assistant): a
+    permission's `level`, `covers` and `hidden` arrive exactly as the permission service sent
+    them, a level is asked for by its name like any other permission, and a level opens a tool
+    when something it covers does. A service with no levels sends none of the three keys and
+    the room adds none: their absence is what keeps the earlier list on the page."""
+    c, h, bab = a2a_room.client, a2a_room.headers, a2a_room.bab
+    keys = ("level", "covers", "hidden")
+
+    def permissions(page, vendor):
+        return {p["name"]: p for v in page["vendors"] if v["id"] == vendor for g in v["groups"] for p in g["permissions"]}
+
+    before = c.get("/api/agents/asker/access", headers=h).json()
+    assert not [k for v in before["vendors"] for g in v["groups"] for p in g["permissions"] for k in keys if k in p]
+
+    covered = ["datadog_monitors_read", "datadog_slos_read"]
+    bab._catalogue["datadog"] = {"vendor": "datadog", "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}], "groups": [
+        {"name": "Read access", "permissions": [
+            {"name": "datadog_all_read", "tier": "read", "level": "all", "label": "Everything",
+             "description": "Every read permission on this connection", "covers": covered},
+            {"name": "datadog_area_slos_read", "tier": "read", "level": "area", "label": "SLOs",
+             "description": "Service level objectives", "covers": ["datadog_slos_read"]},
+            {"name": "datadog_monitors_read", "tier": "read", "label": "Monitors", "description": "List and read monitors"},
+            {"name": "datadog_slos_read", "tier": "read", "description": "SLOs", "hidden": True}]}]}
+    bab.put_integration("datadog", "datadog", {"name": "Datadog"}, ["datadog_all_read", *covered], "ops@example.com")
+
+    page = c.get("/api/agents/asker/access", headers=h).json()
+    rows = permissions(page, "datadog")
+    assert {name: {k: p[k] for k in keys if k in p} for name, p in rows.items()} == {
+        "datadog_all_read": {"level": "all", "covers": covered},
+        "datadog_area_slos_read": {"level": "area", "covers": ["datadog_slos_read"]},
+        "datadog_monitors_read": {},
+        "datadog_slos_read": {"hidden": True},
+    }
+    assert rows["datadog_all_read"]["label"] == "Everything"
+    # The level opens the tools of what it covers; an area over a permission no tool uses opens none.
+    assert {name: p["tool"] for name, p in rows.items()} == {
+        "datadog_all_read": True, "datadog_area_slos_read": False, "datadog_monitors_read": True, "datadog_slos_read": False}
+
+    # The connection as two blocks, worked out once in the room (`bab.connection_access`) for the
+    # page and an assistant alike. The same case is pinned for the UI's test double of this
+    # function in ui/src/components/AccessLevels.test.ts; keep the two literals identical.
+    def row(name, label, description, status, **more):
+        return {"name": name, "label": label, "description": description, "tier": "read", "status": status,
+                "grant_id": None, "expires_at": None, "included_in": None, **more}
+
+    def connection(page):
+        (account,) = next(v for v in page["vendors"] if v["id"] == "datadog")["accounts"]
+        return {"read": account["read"], "write": account["write"]}
+
+    assert connection(page)["read"]["state"] == "none" and connection(page)["read"]["individual"] == []
+    bab._grants[1] = {"id": 1, "agent": "asker", "integration": "datadog", "permission": "datadog_slos_read", "tier": "read",
+                      "gated": False, "expires_at": None, "granted_by": "ops@example.com",
+                      "created_at": "2026-10-29T12:05:00", "request_id": None, "state": "active"}
+    page = c.get("/api/agents/asker/access", headers=h).json()
+    assert connection(page) == {
+        "read": {
+            "state": "areas",
+            "all": row("datadog_all_read", "Everything", "Every read permission on this connection", "available"),
+            "areas": [row("datadog_area_slos_read", "SLOs", "Service level objectives", "no_tool", covered_by_all=True)],
+            "areas_kind": "areas",
+            "other": [row("datadog_monitors_read", "Monitors", "List and read monitors", "available")],
+            "individual": [{"name": "datadog_slos_read", "label": None, "tier": "read", "grant_id": 1, "expires_at": None}],
+        },
+        "write": [],
+    }
+    assert page["can_revoke"] is True
+    # A vendor the permission service gives no level, with more than one read permission, keeps
+    # its list: no blocks. One with a single read permission gets them.
+    aws = next(v for v in page["vendors"] if v["id"] == "aws")
+    assert all("read" not in a and "write" not in a for a in aws["accounts"])
+
+    c.app.state.config = c.app.state.config.model_copy(update={"mcp": MCPConfig(
+        allow_without_iap=True, oauth_client_id="cid", workspace_domain="example.com",
+        issuer_base_url="https://room.example.com")})
+    mcp = build_mcp_server(c.app)
+    ops = _ctx_for("ops@example.com")
+    told = _call_tool(mcp, "kobo_get_agent_access", ops, agent="asker")
+    assert permissions(told, "datadog") == rows and connection(told) == connection(page)
+    asked = _call_tool(mcp, "kobo_request_access", ops, agent="asker", integration="datadog",
+                       permissions=["datadog_all_read"], note="reads every monitor and dashboard")
+    after = _call_tool(mcp, "kobo_get_agent_access", ops, agent="asker")
+    assert [(r["id"], r["integration"], r["permissions"]) for r in after["pending"]] == [
+        (asked["requested"]["id"], "datadog", ["datadog_all_read"])]
+    # Asked for and not yet approved: the connection stands at full read access, pending.
+    assert (connection(after)["read"]["state"], connection(after)["read"]["all"]["status"]) == ("all", "pending")
+    # Approved: what the level covers reads as included, by the level's name.
+    c.post("/api/admin/access/decide", headers=h, json={"ids": [asked["requested"]["id"]], "verdict": "approve"})
+    held = connection(_call_tool(mcp, "kobo_get_agent_access", ops, agent="asker"))["read"]
+    assert held["all"]["status"] == "granted" and held["all"]["grant_id"]
+    assert held["other"] == [row("datadog_monitors_read", "Monitors", "List and read monitors", "included",
+                                 included_in="datadog_all_read")]
+    # What an assistant is told about a level is in the tools' own descriptions.
+    described = {t.name: t.description for t in mcp._tool_manager.list_tools()}
+    for tool in ("kobo_get_agent_access", "kobo_request_access"):
+        assert all(f"`{k}`" in described[tool] for k in keys), tool
+    assert all(f"`{k}`" in described["kobo_get_agent_access"] for k in ("read", "write", "read.state", "status"))
+
+
 # --- the Audit page's Agents tab (kobo#371) ---
 
 

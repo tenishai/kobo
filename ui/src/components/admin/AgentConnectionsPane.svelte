@@ -207,7 +207,7 @@
                 {/if}
 
                 {#if held.length === 0 && v.leases.length === 0}
-                  <p class="ac__none">A connection and nothing held on it yet.</p>
+                  <p class="ac__none">A connection and nothing granted on it yet.</p>
                 {/if}
               </section>
             {/each}

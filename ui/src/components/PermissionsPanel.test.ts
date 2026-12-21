@@ -176,13 +176,13 @@ describe("PermissionsPanel", () => {
     expect(screen.getByText("1 selected")).not.toBeNull();
     // Above the ceiling is greyed with the reason, not hidden: the read rows
     // kms and ec2, and the destroy row the connection does not carry.
-    expect(screen.getAllByText("the connection does not allow this").length).toBe(3);
+    expect(screen.getAllByText("Not permitted on this connection").length).toBe(3);
     expect((screen.getByLabelText(/kms/) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText(/Remove an ECS service/) as HTMLInputElement).disabled).toBe(true);
     // Issue #474: a row the connection allows but no tool uses yet is greyed
     // too, with its own reason, and is not counted as something to ask for.
     expect((screen.getByLabelText(/Macie/) as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByText("no tool uses this yet")).not.toBeNull();
+    expect(screen.getByText("No tool uses this permission yet")).not.toBeNull();
     expect(screen.getByPlaceholderText("Find a permission (3 this connection allows)")).not.toBeNull();
 
     // Search narrows the list.
@@ -295,13 +295,13 @@ describe("PermissionsPanel", () => {
     expect(github.getByRole("button", { name: /GitHub/ }).textContent).toContain("2 repositories");
     expect(github.getAllByText("acme-eng/billing")).toHaveLength(2);
     expect(github.getByText("Review pull requests")).not.toBeNull();
-    expect(github.getByText("waiting for review")).not.toBeNull();
+    expect(github.getByText("Pending review")).not.toBeNull();
     expect(github.getByText(/asked by owner@example.com/)).not.toBeNull();
-    expect(github.getByRole("button", { name: /GitHub/ }).textContent).toContain("1 held, 1 waiting for review");
+    expect(github.getByRole("button", { name: /GitHub/ }).textContent).toContain("1 granted, 1 pending review");
     // The other vendors hold nothing, and their closed rows say so; the ask
     // grant is a pair under Agent to agent, not a row here.
     const aws = within(screen.getByRole("region", { name: "AWS" }));
-    expect(aws.getByText("Nothing held yet")).not.toBeNull();
+    expect(aws.getByText("Nothing granted yet")).not.toBeNull();
     expect(screen.queryByText("auditor")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Held" })).toBeNull();
   });
@@ -361,9 +361,9 @@ describe("PermissionsPanel: compact rows (issue #382)", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByLabelText("Find a permission")).toBeNull();
     expect(document.querySelectorAll('[aria-expanded="true"]')).toHaveLength(0);
-    expect(datadog.textContent).toContain("1 held");
+    expect(datadog.textContent).toContain("1 granted");
     expect(datadog.textContent).toContain("Ask for more");
-    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Nothing held yet");
+    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Nothing granted yet");
 
     await fireEvent.click(screen.getByRole("button", { name: /AWS/ }));
     expect(expanded(/AWS/)).toBe("true");
@@ -429,7 +429,7 @@ describe("PermissionsPanel: compact rows (issue #382)", () => {
     expect(line.className).toContain("row__summary--warn");
     // A vendor with a failure has something to look at: it sorts first.
     expect(rowLabels()).toEqual(["AWS", "Datadog"]);
-    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Nothing held yet");
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Nothing granted yet");
     // Only the access route is read: the clearing is the server's.
     expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).includes("/access"))).toBe(true);
   });
@@ -489,7 +489,7 @@ describe("PermissionsPanel: GitHub (issue #365)", () => {
     const open = screen.getByLabelText(/Open pull requests/) as HTMLInputElement;
     expect(review.disabled).toBe(false);
     expect(open.disabled).toBe(true);
-    expect(screen.getByText("the connection does not allow this")).not.toBeNull();
+    expect(screen.getByText("Not permitted on this connection")).not.toBeNull();
     expect(screen.getByText("acme-eng/ledger, acme-eng/billing")).not.toBeNull();
 
     await fireEvent.click(read);
@@ -533,7 +533,7 @@ describe("PermissionsPanel: GitHub (issue #365)", () => {
     expect(read.disabled).toBe(false);
     expect((screen.getByLabelText(/Review pull requests/) as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText(/Open pull requests/) as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getAllByText("every repository is Read only; pick repositories for this")).toHaveLength(2);
+    expect(screen.getAllByText("Requires selected repositories")).toHaveLength(2);
   });
 
   it("pre-checks the saved set, keeps Save dead until it changes, and shows the 422 sentence inline", async () => {
@@ -649,10 +649,10 @@ describe("PermissionsPanel: GitHub (issue #365)", () => {
 
     // Still on the repositories: the new one stays ticked and says it waits,
     // and the way on is the level for the set the agent has now.
-    expect(await screen.findByText(/Waiting for review: acme-eng\/website\./)).not.toBeNull();
+    expect(await screen.findByText(/Pending review: acme-eng\/website\./)).not.toBeNull();
     const added = screen.getByLabelText(/acme-eng\/website/) as HTMLInputElement;
     expect(added.checked).toBe(true);
-    expect(added.closest("label")?.textContent).toContain("waiting for review");
+    expect(added.closest("label")?.textContent).toContain("pending review");
     expect(screen.queryByText("Repositories saved. Pick the level next.")).toBeNull();
     expect(screen.getByRole("button", { name: "Choose the level" })).not.toBeNull();
   });
