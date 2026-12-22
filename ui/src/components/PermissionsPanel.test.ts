@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { whenDate } from "../lib/time";
 import {
-  AWS, DATADOG, FILES_WRITE, GITHUB, GWORKSPACE, MCP_SERVER, answer, grant, readAccess, scopedGrant, scopedRequest, standing, writeRow,
+  AWS, DATADOG, FILES_WRITE, GCP, GITHUB, GWORKSPACE, MCP_SERVER, answer, grant, readAccess, scopedGrant, scopedRequest, standing, writeRow,
   type AccessAnswer,
 } from "../test-utils/accessFixtures";
 import { renderWithClient } from "../test-utils/render";
@@ -101,7 +101,7 @@ afterEach(() => {
 });
 
 describe("Read access is one switch for each connection", () => {
-  it("turns read on with one call, then reads Pending review until a reviewer decides", async () => {
+  it("turns read on with one call, then reads Waiting for review until a reviewer decides", async () => {
     const { calls } = room({ vendors: [datadog()] }, {
       on: (_, state) => {
         state.vendors = [datadog(readAccess("waiting", { covers: COVERS }))];
@@ -121,11 +121,11 @@ describe("Read access is one switch for each connection", () => {
     await vi.waitFor(() => expect(calls).toEqual([{ method: "PUT", path: READ, body: { connection: "datadog" } }]));
 
     // The request waits: the switch says so in the page's words for a waiting request, and is held.
-    expect(await screen.findByText("Pending review")).not.toBeNull();
+    expect(await screen.findByText("Waiting for review")).not.toBeNull();
     expect(screen.getByText(`Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}.`)).not.toBeNull();
     expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
     expect(readSwitch("Datadog").disabled).toBe(true);
-    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access pending review");
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access waiting for review");
   });
 
   it("turns read off with one call", async () => {
@@ -189,6 +189,45 @@ describe("Read access is one switch for each connection", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     expect(await screen.findByText("This connection allows no read access.")).not.toBeNull();
     expect(readSwitch("Datadog").disabled).toBe(true);
+  });
+});
+
+describe("Read means read", () => {
+  it("lists a read-tier permission the switch does not cover under Other permissions, asked for by itself", async () => {
+    const models = "gcp_vertex_ai_user";
+    const gcp = standing(GCP, {
+      read: readAccess("on", { covers: "Configuration and status of every service in this project. Never the data stored in them." }),
+      other: [writeRow(GCP, models)],
+    });
+    const { calls } = room({ vendors: [gcp] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Cloud/);
+
+    const other = within(screen.getByRole("region", { name: "Other permissions" }));
+    expect(other.getByText("Not part of read access. Each is requested by itself and reviewed.")).not.toBeNull();
+    await fireEvent.click(other.getByRole("checkbox", { name: "Use Vertex AI models" }));
+    await fireEvent.click(other.getByRole("button", { name: "Request Use Vertex AI models" }));
+    await vi.waitFor(() => expect(calls).toEqual([{
+      method: "POST", path: "/api/agents/ledger/access/requests",
+      body: { integration: "acme-prod", permissions: [models], note: null },
+    }]));
+    // The switch is read and nothing else: no such block where the switch covers every read permission.
+    expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
+  });
+
+  it("lists one the agent holds with Revoke now, and counts it apart from read access on the row", async () => {
+    const models = "gcp_vertex_ai_user";
+    const held = grant(12, "acme-prod", models);
+    room({ vendors: [standing(GCP, { read: readAccess("off"), other: [writeRow(GCP, models, "granted", { grant_id: 12 })] })], grants: [held] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    const row = await screen.findByRole("button", { name: /Google Cloud/ });
+    expect(row.textContent).toContain("1 other permission");
+    expect(row.textContent).not.toContain("Read access");
+    await fireEvent.click(row);
+    const other = within(screen.getByRole("region", { name: "Other permissions" }));
+    expect(within(other.getByRole("table")).getByText("Use Vertex AI models")).not.toBeNull();
+    expect(other.getByRole("button", { name: "Revoke now" })).not.toBeNull();
+    expect(readSwitch("acme-prod").getAttribute("aria-checked")).toBe("false");
   });
 });
 
@@ -272,7 +311,33 @@ describe("Write access is asked for", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
     expect(screen.queryByText("Change cells in a Sheet")).toBeNull();
-    expect(screen.getByRole("button", { name: /Google Workspace/ }).textContent).toContain("Read access on, 2 approved changes, 1 pending review");
+    expect(screen.getByRole("button", { name: /Google Workspace/ }).textContent).toContain("Read access on, 2 approved changes, 1 waiting for review");
+  });
+
+  it("says beside a change what this room does not open of it, and nothing when all of it opens", async () => {
+    const why = "It writes words a person reads, and the room opens it only where the permission service signs them.";
+    const part = workspace();
+    part.accounts[0].approved_changes![0].reach = { held: true, notes: [], closed: [{ tool: "create_pull_request", why }] };
+    part.accounts[0].approved_changes![1].reach = { held: true, notes: [], closed: [] };
+    room({ vendors: [part], ...HELD });
+    const first = renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+    // One line beside the one change, the reason behind a click; the change that opens whole says nothing.
+    expect(screen.getAllByRole("note")).toHaveLength(1);
+    expect(screen.getByText("Not open in this room yet: create_pull_request.")).not.toBeNull();
+    expect(screen.getByText(why).closest("details")?.querySelector("summary")?.textContent).toBe("Why");
+    first.unmount();
+
+    // A room that cannot hold a change to its scope there: the vendor says why once, each change says it is not open.
+    const note = "This room does not send its tool calls through the permission service. A change approved here opens no tool until a room admin sets that up.";
+    const none = workspace();
+    none.accounts[0].change_reach = { ask_on: "gworkspace", held: false, closed: [], notes: [note] };
+    for (const c of [...none.accounts[0].approved_changes!, ...none.accounts[0].pending_changes!]) c.reach = { held: false, closed: [], notes: [note] };
+    room({ vendors: [none], ...HELD });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await screen.findByRole("region", { name: "Approved changes" });
+    expect(screen.getAllByText(note)).toHaveLength(1);
+    expect(screen.getAllByText("Not open in this room yet.")).toHaveLength(3);
   });
 
   it("revokes a change through the route every grant is removed by", async () => {
@@ -546,10 +611,10 @@ describe("GitHub: the agent's repositories come first", () => {
     expect(puts(held.calls)[0].body).toEqual({ repositories: [...SAVED, "acme-eng/website"] });
 
     // The new one stays ticked and says it waits; nothing claims the set was saved.
-    expect(await screen.findByText(/Pending review: acme-eng\/website\./)).not.toBeNull();
+    expect(await screen.findByText(/Waiting for review: acme-eng\/website\./)).not.toBeNull();
     const added = screen.getByLabelText(/acme-eng\/website/) as HTMLInputElement;
     expect(added.checked).toBe(true);
-    expect(added.closest("label")?.textContent).toContain("pending review");
+    expect(added.closest("label")?.textContent).toContain("waiting for review");
     expect(screen.queryByText(/Repositories saved/)).toBeNull();
   });
 });

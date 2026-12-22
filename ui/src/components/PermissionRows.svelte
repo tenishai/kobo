@@ -1,14 +1,13 @@
 <script lang="ts">
-  // The write permissions one connection still offers to tick, each asked
-  // for by itself. A vendor whose write access is asked for one change at a
-  // time (through an assistant, listed under Approved changes) has none, and
-  // this component is not drawn for it.
+  // Permissions of one connection that are asked for one by one, each by a
+  // tick: the write permissions a vendor still offers (`write` on the
+  // account; a vendor whose write is asked for one change at a time has
+  // none), or the read-tier permissions the Read switch does not stand for
+  // (`other`). The room sends the rows, each with where it stands.
   //
-  // The room sends the rows on the account (`write`; api `bab.py`
-  // `write_rows`), each with where it stands. Ticking sends nothing. One
-  // button requests what is ticked, by the route every permission request
-  // takes, for the room's reviewers. A granted row stays ticked and is taken
-  // back with Revoke now in the table above.
+  // Ticking sends nothing. One button requests what is ticked, by the route
+  // every permission request takes, for the room's reviewers. A granted row
+  // stays ticked and is taken back with Revoke now in the table above.
   import { createMutation, useQueryClient } from "@tanstack/svelte-query";
   import { blocked, listed, requestable, rowName } from "../lib/accessLevels";
   import { errorMessage, type AccessAccount, type AccessRow } from "../lib/api";
@@ -16,13 +15,23 @@
   import { serverDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
 
-  let { agentName, account, frozen = false }: { agentName: string; account: AccessAccount; frozen?: boolean } = $props();
+  let {
+    agentName,
+    account,
+    rows,
+    frozen = false,
+  }: {
+    agentName: string;
+    account: AccessAccount;
+    /** The rows to tick: the account's `write`, or its `other`. */
+    rows: AccessRow[];
+    frozen?: boolean;
+  } = $props();
 
   const uid = $props.id();
   const queryClient = useQueryClient();
   const ask = createMutation(() => requestAgentAccessMutation(queryClient, agentName));
 
-  const rows = $derived(account.write ?? []);
   let picked = $state<string[]>([]);
   let note = $state("");
   const asking = $derived(rows.filter((r) => picked.includes(r.name) && requestable(r)));
@@ -42,7 +51,7 @@
   }
   function stateText(r: AccessRow): string {
     if (r.status === "granted") return `Granted${expiry(r.expires_at)}`;
-    if (r.status === "pending") return "Pending review";
+    if (r.status === "pending") return "Waiting for review";
     if (r.status === "no_tool") return "No tool uses this permission yet";
     if (r.status === "repositories_required") return "Requires selected repositories";
     if (r.status === "not_permitted") return "Not permitted on this connection";
@@ -58,7 +67,7 @@
       { integration: account.id, permissions: asking.map((r) => r.name), note: note.trim() || null },
       {
         onSuccess: () => {
-          toast.success("Request sent", `${listed(names)} on ${account.name} ${names.length === 1 ? "is" : "are"} pending review.`);
+          toast.success("Request sent", `${listed(names)} on ${account.name} ${names.length === 1 ? "is" : "are"} waiting for review.`);
           picked = [];
           note = "";
         },
@@ -68,7 +77,7 @@
   }
 </script>
 
-<div class="writes">
+<div class="asked">
   <div class="checks">
     {#each rows as r (r.name)}
       {@const id = `${uid}-${r.name}`}
@@ -101,7 +110,7 @@
 </div>
 
 <style>
-  .writes { display: flex; flex-direction: column; gap: var(--space-sm); }
+  .asked { display: flex; flex-direction: column; gap: var(--space-sm); }
   .checks { display: flex; flex-direction: column; }
   .chk { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; column-gap: var(--space-sm); padding: var(--space-xs) 0; border-bottom: 1px solid var(--border); cursor: pointer; }
   .chk:last-child { border-bottom: 0; }

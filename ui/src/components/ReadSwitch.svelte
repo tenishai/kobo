@@ -6,7 +6,7 @@
   // On: the agent holds every read permission the connection allows. Off: it
   // holds none. A press is one call. Turning it on files one request for
   // everything it lacks, which a reviewer decides like any other request, so
-  // the switch then reads Pending review and is held until it is decided.
+  // the switch then reads Waiting for review and is held until it is decided.
   // Turning it off revokes every read permission the agent holds there, at
   // once. Read held for one part of the vendor (asked for through an
   // assistant, by name) is said as that, in words: the switch turns it off,
@@ -55,7 +55,7 @@
   const canTurnOn = $derived(canAsk && (read?.asks.length ?? 0) > 0);
   /** What a press of the switch would do, and whether this person may. */
   const disabled = $derived(frozen || !read || state === "waiting" || (held ? !canRevoke : !canTurnOn));
-  const word = $derived(state === "part" ? "Part" : state === "waiting" ? "Pending review" : null);
+  const word = $derived(state === "part" ? "Part" : state === "waiting" ? "Waiting for review" : null);
 
   /** How many names a line spells out before it counts the rest. */
   const NAMED = 4;
@@ -67,10 +67,10 @@
   const status = $derived.by(() => {
     if (!read) return "";
     if (state === "part") {
-      return `Read access to part${partWords ? `: ${partWords}` : ""}.${read.waiting ? " The rest is pending review." : ""}`;
+      return `Read access to part${partWords ? `: ${partWords}` : ""}.${read.waiting ? " The rest is waiting for review." : ""}`;
     }
     if (state === "waiting") {
-      // The word beside the switch says Pending review; this says who asked.
+      // The word beside the switch says Waiting for review; this says who asked.
       return read.requested_by ? `Asked by ${read.requested_by}${read.requested_at ? `, ${whenDate(read.requested_at)}` : ""}.` : "";
     }
     if (state === "on") return read.expires_at ? `Ends ${whenDate(read.expires_at)}.` : "";
@@ -89,7 +89,7 @@
           } else if ("status" in res && res.status && res.status !== "pending") {
             toast.success("Read access on", `${agentName} can read ${where}.`);
           } else {
-            toast.success("Request sent", `Read access on ${where} is pending review.`);
+            toast.success("Request sent", `Read access on ${where} is waiting for review.`);
           }
         },
         onError: (err: unknown) => toast.error(on ? "Could not turn read access on" : "Could not turn read access off", errorMessage(err, "Try again.")),

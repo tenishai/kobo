@@ -16,10 +16,14 @@
   // the account). Nothing is ticked: a narrower read is asked for through an
   // assistant and shows on the switch as part.
   //
+  // Other permissions. Read means read: a read-tier permission the switch
+  // does not stand for (using a project's models) is asked for by itself,
+  // in a small block of its own under the switch (`other` on the account).
+  //
   // Write permissions. Only at a vendor that still offers write permissions
   // to tick (`write` on the account is not empty): what the agent holds and
   // what waits, in one table, and the rows to ask for more
-  // (WritePermissions). A cloud's rows are per account, picked first.
+  // (PermissionRows). A cloud's rows are per account, picked first.
   //
   // Approved changes. At a vendor whose write access is asked for one change
   // at a time: what the agent holds that way, one line each in the
@@ -27,8 +31,11 @@
   // lasts and Revoke; a request still with the reviewers reads "Waiting for
   // review". A write permission granted whole before changes were asked for
   // this way is listed there too, until it ends. Each line opens to say
-  // exactly what it opens (OpensList). Nothing is asked for from this page,
-  // and one sentence says where it is.
+  // exactly what it opens (OpensList), and says so when this room opens
+  // less than was approved (ReachLine): nothing, where the room cannot hold
+  // a change to its scope yet, which the vendor says once; or all but the
+  // tools the room keeps closed. Nothing is asked for from this page, and
+  // one sentence says where it is.
   //
   // GitHub has a step of its own. An agent reaches GitHub through its own
   // repository set (one set per agent, written here and replaced here), so
@@ -44,10 +51,11 @@
   import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import OpensList from "./OpensList.svelte";
+  import PermissionRows from "./PermissionRows.svelte";
+  import ReachLine from "./ReachLine.svelte";
   import ReadSwitch from "./ReadSwitch.svelte";
   import SlackVendor from "./SlackVendor.svelte";
   import VendorRow, { type Tone } from "./VendorRow.svelte";
-  import WritePermissions from "./WritePermissions.svelte";
 
   let { agentName, frozen = false }: { agentName: string; frozen?: boolean } = $props();
 
@@ -124,7 +132,7 @@
   });
 
   // `openId` is the open row: a permission vendor's id, "slack" or
-  // "elsewhere". `accountId` is the account whose write permissions are
+  // "elsewhere". `accountId` is the account whose permissions to tick are
   // drawn, at a vendor with several.
   let openId = $state<string | null>(null);
   let accountId = $state<string | null>(null);
@@ -212,6 +220,33 @@
     const elsewhere = new Set(changesAt(v).approved.map((c) => c.grant_id));
     return grantsAt(v).filter((g) => g.tier !== READ && !elsewhere.has(g.id));
   }
+  /** The read-tier permissions of a vendor its Read switch does not stand for, by name. */
+  function otherNames(v: AccessVendor): Set<string> {
+    return new Set(connectedAt(v).flatMap((a) => (a.other ?? []).map((r) => r.name)));
+  }
+  /** What the agent holds of those, and the requests for one that wait. */
+  function otherGrants(v: AccessVendor): AccessGrant[] {
+    const names = otherNames(v);
+    return grantsAt(v).filter((g) => names.has(g.permission));
+  }
+  function otherPending(v: AccessVendor): AccessRequest[] {
+    const names = otherNames(v);
+    return pendingAt(v).filter((r) => r.kind !== SCOPED && r.kind !== REPOSITORIES && (r.permissions ?? []).some((p) => names.has(p)));
+  }
+  /** The accounts of a vendor that offer such a permission. */
+  function otherAccounts(v: AccessVendor): AccessAccount[] {
+    return connectedAt(v).filter((a) => (a.other ?? []).length > 0);
+  }
+  /** The account a block of rows is drawn for: the one picked, else the first. */
+  function picked(offered: AccessAccount[]): AccessAccount | null {
+    return offered.find((a) => a.id === accountId) ?? offered[0] ?? null;
+  }
+  /** The note a vendor says once when this room cannot hold a change to its
+   * scope there yet, so a change approved there opens nothing. */
+  function notHeld(v: AccessVendor): string | null {
+    const reach = connectedAt(v).map((a) => a.change_reach).find((r) => r && !r.held);
+    return reach ? (reach.notes[0] ?? "A change approved here opens no tool in this room yet.") : null;
+  }
   /** Whether a vendor still offers write permissions to tick. */
   function ticksWrite(v: AccessVendor): boolean {
     return connectedAt(v).some((a) => (a.write ?? []).length > 0);
@@ -221,17 +256,12 @@
     // GitHub before a set is saved: the one account is the room's connection, never asked on.
     return connectedAt(v).filter((a) => (a.write ?? []).length > 0 && (v.id !== GITHUB || a.has_repo_set));
   }
-  /** The account whose write permissions are drawn: the one picked, else the first. */
-  function writeAccount(v: AccessVendor): AccessAccount | null {
-    const offered = writeAccounts(v);
-    return offered.find((a) => a.id === accountId) ?? offered[0] ?? null;
-  }
   /** A repository pick that waits for a reviewer, in words, for someone who
    * cannot see the repositories step. */
   function pickLine(r: AccessRequest): string {
     const pick = r.proposal ?? { added: [], removed: [] };
     const what = pick.all ? "every repository, Read only" : pick.removed.length > 0 ? "replace the repositories" : `add ${pick.added.join(", ")}`;
-    return `Pending review: ${what}. Asked by ${r.requested_by}.`;
+    return `Waiting for review: ${what}. Asked by ${r.requested_by}.`;
   }
 
   // --- Approved changes -------------------------------------------------------
@@ -525,19 +555,21 @@
     }
     if (of("on") > 0) return "Read access on";
     if (of("part") > 0) return "Read access to part";
-    if (of("waiting") > 0) return "Read access pending review";
+    if (of("waiting") > 0) return "Read access waiting for review";
     return "";
   }
   /** What is held and waiting at a vendor, in one line. */
   function standingLine(v: AccessVendor): Line {
     const changes = changesAt(v);
     const writes = tableGrants(v).filter((g) => g.state !== "expired").length;
-    const waiting = changes.pending.length + tablePending(v).length;
+    const others = otherGrants(v).filter((g) => g.state !== "expired").length;
+    const waiting = changes.pending.length + new Set([...tablePending(v), ...otherPending(v)]).size;
     const parts = [
       readWords(v),
       changes.approved.length ? count(changes.approved.length, "approved change", "approved changes") : "",
+      others ? count(others, "other permission", "other permissions") : "",
       writes ? count(writes, "write permission", "write permissions") : "",
-      waiting ? `${waiting} pending review` : "",
+      waiting ? `${waiting} waiting for review` : "",
     ].filter(Boolean);
     return { text: parts.length ? parts.join(", ") : "No access", tone: "ink", title: null };
   }
@@ -546,7 +578,7 @@
     const held = rows.filter((g) => g.state !== "expired").length;
     const parts: string[] = [];
     if (held) parts.push(`${held} granted`);
-    if (asked.length) parts.push(`${asked.length} pending review`);
+    if (asked.length) parts.push(`${asked.length} waiting for review`);
     return { text: parts.length ? parts.join(", ") : "Nothing granted yet", tone: "ink", title: null };
   }
   /** What the row says while closed: the last failed attempt when there is
@@ -613,13 +645,39 @@
             {#if everyAt(r.integration)}<span class="quiet repos__every">every repository</span>{:else if set}{@render repoList(set)}{/if}
           </td>
           <td><span class="tier tier--{requestTier(r)}">{requestTier(r)}</span></td>
-          <td>Pending review</td>
+          <td>Waiting for review</td>
           <td class="vendor__by">asked by {r.requested_by}{#if r.note}: “{r.note}”{/if}</td>
           <td></td>
         </tr>
       {/each}
     </tbody>
   </table>
+{/snippet}
+
+<!-- Which account's permissions to tick, at a vendor with several that offer them:
+     radio buttons, or a list to pick from when there are many. -->
+{#snippet accountPick(v: AccessVendor, offered: AccessAccount[], target: AccessAccount, block: string)}
+  {#if offered.length > 1}
+    {@const noun = v.account_noun ?? "account"}
+    {#if offered.length <= RADIO_MAX}
+      <fieldset class="accounts">
+        <legend class="accounts__title">{noun.slice(0, 1).toUpperCase()}{noun.slice(1)}</legend>
+        {#each offered as a (a.id)}
+          <label class="accounts__one">
+            <input type="radio" name="{block}-account-{v.id}" checked={target.id === a.id} disabled={frozen} onchange={() => (accountId = a.id)} />
+            <span>{a.name}</span>
+          </label>
+        {/each}
+      </fieldset>
+    {:else}
+      <label class="accounts accounts--many">
+        <span class="accounts__title">{noun.slice(0, 1).toUpperCase()}{noun.slice(1)}</span>
+        <select class="field__input" value={target.id} disabled={frozen} onchange={(e) => (accountId = e.currentTarget.value)}>
+          {#each offered as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
+        </select>
+      </label>
+    {/if}
+  {/if}
 {/snippet}
 
 <!-- What one change opens, behind a click: the exact list its reviewer read. -->
@@ -690,7 +748,12 @@
         {@const asked = tablePending(v)}
         {@const changes = changesAt(v)}
         {@const offered = writeAccounts(v)}
-        {@const target = writeAccount(v)}
+        {@const target = picked(offered)}
+        {@const otherHeld = otherGrants(v)}
+        {@const otherAsked = otherPending(v)}
+        {@const otherOffered = otherAccounts(v)}
+        {@const otherTarget = picked(otherOffered)}
+        {@const unheld = notHeld(v)}
         {#if v.address && grantsAt(v).length}
           <!-- Google Workspace: what the agent opens is what people share with its own address. -->
           <p class="vendor__copy vendor__share">
@@ -748,7 +811,7 @@
                 </p>
                 {#if repoWaiting}
                   <p class="vendor__copy" role="status">
-                    Pending review: {repoWaiting.all ? "every repository" : repoWaiting.added.join(", ")}. The agent
+                    Waiting for review: {repoWaiting.all ? "every repository" : repoWaiting.added.join(", ")}. The agent
                     keeps its current repositories until a reviewer allows the change.
                   </p>
                 {/if}
@@ -777,7 +840,7 @@
                         <label class="svc svc--repo">
                           <input type="checkbox" checked={true} disabled={frozen || saveRepos.isPending} onchange={() => toggleRepo(r.full_name)} />
                           <span class="svc__name">{r.full_name}</span>
-                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}{#if repoWaiting?.added.includes(r.full_name)} · pending review{/if}</span>
+                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}{#if repoWaiting?.added.includes(r.full_name)} · waiting for review{/if}</span>
                         </label>
                       {/each}
                     {/if}
@@ -817,6 +880,22 @@
           {/if}
         </section>
 
+        {#if otherHeld.length > 0 || otherAsked.length > 0 || (canAsk && otherTarget)}
+          <section class="block" aria-labelledby="other-{v.id}">
+            <h4 class="block__title" id="other-{v.id}">Other permissions</h4>
+            <p class="block__lead">Not part of read access. Each is requested by itself and reviewed.</p>
+            {#if otherHeld.length > 0 || otherAsked.length > 0}
+              {@render heldTable(otherHeld, otherAsked, canRevoke)}
+            {/if}
+            {#if canAsk && otherTarget}
+              {@render accountPick(v, otherOffered, otherTarget, "other")}
+              {#key otherTarget.id}
+                <PermissionRows {agentName} account={otherTarget} rows={otherTarget.other ?? []} {frozen} />
+              {/key}
+            {/if}
+          </section>
+        {/if}
+
         {#if held.length > 0 || asked.length > 0 || (canAsk && target)}
           <section class="block" aria-labelledby="write-{v.id}">
             <h4 class="block__title" id="write-{v.id}">Write permissions</h4>
@@ -825,29 +904,9 @@
               {@render heldTable(held, asked, canRevoke)}
             {/if}
             {#if canAsk && target}
-              {#if offered.length > 1}
-                {@const noun = v.account_noun ?? "account"}
-                {#if offered.length <= RADIO_MAX}
-                  <fieldset class="accounts">
-                    <legend class="accounts__title">{noun.slice(0, 1).toUpperCase()}{noun.slice(1)}</legend>
-                    {#each offered as a (a.id)}
-                      <label class="accounts__one">
-                        <input type="radio" name="write-account-{v.id}" checked={target.id === a.id} disabled={frozen} onchange={() => (accountId = a.id)} />
-                        <span>{a.name}</span>
-                      </label>
-                    {/each}
-                  </fieldset>
-                {:else}
-                  <label class="accounts accounts--many">
-                    <span class="accounts__title">{noun.slice(0, 1).toUpperCase()}{noun.slice(1)}</span>
-                    <select class="field__input" value={target.id} disabled={frozen} onchange={(e) => (accountId = e.currentTarget.value)}>
-                      {#each offered as a (a.id)}<option value={a.id}>{a.name}</option>{/each}
-                    </select>
-                  </label>
-                {/if}
-              {/if}
+              {@render accountPick(v, offered, target, "write")}
               {#key target.id}
-                <WritePermissions {agentName} account={target} {frozen} />
+                <PermissionRows {agentName} account={target} rows={target.write ?? []} {frozen} />
               {/key}
               <p class="block__foot">Requests go to the room's reviewers (Admin › Review).</p>
             {/if}
@@ -857,6 +916,7 @@
         {#if takesChanges(v)}
           <section class="changes" aria-labelledby="changes-{v.id}">
             <h4 class="changes__title" id="changes-{v.id}">Approved changes</h4>
+            {#if unheld}<p class="changes__note" role="note">{unheld}</p>{/if}
             {#if changes.approved.length + changes.pending.length === 0}
               <p class="changes__none">None.</p>
             {:else}
@@ -866,6 +926,7 @@
                     <span class="changes__text">
                       <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
                       <span class="changes__meta">{approvedLine(c)}</span>
+                      <ReachLine reach={c.reach} notes={false} />
                       {@render opened(c)}
                     </span>
                     {#if canRevoke}
@@ -878,6 +939,7 @@
                     <span class="changes__text">
                       <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
                       <span class="changes__meta">{waitingLine(c)}</span>
+                      <ReachLine reach={c.reach} notes={false} />
                       {@render opened(c)}
                     </span>
                   </li>
@@ -948,6 +1010,7 @@
   .changes { display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-md); border-top: 1px solid var(--border); }
   .changes__title { margin: 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; }
   .changes__none { margin: 0; color: var(--ink); font-size: 0.9rem; }
+  .changes__note { margin: 0; max-width: 60rem; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--warn); border-radius: var(--radius-sm); color: var(--ink); font-size: 0.875rem; line-height: 1.45; }
   .changes__list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
   .changes__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: var(--space-md); padding: var(--space-xs) 0; border-bottom: 1px solid var(--border); }
   .changes__row:last-child { border-bottom: 0; }

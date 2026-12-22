@@ -10,8 +10,9 @@
 // The room adds to each connection where the agent stands: `read_access`
 // (the one Read switch; api `bab.py` `read_switch`), `write` (the write
 // permissions still ticked) and the changes it carries. A test says the
-// first two itself (`readAccess`, `writeRow`, `standing`): they are the
-// room's to work out, and nothing here derives them a second time.
+// first two itself (`readAccess`, `writeRow`, `standing`), and the
+// read-tier permissions the switch does not stand for (`other`): they are
+// the room's to work out, and nothing here derives them a second time.
 import type { AccessAccount, AccessGrant, AccessPermission, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange, ReadAccess } from "../lib/api";
 
 function account(id: string, name: string, ceiling: string[], more: Partial<AccessAccount> = {}): AccessAccount {
@@ -297,7 +298,7 @@ export function readAccess(state: ReadAccess["state"], more: Partial<ReadAccess>
   };
 }
 
-/** One write permission of a vendor as a row of `write`, where it stands. */
+/** One permission of a vendor as a row of `write` or `other`, where it stands. */
 export function writeRow(vendor: AccessVendor, name: string, status: AccessRow["status"] = "available", more: Partial<AccessRow> = {}): AccessRow {
   const p = vendor.groups.flatMap((g) => g.permissions).find((x) => x.name === name) as AccessPermission;
   return { name, label: p.label ?? null, description: p.description ?? null, tier: p.tier, status, grant_id: null, expires_at: null, included_in: null, ...more };
@@ -308,7 +309,7 @@ export function writeRow(vendor: AccessVendor, name: string, status: AccessRow["
  * for every account unless given by account id. */
 export function standing(
   vendor: AccessVendor,
-  where: { read?: ReadAccess | Record<string, ReadAccess>; write?: AccessRow[]; grants?: AccessGrant[]; pending?: AccessRequest[] } = {},
+  where: { read?: ReadAccess | Record<string, ReadAccess>; write?: AccessRow[]; other?: AccessRow[]; grants?: AccessGrant[]; pending?: AccessRequest[] } = {},
 ): AccessVendor {
   const readOf = (id: string): ReadAccess => {
     const read = where.read;
@@ -318,7 +319,7 @@ export function standing(
   return {
     ...vendor,
     accounts: vendor.accounts.map((acct) => (acct.connected
-      ? { ...acct, read_access: readOf(acct.id), write: where.write ?? [], ...scopedChanges(vendor, acct, where.grants ?? [], where.pending ?? []) }
+      ? { ...acct, read_access: readOf(acct.id), write: where.write ?? [], other: where.other ?? [], ...scopedChanges(vendor, acct, where.grants ?? [], where.pending ?? []) }
       : acct)),
   };
 }

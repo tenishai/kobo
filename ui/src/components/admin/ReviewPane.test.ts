@@ -175,5 +175,23 @@ describe("ReviewPane: a request for write access", () => {
     expect(carried.getByText("create_pull_request")).not.toBeNull();
     expect(carried.getByText("repo is example-org/site")).not.toBeNull();
     expect(carried.getByText("title can be anything")).not.toBeNull();
+    // Nothing is said about this room where the request carries no less than it names.
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("tells the reviewer, before approving, when a change would open nothing or only part in this room", async () => {
+    const why = "It writes words a person reads, and the room opens it only where the permission service signs them.";
+    const note = "This room does not send GitHub's tool calls through the permission service.";
+    reviewing([
+      scopedRequest(11, { said: "Open pull requests in example-org/site", dimensions: [], reach: { held: true, notes: [], closed: [{ tool: "create_pull_request", why }] } }),
+      scopedRequest(12, { said: "Review pull requests in example-org/site", dimensions: [], reach: { held: false, notes: [note], closed: [] } }),
+    ]);
+    renderWithClient(ReviewPane);
+    const part = within((await screen.findByText("Open pull requests in example-org/site")).closest("details") as HTMLElement);
+    expect(part.getByText("In this room it would not open: create_pull_request.")).not.toBeNull();
+    expect(part.getByText(why)).not.toBeNull();
+    const none = within(screen.getByText("Review pull requests in example-org/site").closest("details") as HTMLElement);
+    expect(none.getByText("Approving this opens nothing in this room yet.")).not.toBeNull();
+    expect(none.getByText(note)).not.toBeNull();
   });
 });

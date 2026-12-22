@@ -2750,6 +2750,15 @@ export type AccessOpens = {
 /** One thing a change is narrowed by, as the Review pane needs it. */
 export type AccessDimension = { name: string; about?: string | null; values?: string; when_absent?: string | null; example?: string | null };
 
+/** What a change approved for one scope reaches in this room. `held` false:
+ * the room cannot hold a change to its scope on this target yet, so a
+ * change there opens no tool. `closed`: tools the room keeps closed to every
+ * agent, each with why. `notes`: sentences to read before asking. */
+export type ChangeReachBody = { held: boolean; closed: { tool: string; why: string }[]; notes: string[] };
+/** The same for a connection, with the id a change is asked for on (null:
+ * none can be asked for yet, and a note says what comes first). */
+export type ChangeReach = ChangeReachBody & { ask_on: string | null };
+
 /** Write access an agent holds on one connection for exactly what it is for
  * (a scoped grant), or, with `legacy`, a write permission granted whole
  * before changes were scoped. `said` is the line to show. */
@@ -2766,6 +2775,8 @@ export type ApprovedChange = {
   expires_at: string | null;
   flags: AccessFlag[];
   legacy: boolean;
+  /** What this change reaches in this room; null where that is not a question. */
+  reach?: ChangeReachBody | null;
 };
 /** A scoped request that waits for a reviewer. */
 export type PendingChange = {
@@ -2777,6 +2788,7 @@ export type PendingChange = {
   term: string;
   days: number | null;
   flags: AccessFlag[];
+  reach?: ChangeReachBody | null;
 };
 
 /** One account, project or subscription of a cloud vendor, or the single
@@ -2815,10 +2827,17 @@ export type AccessAccount = {
   /** This connection's read access as the one switch the Access tab draws
    * (api `bab.py` `read_switch`). */
   read_access?: ReadAccess;
+  /** Read-tier permissions the switch does not stand for (using a project's
+   * models is not reading), asked for one by one like a write permission. */
+  other?: AccessRow[];
+  /** What a change can reach on this connection in this room, at a vendor
+   * that takes changes; null or absent anywhere else. */
+  change_reach?: ChangeReach | null;
 };
 
-/** One connection's read access, on or off. `on`: the agent holds every read
- * permission the connection allows. `part`: it holds some of it (a narrower
+/** One connection's read access, on or off. `on`: the agent holds the
+ * connection's read access, which at a vendor with a full read level is
+ * exactly that level. `part`: it holds some of it (a narrower
  * read asked for through an assistant, or permissions no longer offered).
  * `waiting`: it holds none and a read request waits for a reviewer. */
 export type ReadAccess = {
@@ -2985,6 +3004,8 @@ export type AccessRequest = {
   /** A change no described option covers, asked for by naming exactly what
    * it opens. The Review pane marks it. */
   custom?: boolean;
+  /** What a waiting change would reach in this room, for its reviewer. */
+  reach?: ChangeReachBody | null;
 };
 
 export type AgentAccess = {

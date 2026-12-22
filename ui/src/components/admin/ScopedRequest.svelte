@@ -9,8 +9,9 @@
   // when, how long it was asked for and what is wider than suggested. A
   // change no described option covers is marked Custom change, from the
   // room's own word for it (`custom`), never from the text of a flag.
-  // Open: what it opens (OpensList, every form the service sends), what it
-  // never does, why, and the decision. A
+  // Open: what it opens (OpensList, every form the service sends), with one
+  // line first when this room would open nothing or only part of it
+  // (ReachLine), what it never does, why, and the decision. A
   // reviewer approves it as filed, or narrows it first: unticks values the
   // request named, names values for a dimension it left open, sets or
   // clears how long it lasts. Narrowing never adds to what was asked for;
@@ -18,6 +19,7 @@
   import type { AccessNarrowing, AccessRequest } from "../../lib/api";
   import { when } from "../../lib/time";
   import OpensList from "../OpensList.svelte";
+  import ReachLine from "../ReachLine.svelte";
 
   let {
     request: r,
@@ -117,6 +119,8 @@
       {#if r.custom}
         <p class="change__note">Not one of the room's described changes. It opens exactly what is listed here.</p>
       {/if}
+      <!-- Said before approving: what this room would open of it is less than what it names. -->
+      <ReachLine reach={r.reach} review />
       <OpensList opens={r.opens ?? []} scope={r.scope} />
     </section>
 
