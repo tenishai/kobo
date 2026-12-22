@@ -2633,7 +2633,8 @@ GWORKSPACE_SCOPED_CATALOGUE = {
 }
 # The shape as `GET /integrations/{id}/shapes` describes it. `vendor` and `rules` are the
 # fake's own: whose shape it is, and what a scope opens (`*` is a value of the first
-# listed dimension, `{text}` one of the first pattern dimension).
+# listed dimension, `{text}` one of the first pattern dimension). A rule that names a
+# `tool` is a shape held on a carried MCP server: `opens` then lists the tools.
 SHEET_SHAPE = {
     "vendor": "gworkspace",
     "rules": [{"service": "sheets", "method": "PUT", "path": "spreadsheets/*/values/{text}",
@@ -3059,6 +3060,10 @@ class FakeBab:
         listed = next((d["name"] for d in book["dimensions"] if d["values"] == "listed"), None)
         text = next((d["name"] for d in book["dimensions"] if d["values"] == "pattern"), None)
         for rule in book["rules"]:
+            if "tool" in rule:
+                # A shape held on a carried MCP server: each entry is a tool the scope opens.
+                out["opens"].append({"arguments": [], "line": f"{rule['tool']}, with any arguments", **rule})
+                continue
             for value in where.get(listed) or ["*"]:
                 out["opens"].append({**rule, "path": rule["path"].replace("*", value),
                                      **({"text": list(where[text])} if where.get(text) else {})})

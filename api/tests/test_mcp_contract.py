@@ -55,9 +55,10 @@ from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skil
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
-# It was 68,025 with every operation a tool of its own (49 tools), and 18,038
-# before the two access tools said where write access is asked for.
-TOOLS_LIST_CHARS = 18_558
+# It was 68,025 with every operation a tool of its own (49 tools), 18,038
+# before the two access tools said where write access is asked for, and 18,558
+# before the access tool said what a change reaches in this room.
+TOOLS_LIST_CHARS = 18_863
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 
