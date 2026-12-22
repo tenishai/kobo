@@ -112,7 +112,7 @@ describe("HarnessPanel model and runtime", () => {
       roomRuntimeImage: `${ROOM_RUNTIME}@${digest}`,
     });
 
-    const behind = within(body("runtime")).getByText(/Runs on/);
+    const behind = within(body("runtime")).getByText(/The room builds on/);
     expect(behind.textContent).toContain("v10");
     expect(behind.textContent).not.toContain("sha256");
   });
@@ -130,11 +130,24 @@ describe("HarnessPanel model and runtime", () => {
     });
 
     const runtime = body("runtime");
-    const line = within(runtime).getByText(/Runs on/);
-    expect(line.textContent).toContain("v9");
-    expect(line.textContent).toContain("v10");
-    expect(within(runtime).queryByText("Runtime is up to date")).toBeNull();
+    // The version it runs on is the row; the room's is the state beside it.
+    expect(within(runtime).getByText("v9")).not.toBeNull();
+    expect(within(runtime).getByText(/The room builds on v10/)).not.toBeNull();
+    expect(within(runtime).queryByText("Up to date")).toBeNull();
     expect(within(runtime).getByRole("button", { name: "Update to current" })).not.toBeNull();
+  });
+
+  it("prints the version alone, with the whole reference behind Details", async () => {
+    renderWithClient(HarnessPanel, { ...BASE_PROPS });
+
+    const runtime = body("runtime");
+    expect(within(runtime).getByText("v10").getAttribute("title")).toBe(ROOM_RUNTIME);
+    expect(within(runtime).getByText("Up to date")).not.toBeNull();
+    expect(within(runtime).queryByText(ROOM_RUNTIME)).toBeNull();
+
+    await fireEvent.click(within(runtime).getByRole("button", { name: "Runtime details" }));
+
+    expect(within(runtime).getByText(ROOM_RUNTIME)).not.toBeNull();
   });
 
   it("says Pinned, with the move button, for an agent held on a runtime of its own", async () => {
@@ -147,7 +160,8 @@ describe("HarnessPanel model and runtime", () => {
     });
 
     const runtime = body("runtime");
-    expect(within(runtime).getByText(/Pinned to v9/)).not.toBeNull();
+    expect(within(runtime).getByText("v9")).not.toBeNull();
+    expect(within(runtime).getByText(/Pinned\. The room builds on v10/)).not.toBeNull();
     expect(within(runtime).queryByRole("button", { name: "Update to current" })).toBeNull();
     expect(within(runtime).getByRole("button", { name: "Move to the room's runtime" })).not.toBeNull();
   });
@@ -174,7 +188,7 @@ describe("HarnessPanel model and runtime", () => {
     });
 
     const runtime = body("runtime");
-    expect(within(runtime).getByText(/Runs on/)).not.toBeNull();
+    expect(within(runtime).getByText(/The room builds on/)).not.toBeNull();
     expect(
       within(runtime).queryByRole("button", { name: "Update to current" }),
     ).toBeNull();
@@ -211,54 +225,102 @@ describe("HarnessPanel model and runtime", () => {
 
 });
 
+describe("HarnessPanel auto compact", () => {
+  const CONTEXT = {
+    agent: "warden", custom: true, percent: 50, model: "claude-x", size: 1_000_000, off: null, in_force: true,
+    room: 65, lowest: 30, highest: 80, stop: 90, trim_at: 500_000, stop_at: 900_000,
+  };
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    // Listed before the catch-all: the stub matches by substring, first wins.
+    stubFetch({ "/api/agents/warden/context": { ...CONTEXT, restarting: true }, ...BASE_ROUTES });
+  });
+
+  function puts(): unknown[] {
+    return vi
+      .mocked(fetch)
+      .mock.calls.filter(([url, init]) => String(url).endsWith("/api/agents/warden/context") && init?.method === "PUT")
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+  }
+
+  it("shows the percentage as the row, and one Save sends another typed in place", async () => {
+    renderWithClient(HarnessPanel, { ...BASE_PROPS, canUpdateRuntime: true });
+
+    const runtime = body("runtime");
+    expect(within(runtime).getByText("Auto compact")).not.toBeNull();
+    const percent = (await within(runtime).findByRole("textbox", { name: /Auto compact/ })) as HTMLInputElement;
+    expect(percent.value).toBe("50");
+    expect(within(runtime).getByText("Its own value")).not.toBeNull();
+    const save = within(runtime).getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+
+    // Out of range: no save, and the one line says what a percentage may be.
+    await fireEvent.input(percent, { target: { value: "95" } });
+    expect(save.disabled).toBe(true);
+    expect(within(runtime).getByRole("alert").textContent).toContain("30 to 80");
+
+    await fireEvent.input(percent, { target: { value: "55" } });
+    await fireEvent.click(save);
+
+    await vi.waitFor(() => expect(puts()).toEqual([{ custom: true, percent: 55 }]));
+  });
+
+  it("goes back to the room's value with one press and the same Save", async () => {
+    renderWithClient(HarnessPanel, { ...BASE_PROPS, canUpdateRuntime: true });
+
+    const runtime = body("runtime");
+    await fireEvent.click(await within(runtime).findByRole("button", { name: "Use the room's 65%" }));
+    expect((within(runtime).getByRole("textbox", { name: /Auto compact/ }) as HTMLInputElement).value).toBe("65");
+    expect(within(runtime).getByText("The room's value")).not.toBeNull();
+    await fireEvent.click(within(runtime).getByRole("button", { name: "Save" }));
+
+    await vi.waitFor(() => expect(puts()).toEqual([{ custom: false, percent: null }]));
+  });
+
+  it("reads the percentage, with nothing to type, to someone who may not change it", async () => {
+    renderWithClient(HarnessPanel, { ...BASE_PROPS });
+
+    const runtime = body("runtime");
+    expect(await within(runtime).findByText("50%")).not.toBeNull();
+    expect(within(runtime).queryByRole("textbox", { name: /Auto compact/ })).toBeNull();
+    expect(within(runtime).queryByRole("button", { name: "Save" })).toBeNull();
+  });
+});
+
 describe("HarnessPanel colleague mode (issue #131)", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();
     stubFetch({
+      "/api/agents/warden/invites": { incoming: [], outgoing: [], team_pairs: [] },
+      "/api/agents/warden/requestable": { requestable: [], already: [] },
       ...BASE_ROUTES,
-      "/api/agents/warden/colleague-mode": {
-        colleague_mode: "roster-only",
-        previous_colleague_mode: "default",
-        sha: "abc123",
-      },
     });
   });
 
-  it("sends the picked mode to the agent's colleague-mode route", async () => {
+  it("is set in Agent to agent, with the model row's gate, and Model and runtime no longer has it", async () => {
     renderWithClient(HarnessPanel, {
       ...BASE_PROPS,
       canUpdateRuntime: true,
+      canAdminister: true,
       colleagueMode: "default",
     });
 
-    await fireEvent.change(screen.getByRole("combobox", { name: "Colleague mode" }), {
-      target: { value: "roster-only" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Change" }));
-
-    await vi.waitFor(() => {
-      const call = vi
-        .mocked(fetch)
-        .mock.calls.find(([url]) => String(url).includes("/api/agents/warden/colleague-mode"));
-      expect(call).toBeDefined();
-      const init = (call as [RequestInfo | URL, RequestInit])[1];
-      expect(init.method).toBe("PUT");
-      expect(JSON.parse(String(init.body))).toEqual({ mode: "roster-only" });
-    });
+    expect(within(body("runtime")).queryByText("Asks other agents")).toBeNull();
+    const group = within(body("a2a")).getByRole("radiogroup", { name: "Asks other agents", hidden: true });
+    expect(within(group).getAllByRole("radio", { hidden: true })).toHaveLength(3);
   });
 
-  it("says under the row that roster-only also drops general knowledge", async () => {
+  it("is not offered for an agent that runs its own code", async () => {
     renderWithClient(HarnessPanel, {
       ...BASE_PROPS,
+      kind: "connected",
       canUpdateRuntime: true,
+      canAdminister: true,
       colleagueMode: "default",
     });
 
-    await fireEvent.change(screen.getByRole("combobox", { name: "Colleague mode" }), {
-      target: { value: "roster-only" },
-    });
-
-    expect(screen.getByText(/not general knowledge/)).toBeTruthy();
+    expect(within(body("a2a")).queryByRole("radiogroup", { hidden: true })).toBeNull();
   });
 });
 
@@ -288,7 +350,7 @@ describe("HarnessPanel for a connected agent", () => {
       ),
     ).not.toBeNull();
     // Its own runtime is never behind the room's: no state line, no button.
-    expect(within(body("runtime")).queryByText(/up to date|Runs on|Checking/)).toBeNull();
+    expect(within(body("runtime")).queryByText(/Up to date|The room builds on|Checking/)).toBeNull();
   });
 
   it("mounts none of the bundle-backed panels, so none of them asks for a bundle", async () => {
@@ -322,7 +384,7 @@ describe("HarnessPanel agent to agent (issue #368)", () => {
     expect(labels.indexOf("Agent to agent")).toBe(labels.indexOf("Guardrails") + 1);
     expect(body("a2a").hasAttribute("hidden")).toBe(false);
     // The block that was on the Access tab, with its one sentence.
-    expect(within(body("a2a")).getByText(/Agents in the same group need nothing here/)).not.toBeNull();
+    expect(within(body("a2a")).getByText("Agents in the same group need nothing here.")).not.toBeNull();
     expect(await within(body("a2a")).findByText("relay")).not.toBeNull();
     expect(within(body("a2a")).getByRole("button", { name: "Request another team's agent" })).not.toBeNull();
   });

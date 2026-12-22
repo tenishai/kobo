@@ -27,14 +27,22 @@
   // with `via: "grant"`. With it off (the access route is 404) the picker
   // sends the invite it always did.
   //
+  // Asks other agents (issue #131, moved here from Model and runtime): may
+  // this agent consult its colleagues at all. One radio per mode, each with
+  // one line under it, and one Save that is live only when the choice
+  // differs, because a save rebuilds the agent. Whoever may change the model
+  // may change this; anyone else here reads the mode in force. An agent that
+  // runs its own code has none, so its panel is handed no mode.
+  //
   // Mounted by HarnessPanel only when the caller may administer the agent
   // (the page's own invites probe answered 200, the same gate the Access
   // tab has); the routes below answer nobody else.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { errorMessage } from "../lib/api";
+  import { errorMessage, type ColleagueMode } from "../lib/api";
   import {
     acceptInviteMutation,
     agentAccessQuery,
+    colleagueModeMutation,
     createInviteMutation,
     declineInviteMutation,
     invitesQuery,
@@ -48,9 +56,60 @@
   import ErrorState from "./ErrorState.svelte";
   import Skeleton from "./Skeleton.svelte";
 
-  let { agentName, frozen = false }: { agentName: string; frozen?: boolean } = $props();
+  let {
+    agentName,
+    frozen = false,
+    colleagueMode = undefined,
+    canChangeColleagueMode = false,
+  }: {
+    agentName: string;
+    frozen?: boolean;
+    /** Whether the agent may consult its colleagues. `undefined` for an
+     * agent that runs its own code, and on a room whose API predates the
+     * field: the choice is then not shown. */
+    colleagueMode?: ColleagueMode;
+    /** Whether the choice is this caller's to make: the model row's gate.
+     * The route's own owner-or-operator gate stays the real enforcement. */
+    canChangeColleagueMode?: boolean;
+  } = $props();
 
   const queryClient = useQueryClient();
+
+  // Labels read as a choice an owner can make, not as mode names (#264);
+  // the default says so, so a first look needs no change.
+  const COLLEAGUE_MODE_LABELS: Record<ColleagueMode, string> = {
+    default: "Yes, when it helps (default)",
+    "roster-only": "No, but knows who they are",
+    none: "No",
+  };
+  // One line under each (issue #133): roster-only also turns off general
+  // knowledge, which the label alone doesn't say.
+  const COLLEAGUE_MODE_NOTES: Record<ColleagueMode, string> = {
+    default: "Asks the colleague whose field the question is in first.",
+    "roster-only": "Answers only from its own tools and memory, not general knowledge.",
+    none: "Cannot ask, and does not know who else is in the room.",
+  };
+  const COLLEAGUE_MODES = Object.keys(COLLEAGUE_MODE_LABELS) as ColleagueMode[];
+  let pickedColleagueMode = $state<ColleagueMode | null>(null);
+  const colleagueModeChoice = $derived(pickedColleagueMode ?? colleagueMode);
+  // svelte-ignore state_referenced_locally
+  const updateColleagueMode = createMutation(() => colleagueModeMutation(queryClient, agentName));
+
+  function saveColleagueMode(event: SubmitEvent): void {
+    event.preventDefault();
+    if (!colleagueModeChoice || colleagueModeChoice === colleagueMode || updateColleagueMode.isPending) {
+      return;
+    }
+    updateColleagueMode.mutate(colleagueModeChoice, {
+      onSuccess: () => {
+        pickedColleagueMode = null;
+        toast.success("Saved", `${agentName} rebuilds with it now.`);
+      },
+      onError: (err: unknown) => {
+        toast.error("Could not save", errorMessage(err, "Try again."));
+      },
+    });
+  }
   // agentName is read once: AgentDetail remounts every panel via
   // `{#key route.name}` when the routed agent changes.
   // svelte-ignore state_referenced_locally
@@ -374,10 +433,56 @@
 <section class="panel" aria-labelledby="a2a-heading">
   <div class="panel__header">
     <h2 id="a2a-heading" class="panel__heading">Agent to agent</h2>
-    <p class="panel__lead">
-      Which agents from other teams this one may ask for help, and who has asked to reach it.
-      Agents in the same group need nothing here.
-    </p>
+  </div>
+
+  {#if colleagueMode}
+    <form class="a2a__mode" onsubmit={saveColleagueMode}>
+      <div class="a2a__mode-set" role="radiogroup" aria-labelledby="a2a-mode-heading">
+        <h3 id="a2a-mode-heading" class="a2a__subheading">Asks other agents</h3>
+        {#if canChangeColleagueMode}
+          {#each COLLEAGUE_MODES as mode (mode)}
+            <label class="a2a__mode-option">
+              <input
+                type="radio"
+                name="colleague-mode"
+                value={mode}
+                checked={colleagueModeChoice === mode}
+                disabled={frozen || updateColleagueMode.isPending}
+                onchange={() => (pickedColleagueMode = mode)}
+              />
+              <span class="a2a__mode-text">
+                <span class="a2a__mode-label">{COLLEAGUE_MODE_LABELS[mode]}</span>
+                <span class="a2a__mode-note">{COLLEAGUE_MODE_NOTES[mode]}</span>
+              </span>
+            </label>
+          {/each}
+        {:else}
+          <p class="a2a__mode-text">
+            <span class="a2a__mode-label">{COLLEAGUE_MODE_LABELS[colleagueMode]}</span>
+            <span class="a2a__mode-note">{COLLEAGUE_MODE_NOTES[colleagueMode]}</span>
+          </p>
+        {/if}
+      </div>
+      <div class="a2a__mode-foot">
+        {#if canChangeColleagueMode}
+          <button
+            type="submit"
+            class="btn"
+            disabled={frozen || updateColleagueMode.isPending || colleagueModeChoice === colleagueMode}
+          >
+            {updateColleagueMode.isPending ? "Saving…" : "Save"}
+          </button>
+        {/if}
+        <!-- True in every mode: the mode is about what this agent may ask,
+             not what it may be asked. -->
+        <span class="a2a__mode-note">Other agents can still ask it.</span>
+      </div>
+    </form>
+  {/if}
+
+  <div class="a2a__pairs-head">
+    <h3 class="a2a__subheading">Pairs and requests</h3>
+    <p class="a2a__mode-note">Agents in the same group need nothing here.</p>
   </div>
 
   <!-- The disclosure button stays usable on a frozen agent: it reveals a
@@ -584,6 +689,75 @@
 </section>
 
 <style>
+  .a2a__subheading {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.95rem;
+    font-weight: 600;
+  }
+
+  /* Asks other agents: one bordered box, a radio per mode with one line
+     under it, the save at its foot. */
+  .a2a__mode {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding: var(--space-md);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+  }
+
+  .a2a__mode-set {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
+  .a2a__mode-option {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-sm);
+    cursor: pointer;
+  }
+
+  .a2a__mode-option input {
+    flex: none;
+    margin: 0.3rem 0 0;
+  }
+
+  .a2a__mode-text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    margin: 0;
+  }
+
+  .a2a__mode-label {
+    color: var(--ink);
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  .a2a__mode-note {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.85rem;
+  }
+
+  .a2a__mode-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+
+  .a2a__pairs-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
   /* The picker: one bordered box that scrolls, teams divided by hairlines,
      the footer stuck to its bottom edge. */
   .a2a__picker {

@@ -40,6 +40,29 @@ All notable changes to kobo are documented here. The format follows
   anything is stored. The sentence now reads: "This room cannot serve a connection of this
   kind yet, so no agent could use <name> through it and nothing was saved. If <name> has
   an MCP server, it can be connected as one: choose MCP server under Add integration."
+- **An agent's Model and runtime section reads at a glance.** Each row is a name, its value
+  or control, and at most one short line. **Runtime** prints the version the agent is built
+  on, with its state and the one action on the same row: **Up to date**, or **The room
+  builds on** the newer version beside **Update to current**; a held agent reads
+  **Pinned**. The whole image reference is behind **Details** and no longer printed in
+  full, and the status line at the foot of the section is gone.
+- **Long tasks is now Auto compact.** The row's value is the percentage, typed in place and
+  saved with one **Save**, which restarts the agent once as before. Beside it the row says
+  **Its own value** or **The room's value**, and **Use the room's** is the way back. The
+  section under the spend limits on **Admin, Usage** and its dialog carry the same name,
+  and so do the audit sentence for a change, the refusal for a percentage out of range and
+  the summaries of `kobo_get_long_task_limit` and `kobo_set_long_task_limit`. The route,
+  the operations' names and the stored setting are unchanged.
+- **Asks other agents is set under Agent to agent.** The choice left Model and runtime: it
+  is a radio per mode at the top of the **Agent to agent** section, each with one line
+  under it, and one **Save** that is live only when the choice differs. Who may change it
+  is unchanged, and an agent that runs its own code still has none. Someone who can see an
+  agent and may not administer it no longer reads the mode, since that section is shown
+  only to those who may. The rest of the section sits under **Pairs and requests**.
+- **Memory in conversation is a switch.** Green and **On**, red and **Off**, in place of
+  the Turn on and Turn off button; a press does what the button did. Someone who may not
+  change it reads the word alone. The switch component takes `tone="state"` for these
+  colours, from the room's `--ok` and `--fail`, and a switch without it looks as it did.
 
 ## [0.3.126] - 2026-12-22
 
@@ -2235,7 +2258,6 @@ The tag v0.3.83 exists and published nothing: its release run ran out of disk du
 - Shared threads talk to one agent at a time (kobo #240). A turn goes to the thread's primary, the agent it was started with, or to the agent you pick (a "To" box, or `@name` at the start of the message); what that agent asked its colleagues while answering shows under its reply. "Ask everyone" is the old everyone-answers behaviour, on request. An agent that does not answer is a "didn't answer" entry and the turn still completes, where one down agent used to fail the whole turn with a 502. API: `POST /api/threads/{id}/turns` takes `to` and `broadcast`; each reply carries `error` and `consults`, and the response names `to`.
 
 - The image is pinned end to end: base images by digest, Python packages from `api/uv.lock` with hashes verified by pip, kubectl by version with its checksum, gh and gcloud from per-arch apt repos.
-
 
 ## [0.3.0] - 2026-10-27
 

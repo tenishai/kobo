@@ -5250,13 +5250,13 @@ def create_app(
     @app.get("/api/agents/{name}/context")
     @offered(
         "kobo_get_long_task_limit",
-        "Where an agent trims a long task.",
+        "An agent's auto compact: where it trims a long task.",
         area="agents",
         gate=Gate.SEES_AGENT,
         guide="the-harness",
         refusal=Refusal.AFTER_VISIBILITY,
         description="""
-        Where `agent` trims a long task, the Harness tab's Long tasks row:
+        Where `agent` trims a long task, the Harness tab's Auto compact row:
         `percent` is the share of its model's limit at which it drops the
         detail of its oldest results and carries on, `custom` says whether
         that is its own setting or the `room`'s, and `trim_at` and `stop_at`
@@ -5267,7 +5267,7 @@ def create_app(
         """,
     )
     def agent_context(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
-        """The agent page's long tasks row: the percent of its model's limit
+        """The agent page's Auto compact row: the percent of its model's limit
         at which this agent's long task is trimmed, its own or the room's,
         and what that comes to in tokens."""
         agent = _visible_agent_or_404(session, request, name)
@@ -5279,7 +5279,7 @@ def create_app(
     @app.put("/api/agents/{name}/context")
     @offered(
         "kobo_set_long_task_limit",
-        "Set where an agent trims a long task.",
+        "Set an agent's auto compact: where it trims a long task.",
         area="agents",
         gate=Gate.MANAGER,
         guide="the-harness",

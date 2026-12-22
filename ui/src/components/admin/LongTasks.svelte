@@ -1,6 +1,6 @@
 <script lang="ts">
-  // Long tasks, under the spend limits: the share of its model's limit at
-  // which an agent's long task is trimmed. One setting for the room and an
+  // Auto compact, under the spend limits: the share of its model's limit at
+  // which an agent trims old tool results on a long task. One setting for the room and an
   // agent's own where an admin set one. The room writes it into the agent's
   // files as a count of tokens, so it needs the model's limit: the model
   // gateway reports one for most models, and an admin types one in for a
@@ -84,15 +84,14 @@
   {@const view = use.data}
   <div class="tasks__head">
     <div>
-      <h3 class="tasks__title">Long tasks</h3>
+      <h3 class="tasks__title">Auto compact</h3>
       <p class="page__lead">
-        On a long task an agent sends its model everything it has gathered so far, at every step. Once that fills the share of
-        the model's limit set here, the agent drops the detail of its oldest results and carries on. At {view.stop}% it stops
-        and answers with what it has.
+        An agent trims its oldest tool results once a task fills this share of the model's limit, and carries on. At {view.stop}% it
+        stops and answers with what it has.
       </p>
     </div>
     <div class="tasks__room">
-      <span>Room setting: <strong>trim at {view.room}% of the model's limit</strong></span>
+      <span>Room setting: <strong>{view.room}%</strong></span>
       <button type="button" class="btn" onclick={editRoom}>Edit</button>
     </div>
   </div>
@@ -120,7 +119,7 @@
               <td class="num" class:quiet={line.custom}>{view.room}%</td>
               <td class="num">
                 {#if line.off !== "own_code"}
-                  <button type="button" class="btn" aria-label={`Edit where ${line.agent}'s long tasks are trimmed`} onclick={() => editAgent(line)}>Edit</button>
+                  <button type="button" class="btn" aria-label={`Edit ${line.agent}'s auto compact`} onclick={() => editAgent(line)}>Edit</button>
                 {/if}
               </td>
             </tr>
@@ -158,7 +157,7 @@
 
 <Modal
   open={editing !== null}
-  title={editing?.kind === "model" ? "Edit model limit" : "Edit where long tasks are trimmed"}
+  title={editing?.kind === "model" ? "Edit model limit" : "Edit auto compact"}
   description={editing?.kind === "model"
     ? `For ${editing.model.label}. Every agent on it restarts once.`
     : editing?.kind === "agent"

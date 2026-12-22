@@ -81,7 +81,7 @@ class BadSetting(ValueError):
 
 def checked(percent: Any) -> int:
     if isinstance(percent, bool) or not isinstance(percent, int) or not LOWEST <= percent <= HIGHEST:
-        raise BadSetting(f"long tasks are trimmed at between {LOWEST}% and {HIGHEST}% of the model's limit")
+        raise BadSetting(f"auto compact is between {LOWEST}% and {HIGHEST}% of the model's limit")
     return percent
 
 
