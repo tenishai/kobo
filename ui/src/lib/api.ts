@@ -1532,6 +1532,8 @@ export type AdminIntegration = {
     /** Google Cloud (kobo#390): a project row names its project; an organization (or folder)
      * row its `parent_resource`; a row that serves the room's models carries `models`. */
     project?: string; project_number?: string; parent_resource?: string;
+    /** Azure: a subscription row names its subscription ID; a management group row its ID as `parent_resource`. */
+    subscription?: string;
     /** A cloud's provider and where (Google Cloud: the Vertex AI `project` and `location`,
      * kobo#405; an AWS account's `region` and the role the gateway assumes), or a Self-hosted
      * row's models as its probe left them (kobo#390). */
@@ -1557,7 +1559,7 @@ export type SelfHostedModel = { name: string; label: string; ok: boolean; reason
 export type AdminConnectIntegration = {
   vendor: string;
   name: string;
-  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account" | "wiz_service_account";
+  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_parent" | "azure_subscription" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account" | "wiz_service_account";
   identity?: Record<string, string>;
   secrets?: Record<string, string>;
   base_access: "read" | "write";
@@ -1640,7 +1642,7 @@ export async function putAdminModels(changes: AdminModelChange[]): Promise<Admin
 export type AdminIntegrationsPage = {
   integrations: AdminIntegration[];
   /** A kind whose credential a tool gateway holds itself (a vendor's plain token, a key
-   * pair, an Azure app registration) can be connected here. False in a room whose tool
+   * pair) can be connected here. False in a room whose tool
    * gateway reaches every vendor through the permission service, which keeps none of
    * those: the page does not offer them and a connect is refused. A room that predates
    * the key leaves it out, which reads as true. */
@@ -1921,6 +1923,35 @@ export async function fetchAdminMcpVendors(): Promise<McpVendor[]> {
   return (await parse<{ vendors: McpVendor[] }>(res)).vendors;
 }
 
+/** The Connect Azure page: the three values an admin types into the app registration's
+ * federated credential (the permission service's own, read live), the role to assign and
+ * where, and the same steps as `az` commands. `identity` is null when the room has none to
+ * show, and `identity_note` says why. */
+export type AdminAzureSetup = {
+  mode: "parent" | "subscription";
+  identity: { issuer: string; subject: string; audience: string } | null;
+  identity_note: string | null;
+  role: string;
+  target: string;
+  scope: string;
+  az: string;
+  /** The room can ask the permission service to sign in and read before saving. */
+  checked: boolean;
+};
+
+export type AzureSetupRequest = {
+  mode?: "parent" | "subscription";
+  /** The management group ID or the subscription ID typed so far. */
+  target?: string;
+};
+
+export async function fetchAdminAzureSetup(input: AzureSetupRequest): Promise<AdminAzureSetup> {
+  const q = new URLSearchParams({ mode: input.mode ?? "parent" });
+  if (input.target) q.set("target", input.target);
+  const res = await fetch(`/api/admin/integrations/azure/setup?${q.toString()}`);
+  return parse<AdminAzureSetup>(res);
+}
+
 export type GcpSetupRequest = {
   packs: string[];
   mode?: "project" | "parent";
@@ -1957,10 +1988,11 @@ export type OrgAccountsCheck = {
   without_role: { id: string; name: string; integration: string | null; reason: string | null }[];
 };
 
-/** A project under a Google Cloud folder or organization as the picker lists it (2026-11-09):
- * where it sits (`folder_path`, the folders between the parent and it), whether the room's
- * identity can read it, and whether it is connected already. */
-export type GcpProject = {
+/** A unit under a parent as the picker lists it (2026-11-09): a project under a Google Cloud
+ * folder or organization, a subscription under an Azure management group. Where it sits
+ * (`folder_path`, the folders or groups between the parent and it), whether it can be read,
+ * and whether it is connected already. `project_number` is Google Cloud's alone. */
+export type OrgUnit = {
   id: string;
   name: string;
   integration: string | null;
@@ -1971,24 +2003,24 @@ export type GcpProject = {
   folder_path: string[];
 };
 
-/** Check projects on a Google Cloud parent: the whole tree, nothing connected by it. */
-export type GcpProjectsCheck = OrgAccountsCheck & { parent: string | null; accounts: GcpProject[] };
+/** Check projects, or Check subscriptions, on a parent: the whole tree, nothing connected by it. */
+export type OrgUnitsCheck = OrgAccountsCheck & { parent: string | null; accounts: OrgUnit[] };
 
-/** The outcome of connecting picked projects: connected now, already there, refused with a reason. */
-export type GcpProjectsConnect = {
+/** The outcome of connecting what was picked: connected now, already there, refused with a reason. */
+export type OrgUnitsConnect = {
   organization: string;
   connected: { id: string; name: string; integration: string | null; reason: string | null }[];
   already: { id: string; name: string; integration: string | null; reason: string | null }[];
   refused: { id: string; name: string; integration: string | null; reason: string | null }[];
 };
 
-export async function connectGcpProjects(integrationId: string, projects: string[]): Promise<GcpProjectsConnect> {
+export async function connectOrgUnits(integrationId: string, accounts: string[]): Promise<OrgUnitsConnect> {
   const res = await fetch(`/api/admin/integrations/${encodeURIComponent(integrationId)}/accounts/connect`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ projects }),
+    body: JSON.stringify({ accounts }),
   });
-  return parse<GcpProjectsConnect>(res);
+  return parse<OrgUnitsConnect>(res);
 }
 
 export async function checkOrgAccounts(integrationId: string): Promise<OrgAccountsCheck> {

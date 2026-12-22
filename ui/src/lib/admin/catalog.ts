@@ -2,7 +2,9 @@
 // integration, each with the credential shape it really uses (Kyle,
 // 2026-10-25): AWS is a role the gateway assumes, Google Cloud is the room's
 // identity granted once on an organization, or on one project (kobo#390, kobo#405),
-// either naming the Vertex AI project, Azure is a federated app registration,
+// either naming the Vertex AI project, Azure is an app registration that trusts the
+// room's identity, granted once on a management group or on one subscription, with no
+// secret (2026-12-22; it needs the permission service, so it is not offered with it off),
 // the rest are API tokens. Datadog, with the
 // permission service on, is a service account the service mints a scoped
 // application key per agent from (kobo#322); with it off, a key pair served
@@ -30,7 +32,7 @@
 // data center. The permission service keeps the pair and signs each call to Wiz's own MCP
 // server in with it, read only, so it is not offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
-export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account" | "wiz_service_account";
+export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_parent" | "azure_subscription" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account" | "wiz_service_account";
 
 export type CatalogField = {
   key: string;
@@ -121,7 +123,10 @@ export const GWORKSPACE_AUTH = "google_workspace";
 export const FASTLY_AUTH = "fastly_token";
 /** Wiz: a Wiz MCP integration's client ID and secret, kept by the permission service. */
 export const WIZ_AUTH = "wiz_service_account";
-export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH, WIZ_AUTH]);
+/** Azure: a management group, or one subscription. No secret; the permission service signs in. */
+export const AZURE_PARENT_AUTH = "azure_parent";
+export const AZURE_SUBSCRIPTION_AUTH = "azure_subscription";
+export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH, WIZ_AUTH, AZURE_PARENT_AUTH, AZURE_SUBSCRIPTION_AUTH]);
 
 export const CATALOG: CatalogEntry[] = [
   {
@@ -178,12 +183,13 @@ export const CATALOG: CatalogEntry[] = [
     note: "No access key. The hub role lives in the organization's management account and trusts the room's identity; each member account then gets its own role that the hub assumes.",
   },
   {
-    id: "azure", name: "Azure", summary: "Subscriptions and resources.", auth: "azure_federated",
+    id: "azure", name: "Azure", summary: "A management group, granted once, or one subscription: resources and settings, read only.", auth: "azure_parent",
     fields: [
-      { key: "client_id", label: "App registration client ID", secret: false },
-      { key: "tenant_id", label: "Tenant ID", secret: false },
+      { key: "tenant_id", label: "Directory (tenant) ID", secret: false, placeholder: "00000000-0000-0000-0000-000000000000" },
+      { key: "client_id", label: "Application (client) ID", secret: false, placeholder: "00000000-0000-0000-0000-000000000000" },
+      { key: "parent_resource", label: "Management group ID", secret: false, placeholder: "example-platform" },
     ],
-    note: "No client secret. The app registration carries a federated credential for the gateway's identity.",
+    note: "No secret. Register an app in Microsoft Entra, add the federated credential the page shows, and assign it Reader on a management group, whose subscriptions you then pick, or on one subscription.",
   },
   {
     id: "wiz", name: "Wiz", summary: "Security issues, vulnerabilities, inventory and cost.", auth: "wiz_service_account",
@@ -257,11 +263,11 @@ export const DATADOG_GATEWAY: CatalogEntry = {
 };
 
 /** A kind whose credential only a tool gateway holds itself: a vendor's plain token, a key
- * pair, an Azure app registration. Atlassian's token is not one: the permission service
- * keeps a service account's key as it keeps a user's email and token. Nor is a vendor with
- * a kind of its own that the permission service serves or carries (Okta, Fastly, Wiz). */
+ * pair. Atlassian's token is not one: the permission service keeps a service account's key
+ * as it keeps a user's email and token. Nor is a vendor with a kind of its own that the
+ * permission service serves or carries (Okta, Fastly, Wiz, Azure). */
 export function gatewayHolds(c: CatalogEntry): boolean {
-  return c.auth === "api_keys" || c.auth === "azure_federated" || (c.auth === "token" && c.id !== "atlassian");
+  return c.auth === "api_keys" || (c.auth === "token" && c.id !== "atlassian");
 }
 
 /** The catalog as this room offers it: Datadog's shape follows whether the permission

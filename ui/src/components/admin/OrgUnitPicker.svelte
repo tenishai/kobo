@@ -1,34 +1,57 @@
 <script lang="ts">
-  // The projects under a Google Cloud folder or organization, picked rather than
-  // connected wholesale (2026-11-09). The permission service lists the whole tree
-  // and says which projects its identity can read; the admin searches, ticks, and
-  // connects the ticked ones. A connected project is shown and cannot be ticked
-  // again; one the identity cannot read yet is shown greyed with the reason, so
-  // the admin knows where to grant. A hundred projects stay one scrollable list
-  // with a search box, never a hundred rows on the Integrations page.
+  // What sits under a parent, picked rather than connected wholesale (2026-11-09):
+  // the projects under a Google Cloud folder or organization, the subscriptions
+  // under an Azure management group. The permission service lists the whole tree
+  // and says which it can read; the admin searches, ticks, and connects the ticked
+  // ones. A connected one is shown and cannot be ticked again; one that cannot be
+  // read yet is shown greyed with the reason, so the admin knows where to grant.
+  // A hundred stay one scrollable list with a search box, never a hundred rows on
+  // the Integrations page. The words follow the vendor (`WORDS`).
   import { untrack } from "svelte";
   import { createMutation, useQueryClient } from "@tanstack/svelte-query";
   import Modal from "../Modal.svelte";
-  import { errorMessage, type GcpProject, type GcpProjectsCheck } from "../../lib/api";
-  import { checkOrgAccountsMutation, connectGcpProjectsMutation } from "../../lib/queries";
+  import { errorMessage, type OrgUnit, type OrgUnitsCheck } from "../../lib/api";
+  import { checkOrgAccountsMutation, connectOrgUnitsMutation } from "../../lib/queries";
   import { toast } from "../../lib/toast.svelte";
 
   let {
     integrationId,
     name,
+    vendor = "gcp",
     onclose,
   }: {
-    /** The parent row (kind org) whose projects are listed. */
+    /** The parent row (kind org) whose projects or subscriptions are listed. */
     integrationId: string;
     name: string;
+    /** The parent's vendor: `gcp` or `azure`. */
+    vendor?: string;
     onclose: () => void;
   } = $props();
 
+  // What each cloud calls the unit, its levels above it, and one that cannot be picked.
+  // Azure lists only the subscriptions the app registration can see, so one that cannot be
+  // picked is one Azure has not enabled.
+  const WORDS: Record<string, { noun: string; Noun: string; levels: string; waiting: string; waitingTitle: string; canRead: string; listing: string }> = {
+    gcp: {
+      noun: "project", Noun: "Project", levels: "folder", waiting: "Not granted yet",
+      waitingTitle: "The identity cannot read it yet; grant it the roles there.",
+      canRead: "The identity can read it; tick it to connect.",
+      listing: "Listing the projects and checking which the identity can read…",
+    },
+    azure: {
+      noun: "subscription", Noun: "Subscription", levels: "management group", waiting: "Not enabled",
+      waitingTitle: "Azure does not list it as enabled, so it cannot be connected.",
+      canRead: "The app registration can read it; tick it to connect.",
+      listing: "Listing the subscriptions the app registration can read…",
+    },
+  };
+  const w = $derived(WORDS[vendor] ?? WORDS.gcp);
+
   const queryClient = useQueryClient();
   const list = createMutation(() => checkOrgAccountsMutation(queryClient));
-  const connect = createMutation(() => connectGcpProjectsMutation(queryClient));
+  const connect = createMutation(() => connectOrgUnitsMutation(queryClient));
 
-  let projects = $state<GcpProject[]>([]);
+  let projects = $state<OrgUnit[]>([]);
   let loadError = $state<string | null>(null);
   let search = $state("");
   let picked = $state<Set<string>>(new Set());
@@ -37,10 +60,10 @@
     loadError = null;
     list.mutate(integrationId, {
       onSuccess: (out) => {
-        projects = (out as GcpProjectsCheck).accounts ?? [];
+        projects = (out as OrgUnitsCheck).accounts ?? [];
       },
       onError: (err: unknown) => {
-        loadError = errorMessage(err, "Could not list the projects. Try again.");
+        loadError = errorMessage(err, `Could not list the ${w.noun}s. Try again.`);
       },
     });
   }
@@ -59,9 +82,9 @@
     return projects.filter((p) =>
       p.id.toLowerCase().includes(q) || p.name.toLowerCase().includes(q) || p.folder_path.join(" / ").toLowerCase().includes(q));
   });
-  const pickable = (p: GcpProject): boolean => !p.connected && p.reachable === true;
+  const pickable = (p: OrgUnit): boolean => !p.connected && p.reachable === true;
   /** The id, then the folders between the parent and the project, as one line. */
-  const where = (p: GcpProject): string => (p.folder_path.length ? `${p.id} · ${p.folder_path.join(" / ")}` : p.id);
+  const where = (p: OrgUnit): string => (p.folder_path.length ? `${p.id} · ${p.folder_path.join(" / ")}` : p.id);
   const counts = $derived({
     connected: projects.filter((p) => p.connected).length,
     readable: projects.filter((p) => pickable(p)).length,
@@ -78,44 +101,44 @@
   function submit(): void {
     const ids = [...picked];
     if (!ids.length) return;
-    connect.mutate({ integrationId, projects: ids }, {
+    connect.mutate({ integrationId, accounts: ids }, {
       onSuccess: (out) => {
         const n = out.connected.length;
         toast[n ? "success" : "error"](
-          n ? `${n} project${n === 1 ? "" : "s"} connected` : "No project connected",
+          n ? `${n} ${w.noun}${n === 1 ? "" : "s"} connected` : `No ${w.noun} connected`,
           out.refused.length ? out.refused.map((r) => `${r.name}: ${r.reason ?? "refused"}`).join("; ") : undefined,
         );
         picked = new Set();
         if (out.refused.length) load();
         else onclose();
       },
-      onError: (err: unknown) => toast.error("Could not connect the projects", errorMessage(err, "Try again.")),
+      onError: (err: unknown) => toast.error(`Could not connect the ${w.noun}s`, errorMessage(err, "Try again.")),
     });
   }
 
-  function rowState(p: GcpProject): { tone: "on" | "warn" | "off"; label: string; title: string } {
+  function rowState(p: OrgUnit): { tone: "on" | "warn" | "off"; label: string; title: string } {
     if (p.connected) return { tone: "on", label: "Connected", title: "Agents may be granted its read permissions." };
-    if (p.reachable === true) return { tone: "off", label: "Can read", title: "The identity can read it; tick it to connect." };
-    return { tone: "warn", label: "Not granted yet", title: p.reason ?? "The identity cannot read it yet; grant it the roles there." };
+    if (p.reachable === true) return { tone: "off", label: "Can read", title: w.canRead };
+    return { tone: "warn", label: w.waiting, title: p.reason ?? w.waitingTitle };
   }
 </script>
 
-<Modal open={true} title={`Projects under ${name}`} size="wide" {onclose}
-  description="Every project under it, the whole tree down. Tick the ones agents may be granted; the rest stay out of the room.">
+<Modal open={true} title={`${w.Noun}s under ${name}`} size="wide" {onclose}
+  description={`Every ${w.noun} under it, the whole tree down. Tick the ones agents may be granted; the rest stay out of the room.`}>
   {#if list.isPending && !projects.length}
-    <p class="page__lead busy" role="status"><span class="spin" aria-hidden="true"></span> Listing the projects and checking which the identity can read…</p>
+    <p class="page__lead busy" role="status"><span class="spin" aria-hidden="true"></span> {w.listing}</p>
   {:else if loadError}
     <p class="page__lead fail">{loadError}</p>
   {:else}
     <div class="picker">
       <div class="picker__head">
-        <input class="field__input page__search" type="search" placeholder="Search by id, name or folder" bind:value={search} aria-label="Search projects" />
-        <span class="quiet counts">{counts.connected} connected · {counts.readable} can be picked · {counts.waiting} not granted yet</span>
+        <input class="field__input page__search" type="search" placeholder={`Search by id, name or ${w.levels}`} bind:value={search} aria-label={`Search ${w.noun}s`} />
+        <span class="quiet counts">{counts.connected} connected · {counts.readable} can be picked · {counts.waiting} {w.waiting.toLowerCase()}</span>
       </div>
       {#if !shown.length}
-        <p class="page__lead quiet">{projects.length ? "No project matches that." : "No project under it yet."}</p>
+        <p class="page__lead quiet">{projects.length ? `No ${w.noun} matches that.` : `No ${w.noun} under it yet.`}</p>
       {:else}
-        <ul class="list" aria-label="Projects">
+        <ul class="list" aria-label={`${w.Noun}s`}>
           {#each shown as p (p.id)}
             {@const st = rowState(p)}
             <li class="row" class:row--off={!pickable(p)}>

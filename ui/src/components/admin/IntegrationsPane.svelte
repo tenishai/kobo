@@ -2,7 +2,8 @@
   // What agents reach out to. With the permission service on, a cloud is an
   // organization row (its hub role) with the accounts connected under it, or a
   // Google Cloud organization with its projects under it, or one project (kobo#390,
-  // kobo#405), and a service vendor is one connection; agents are granted permissions per account,
+  // kobo#405), or an Azure management group with its subscriptions under it, or one
+  // subscription, and a service vendor is one connection; agents are granted permissions per account,
   // project or connection under Permissions. Without it, a row is one credential
   // served through the gateway with a lane per agent under Connections.
   import { untrack } from "svelte";
@@ -10,8 +11,9 @@
   import Modal from "../Modal.svelte";
   import VendorMark from "../VendorMark.svelte";
   import AwsConnect from "./AwsConnect.svelte";
+  import ConnectAzureSheet from "./ConnectAzureSheet.svelte";
   import ConnectGoogleCloudSheet from "./ConnectGoogleCloudSheet.svelte";
-  import GcpProjectPicker from "./GcpProjectPicker.svelte";
+  import OrgUnitPicker from "./OrgUnitPicker.svelte";
   import McpGroups from "./McpGroups.svelte";
   import McpSignIn from "./McpSignIn.svelte";
   import {
@@ -83,14 +85,14 @@
   const amplitudeOpen = $derived(
     AMPLITUDE_REGIONS.filter((r) => !all.some((i) => i.spec.auth === AMPLITUDE_AUTH && amplitudeRegion(i) === r)),
   );
-  // A second AWS organization, a second Google Cloud project, a second self-hosted
+  // A second AWS organization, a second Google Cloud project, a second Azure subscription, a second self-hosted
   // endpoint or a second MCP server is a second row, so those stay addable; Amplitude
   // stays until the room holds both of its data regions.
   // A listed vendor is one connection, so its tile goes once the room holds it.
   const addable = $derived(
     catalog
       .filter((c) => c.preset ? !all.some((i) => i.id === c.preset?.id)
-        : c.id === "aws" || c.id === "gcp" || c.id === SELF_HOSTED || c.id === MCP_SERVER || (c.auth === AMPLITUDE_AUTH ? amplitudeOpen.length > 0 : !connected.has(c.id)))
+        : c.id === "aws" || c.id === "gcp" || c.id === "azure" || c.id === SELF_HOSTED || c.id === MCP_SERVER || (c.auth === AMPLITUDE_AUTH ? amplitudeOpen.length > 0 : !connected.has(c.id)))
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })),
   );
@@ -104,7 +106,7 @@
   let catalogOpen = $state(false);
   let form = $state<{
     entry: CatalogEntry;
-    mode: "role" | "org" | "gcp" | "other" | "replace";
+    mode: "role" | "org" | "gcp" | "azure" | "other" | "replace";
     parent: AdminIntegration | null;
     vendor: string;
     name: string;
@@ -118,13 +120,16 @@
   // The Google Cloud sheet's own choices (kobo#390, kobo#405): an organization (the
   // default) or a project, and whether a Vertex AI project's models serve the room.
   let gcpMode = $state<"project" | "parent">("parent");
+  // The Azure sheet's own choice: a management group (the default) or one subscription.
+  let azureMode = $state<"parent" | "subscription">("parent");
   // Atlassian: a service account's key (the default) or a user's email and token.
   let atlassianKind = $state<AtlassianKind>("service");
   let useVertex = $state(false);
   // Models only (2026-11-09): a project that serves the room's Vertex AI models and nothing else.
   let modelsOnly = $state(false);
-  // The Google Cloud project picker (2026-11-09): opened by Check projects on a folder or
-  // organization row, and right after one connects, since nothing under it connects by itself.
+  // The picker (2026-11-09): opened by Check projects on a Google Cloud folder or organization
+  // row and by Check subscriptions on an Azure management group row, and right after one
+  // connects, since nothing under it connects by itself.
   let pickerFor = $state<AdminIntegration | null>(null);
   const VERTEX_DEFAULT_LOCATION = "global";
   // The AWS sheet's own choices (kobo#390): an organization (its hub role) or one account
@@ -201,6 +206,7 @@
     formError = null;
     const entry = preset ?? OTHER;
     gcpMode = "parent";
+    azureMode = "parent";
     useVertex = false;
     modelsOnly = false;
     atlassianKind = "service";
@@ -222,10 +228,10 @@
     const region = entry.auth === AMPLITUDE_AUTH ? (amplitudeOpen[0] ?? AMPLITUDE_REGIONS[0]) : "";
     form = {
       entry,
-      mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : "other",
+      mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : entry.id === "azure" ? "azure" : "other",
       parent: null,
       vendor: entry.id,
-      name: entry.preset?.name || replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
+      name: entry.preset?.name || replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === "azure" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
       // A server's address is shown whole and sent back exactly as it stands.
       address: entry.preset?.url || (server && replacing?.spec.url) || (entry.address ?? ""),
       base_access: server && replacing ? replacing.base_access : "read",
@@ -234,6 +240,7 @@
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
         : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION }
+        : entry.id === "azure" ? { tenant_id: "", client_id: "", parent_resource: "", subscription: "" }
         : Object.fromEntries(entry.fields.map((f) => [f.key, kept[f.key] || (f.key === "region" && region) || ""])),
     };
   }
@@ -255,11 +262,13 @@
     return f.label;
   }
 
-  // The noun under a cloud's parent row: AWS accounts, Google Cloud projects.
-  const childNoun = (i: AdminIntegration): string => (i.vendor === "gcp" ? "project" : "account");
+  // The noun under a cloud's parent row: AWS accounts, Google Cloud projects, Azure subscriptions.
+  const childNoun = (i: AdminIntegration): string => (i.vendor === "gcp" ? "project" : i.vendor === "azure" ? "subscription" : "account");
+  // A parent whose units are picked from a list: a Google Cloud folder or organization, an Azure management group.
+  const picked = (i: AdminIntegration): boolean => i.vendor === "gcp" || i.vendor === "azure";
 
   function handleCheck(org: AdminIntegration): void {
-    if (org.vendor === "gcp") {
+    if (picked(org)) {
       pickerFor = org;
       return;
     }
@@ -335,6 +344,17 @@
         // A models-only project: held with nothing to grant, so no agent is offered it.
         if (gcpMode === "project" && modelsOnly) identity.models_only = "1";
       }
+    } else if (form.mode === "azure") {
+      // No secret: the app registration's two IDs, and the management group or the subscription.
+      identity.tenant_id = (form.values.tenant_id ?? "").trim();
+      identity.client_id = (form.values.client_id ?? "").trim();
+      if (azureMode === "parent") {
+        auth = "azure_parent";
+        identity.parent_resource = (form.values.parent_resource ?? "").trim();
+      } else {
+        auth = "azure_subscription";
+        identity.subscription = (form.values.subscription ?? "").trim();
+      }
     } else {
       if (form.entry.id === "atlassian") auth = ATLASSIAN_KINDS.find((k) => k.id === atlassianKind)?.auth ?? auth;
       for (const f of visibleFields(form.entry)) {
@@ -365,9 +385,9 @@
           const warned = row.spec?.warnings ?? [];
           if (warned.length) toast.error(`${row.name} connected, with a warning`, warned.join(" "));
           else toast.success(replacing ? `${row.name} replaced` : `${row.name} connected`, row.state_detail ?? undefined);
-          const openPicker = form?.mode === "gcp" && gcpMode === "parent";
+          const openPicker = (form?.mode === "gcp" && gcpMode === "parent") || (form?.mode === "azure" && azureMode === "parent");
           form = null;
-          // A folder or organization connects nothing by itself: the picker opens on it.
+          // A folder, an organization or a management group connects nothing by itself: the picker opens on it.
           if (openPicker) pickerFor = row;
         },
         onError: (err: unknown) => {
@@ -402,6 +422,7 @@
   const when = whenDay;
   function kindLabel(i: AdminIntegration): string {
     if (i.spec.kind === "org") {
+      if (i.vendor === "azure") return "management group";
       if (i.vendor !== "gcp") return "organization";
       return i.spec.parent_resource?.startsWith("organizations/") ? "organization" : "folder";
     }
@@ -445,7 +466,7 @@
     return ok === models.length ? `${models.length} ${noun}` : `${ok} of ${models.length} ${noun} answer`;
   }
   const formTitle = $derived(
-    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : form.entry.preset ? `Connect ${form.entry.preset.name}` : form.entry.id === MCP_SERVER ? "Connect an MCP server" : `Add ${form.name || "an integration"}`,
+    !form ? "" : form.mode === "org" ? (awsMode === "org" ? "Connect an AWS organization" : "Connect an AWS account") : form.mode === "gcp" ? "Connect Google Cloud" : form.mode === "azure" ? "Connect Azure" : form.mode === "replace" ? `Replace ${form.name}` : form.entry.id === SELF_HOSTED ? "Connect self-hosted models" : form.entry.preset ? `Connect ${form.entry.preset.name}` : form.entry.id === MCP_SERVER ? "Connect an MCP server" : `Add ${form.name || "an integration"}`,
   );
   const fromDeployment = (i: AdminIntegration): boolean => i.spec.source === "deployment";
   const roomOwn = (i: AdminIntegration): boolean => ROOM_VENDORS.has(i.vendor) && i.spec.source !== "access";
@@ -455,8 +476,8 @@
   <div>
     <h2 id="integrations-heading" class="page__title">Integrations</h2>
     <p class="page__lead">
-      The vendors agents can reach. A cloud is an organization with the accounts or projects connected
-      under it, or one project; a service vendor is one connection. Slack
+      The vendors agents can reach. A cloud is an organization or management group with the accounts,
+      projects or subscriptions connected under it, or one project or subscription; a service vendor is one connection. Slack
       and GitHub connect the same way, and the room's own needs ride the same credential. What each
       agent may do there is granted under Permissions.
     </p>
@@ -479,7 +500,7 @@
         </thead>
         <tbody>
           {#if all.length === 0 && !search.trim()}
-            <tr><td colspan="5"><p class="panel__empty">Nothing connected yet. Add an integration: Slack so the room can make agents' Slack apps, GitHub for the room's own pull requests, an AWS organization, a Google Cloud project, or a vendor the room holds one connection to.</p></td></tr>
+            <tr><td colspan="5"><p class="panel__empty">Nothing connected yet. Add an integration: Slack so the room can make agents' Slack apps, GitHub for the room's own pull requests, an AWS organization, a Google Cloud project, an Azure subscription, or a vendor the room holds one connection to.</p></td></tr>
           {/if}
           {#each visibleRoots as i (i.id)}
             <tr>
@@ -501,6 +522,7 @@
                     {/if}
                     {#if i.spec.project}<span class="quiet addr">{i.spec.project}</span>{/if}
                     {#if i.spec.parent_resource}<span class="quiet addr">{i.spec.parent_resource}</span>{/if}
+                    {#if i.spec.subscription}<span class="quiet addr">{i.spec.subscription}</span>{/if}
                     {#if servesModelsLine(i)}<span class="addr">{servesModelsLine(i)}</span>{/if}
                     {#if selfHosted(i)}
                       <span class="addr">{SELF_HOSTED_SUMMARY}</span>
@@ -566,6 +588,7 @@
                       <span class="name">{c.name}</span>
                       {#if c.spec.account_id}<span class="quiet addr">{c.spec.account_id}</span>{/if}
                       {#if c.spec.project}<span class="quiet addr">{c.spec.project}</span>{/if}
+                      {#if c.spec.subscription}<span class="quiet addr">{c.spec.subscription}</span>{/if}
                       {#if modelsLabel(c)}<span class="addr">{modelsLabel(c)}</span>{/if}
                       {#if c.spec.ceiling?.length}<span class="quiet addr">{c.spec.ceiling.length} permission{c.spec.ceiling.length === 1 ? "" : "s"} agents may ask for</span>{/if}
                     </div>
@@ -654,7 +677,7 @@
   </div>
 </Modal>
 
-<Modal open={form !== null} title={formTitle} size={form?.vendor === "aws" || form?.vendor === "gcp" ? "wide" : "default"} onclose={() => (form = null)}>
+<Modal open={form !== null} title={formTitle} size={form?.vendor === "aws" || form?.vendor === "gcp" || form?.mode === "azure" ? "wide" : "default"} onclose={() => (form = null)}>
   {#if form && form.mode === "org"}
     <form id="integration-form" class="form" onsubmit={submitConnect}>
       <label class="field">
@@ -691,6 +714,26 @@
       {#if connect.isPending}
         <p class="page__foot busy" role="status"><span class="spin" aria-hidden="true"></span>
           {gcpMode === "parent" ? (useVertex ? "Checking the Vertex AI project, saving the organization, then listing its projects to pick from." : "Saving the organization, then listing its projects to pick from.") : "Checking the project with Google Cloud."}
+        </p>
+      {/if}
+    </form>
+  {:else if form && form.mode === "azure"}
+    <form id="integration-form" class="form" onsubmit={submitConnect}>
+      <label class="field">
+        <span>Name for this connection</span>
+        <input id="integration-name" type="text" bind:value={form.name} placeholder={azureMode === "parent" ? "e.g. example-azure" : "e.g. example-prod"} required autocomplete="off" />
+      </label>
+      <ConnectAzureSheet
+        bind:mode={azureMode}
+        bind:tenantId={form.values.tenant_id}
+        bind:clientId={form.values.client_id}
+        bind:managementGroup={form.values.parent_resource}
+        bind:subscription={form.values.subscription}
+      />
+      {#if formError}<p class="page__foot fail">{formError}</p>{/if}
+      {#if connect.isPending}
+        <p class="page__foot busy" role="status"><span class="spin" aria-hidden="true"></span>
+          {azureMode === "parent" ? "Signing in to Azure, saving the management group, then listing its subscriptions to pick from." : "Signing in to Azure and reading the subscription."}
         </p>
       {/if}
     </form>
@@ -844,20 +887,22 @@
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (form = null)}>Cancel</button>
     <button type="submit" form="integration-form" class="btn btn--primary" disabled={connect.isPending}>
-      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.entry.preset ? `Checking with ${form.entry.preset.name}…` : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form?.entry.auth === WIZ_AUTH ? "Checking with Wiz…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
-      {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.vendor === SELF_HOSTED || (form?.vendor === MCP_SERVER && form.mode !== "replace") ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
+      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.mode === "azure" ? "Checking with Azure…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.entry.preset ? `Checking with ${form.entry.preset.name}…` : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form?.entry.auth === WIZ_AUTH ? "Checking with Wiz…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
+      {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.mode === "azure" || form?.vendor === SELF_HOSTED || (form?.vendor === MCP_SERVER && form.mode !== "replace") ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
     </button>
   {/snippet}
 </Modal>
 
 {#if pickerFor}
-  <GcpProjectPicker integrationId={pickerFor.id} name={pickerFor.name} onclose={() => (pickerFor = null)} />
+  <OrgUnitPicker integrationId={pickerFor.id} name={pickerFor.name} vendor={pickerFor.vendor} onclose={() => (pickerFor = null)} />
 {/if}
 
 <Modal open={removing !== null} title={removing ? `Remove ${removing.name}?` : ""} size="narrow" onclose={() => (removing = null)}>
   <p class="page__lead">
     {#if removing?.spec.kind === "org" && removing.vendor === "gcp"}
       The organization is removed from the permission service. Its projects must be removed first.{#if modelsLabel(removing)} Its Vertex AI models come off the New agent and Change model lists and off the model gateway; agents already on one of them keep their setting until their model is changed.{/if}
+    {:else if removing?.spec.kind === "org" && removing.vendor === "azure"}
+      The management group is removed from the permission service. Its subscriptions must be removed first.
     {:else if removing?.spec.kind === "org"}
       The organization is removed from the permission service. Its accounts must be removed first.
     {:else if removing && selfHosted(removing)}
