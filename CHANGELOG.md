@@ -42,6 +42,9 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The Secrets row on Admin > Services reads its version from the secrets service's health
+  answer.** That is where the service states its release, from 0.1.6 on. An older one states
+  none and the row reads **Not reported**, as before.
 - **Wiz is offered wherever the permission service is on**, and no longer as a key pair
   the first tool gateway holds. With the permission service off it is not offered.
 

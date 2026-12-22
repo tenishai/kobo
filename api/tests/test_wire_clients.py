@@ -1706,8 +1706,8 @@ def test_setup_lists_a_hosted_api_that_refuses_a_bearer_token_for_its_list():
 def test_each_service_is_asked_for_its_release_where_it_states_it():
     """Wire shape: the deploy service and the switchboard state a release on
     their health route, the permission service and the model gateway in
-    their API description, and the secrets platform at `/version` as an
-    object or a bare word (else in its API description). No credential is
+    their API description, and the secrets platform on its health route
+    too. No credential is
     sent for any of them, and a sign-in redirect, an error or a page of
     something else is None, never a raise."""
     from kobo_api.bab import HttpxBabClient
@@ -1718,7 +1718,7 @@ def test_each_service_is_asked_for_its_release_where_it_states_it():
         "http://switchboard/healthz": httpx.Response(200, json={"status": "ok", "version": "0.3.2"}),
         "http://access/openapi.json": httpx.Response(200, json={"info": {"title": "access", "version": "0.4.50"}}),
         "http://models/openapi.json": httpx.Response(200, json={"info": {"title": "LiteLLM API", "version": "1.83.14"}}),
-        "http://secrets/version": httpx.Response(200, json={"version": "0.1.5"}),
+        "http://secrets/healthz": httpx.Response(200, json={"ok": True, "version": "0.1.6"}),
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1735,16 +1735,14 @@ def test_each_service_is_asked_for_its_release_where_it_states_it():
     assert CabalClient("http://switchboard", "operator-token", client=http).version() == "0.3.2"
     assert HttpxBabClient("http://access", "console-token", client=http).version() == "0.4.50"
     assert HttpxModelsGatewayClient("http://models", master_key_provider=refuse_token, client=http).version() == "1.83.14"
-    assert sero.version() == "0.1.5"
+    assert sero.version() == "0.1.6"
     assert all(authorization is None for _url, authorization in seen)
 
-    answers["http://secrets/version"] = httpx.Response(200, text="0.1.6\n")
-    assert sero.version() == "0.1.6"
-    answers["http://secrets/version"] = httpx.Response(200, json="0.1.7")
-    assert sero.version() == "0.1.7"
-    answers["http://secrets/version"] = httpx.Response(200, text="<html>sign in</html>")
-    answers["http://secrets/openapi.json"] = httpx.Response(200, json={"info": {"version": "0.1.8"}})
-    assert sero.version() == "0.1.8"
+    # A platform from before it stated one answers health alone: not reported.
+    answers["http://secrets/healthz"] = httpx.Response(200, json={"ok": True})
+    assert sero.version() is None
+    answers["http://secrets/healthz"] = httpx.Response(200, text="<html>sign in</html>")
+    assert sero.version() is None
 
     # An address that answers with a sign-in, or not at all, states nothing.
     assert HttpxGojiraClient("http://elsewhere", client=http).version() is None
