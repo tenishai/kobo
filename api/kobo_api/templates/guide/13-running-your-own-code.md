@@ -21,38 +21,62 @@ A pull request from the room is followed, a few minutes later, by a second one f
 ## What your code reads
 
 - `KOBO_DATA_DIR`. A folder that is still there after a restart, with 1 GiB to start. Put logs, caches and anything else you want back in it. One copy of the agent runs at a time, so nothing else writes there. If your deploy contract already mounts storage of its own, the room leaves it as it is and sets no folder.
+- `KOBO_TOOLS_URL`. The tool gateway, an MCP server. It offers exactly the tools the agent's permissions allow, and nothing when it holds none.
+- `KOBO_TOOLS_TOKEN_FILE`. The path of a file that holds the agent's own token for the tool gateway. The file is renewed for you about once an hour, so read it each time you connect and keep no copy.
 - `CABAL_COLLEAGUE_TOKEN`. The agent's pass, a secret. It proves which agent is asking. Send it to the switchboard and nowhere else.
-- `KOBO_SWITCHBOARD_URL`. Where the pass is traded for a gateway token.
-- `KOBO_GATEWAY_URL`. The tool gateway, an MCP server. It offers exactly the tools the agent's permissions allow, and nothing when it holds none.
+- `KOBO_SWITCHBOARD_URL`. The switchboard's address.
+- `KOBO_GATEWAY_URL`. Only in a room that still runs the tool gateway it had first. The part below about a room on its first tool gateway says how it is used.
 - `KOBO_MODELS_URL` and `MODELS_GATEWAY_KEY`. Only when the room reaches its models through the model gateway: an OpenAI-compatible address, and the agent's own key for it. Send the key as the bearer token.
 - Your own secrets and variables, under the names you gave them on the **Secrets** tab. See "Secrets and variables".
 
-The pass and both gateway names are there only when the room has a tool gateway. A room without one sets the folder and nothing else.
+The pass and the gateway names are there only when the room has a tool gateway. A room without one sets the folder and nothing else.
 
 ## Reaching what the agent was granted
 
-The pass does not open the gateway by itself. Three steps:
+Two steps:
 
-1. Send a `POST` to `KOBO_SWITCHBOARD_URL` with `/auth/liminal-token` on the end, and the header `Authorization: Bearer` followed by the pass. No body. The answer is JSON with `access_token` and `expires_at`.
-2. Connect to `KOBO_GATEWAY_URL` as an MCP server over HTTP, with the header `Authorization: Bearer` followed by that `access_token`. List the tools and call them like any other MCP server's.
-3. The token lasts 15 minutes. Trade the pass again a minute before `expires_at`, and once more if the gateway answers 401.
+1. Read the token from the file `KOBO_TOOLS_TOKEN_FILE` names.
+2. Connect to `KOBO_TOOLS_URL` as an MCP server over HTTP, with the header `Authorization: Bearer` followed by that token. List the tools and call them like any other MCP server's.
+
+The token is the agent's own and lasts about an hour. The file is renewed before it runs out, so read the file again for each new connection, and once more if the gateway answers 401.
+
+A tool's name is the name of the server it comes from, an underscore, and the tool's own name. The tool list is the place to read the names from.
 
 A permission approved a minute ago shows up in the tool list without a restart, and a revoked one leaves it. Each vendor call borrows an hour of access scoped to the permissions the agent holds; your code never sees a standing credential. What the agent did, and what it was refused, is under **Harness, Activity**.
+
+An agent built on the same runtime the room's own agents use needs no code for this. Its bundle names the gateway and the file in its `tools` block, and the runtime does the rest:
+
+```
+tools:
+  gateway:
+    url: "${KOBO_TOOLS_URL:-}"
+    token_file: "${KOBO_TOOLS_TOKEN_FILE:-}"
+```
+
+## A room on its first tool gateway
+
+A room that set up its tool gateway before the one above may still run the first one, and then it sets `KOBO_GATEWAY_URL` as well. Code written for it keeps working for as long as the room sets that name, and the pass does not open that gateway by itself. Three steps:
+
+1. Send a `POST` to `KOBO_SWITCHBOARD_URL` with `/auth/liminal-token` on the end, and the header `Authorization: Bearer` followed by the pass. No body. The answer is JSON with `access_token` and `expires_at`.
+2. Connect to `KOBO_GATEWAY_URL` as an MCP server over HTTP, with the header `Authorization: Bearer` followed by that `access_token`.
+3. The token lasts 15 minutes. Trade the pass again a minute before `expires_at`, and once more if the gateway answers 401.
+
+On that gateway a tool's name is the server's name, a dot, and the tool's own name. When the room sets both `KOBO_TOOLS_URL` and `KOBO_GATEWAY_URL`, use `KOBO_TOOLS_URL`: new tools arrive there, and a room stops setting the other name once it no longer runs that gateway.
 
 The room replaces the pass when the agent's wiring is redone. The agent picks the new one up when it restarts, which the same change brings.
 
 ## Cloning with git
 
-The gateway's tools read files and pull requests for the agent, and the credential stays on the gateway. That does not help code that runs `git clone`. So an agent that runs its own code and holds **Read** on GitHub has one more tool: `github-clone.clone_token`.
+The gateway's tools read files and pull requests for the agent, and the credential stays on the gateway. That does not help code that runs `git clone`. So an agent that runs its own code and holds **Read** on GitHub has one more tool: `github-clone_clone_token` (`github-clone.clone_token` on a room's first tool gateway).
 
-1. Call `github-clone.clone_token` on the gateway, with no arguments, like any other tool.
-2. The answer has `username` (always `x-access-token`), `token`, `expires_at`, and `repositories`: how many the token opens and their names.
-3. Clone over HTTPS from `github.com` with that username and the token as the password. Hand them to `git` through a credential helper or `GIT_ASKPASS`. Do not put the token in the URL, where it ends up in logs and in the clone's own settings.
+1. Call it on the gateway, with no arguments, like any other tool.
+2. The answer has `username` (always `x-access-token`), `token`, `host`, `expires_at`, and `repositories`: how many the token opens and their names.
+3. Clone over HTTPS from that host with that username and the token as the password. Hand them to `git` through a credential helper or `GIT_ASKPASS`. Do not put the token in the URL, where it ends up in logs and in the clone's own settings.
 4. Ask again shortly before `expires_at`. The token lasts an hour at most.
 
 The token only reads, whatever else the agent holds. An agent with **Open pull requests** still gets a clone token that cannot push, and opens its pull requests through the gateway's tools, where each one is signed with its name. The token opens the repositories picked for the agent on its **Access** tab and no others. Each one is recorded under **Harness, Activity** like any other borrowed access.
 
-Keep the token in memory. Do not write it to `KOBO_DATA_DIR`, and do not print it. An agent the room builds never gets this tool.
+Keep the token in memory. Do not write it to `KOBO_DATA_DIR`, and do not print it. The tool is for your code to call. Do not put it on the list of tools a model may call: a model has no use for a credential. An agent the room builds never gets this tool.
 
 ## Taking Slack messages
 

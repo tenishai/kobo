@@ -87,6 +87,7 @@ from kobo_api.cloud_identity import (
 )
 from kobo_api.colleagues import deliver_pass
 from kobo_api.composer import (
+    AGENTGATEWAY_TOKEN_FILE,
     CABAL_COLLEAGUE_TOKEN_ENV,
     COLLEAGUE_MODE_NONE,
     MODELS_GATEWAY_KEY_ENV,
@@ -2707,11 +2708,21 @@ CONNECTED_WIRE_STORAGE = (
     "KOBO_DATA_DIR to that path. A repository that already declares a "
     "data_mount keeps its own and gets neither.\n"
 )
-CONNECTED_WIRE_IDENTITY = (
-    "- gojira.yaml: the agent's pass for the room's gateway (the Secret "
+CONNECTED_WIRE_TOOLS = (
+    "- gojira.yaml: KOBO_TOOLS_URL, the room's tool gateway, and "
+    "KOBO_TOOLS_TOKEN_FILE, the file that holds the agent's own token for "
+    "it (token_mounts). The room's guide says how an agent uses them to "
+    "reach what it has been granted.\n"
+)
+CONNECTED_WIRE_PASS = (
+    "- gojira.yaml: the agent's pass for the room's switchboard (the Secret "
     "<agent>-cabal under secrets_from, read as CABAL_COLLEAGUE_TOKEN), and "
-    "KOBO_SWITCHBOARD_URL and KOBO_GATEWAY_URL. The room's guide says how "
-    "an agent uses them to reach what it has been granted.\n"
+    "KOBO_SWITCHBOARD_URL.\n"
+)
+CONNECTED_WIRE_FIRST_GATEWAY = (
+    "- gojira.yaml: KOBO_GATEWAY_URL, the address the room's tool gateway "
+    "had first, for code that trades the pass for a gateway token. The "
+    "room's guide says how.\n"
 )
 CONNECTED_WIRE_MODELS = (
     "- gojira.yaml: KOBO_MODELS_URL, the room's model gateway. The key is "
@@ -2797,7 +2808,9 @@ def connected_seed(agent, config) -> dict:
 def connected_room_wiring_lines(config) -> str:
     return (
         CONNECTED_WIRE_STORAGE
-        + (CONNECTED_WIRE_IDENTITY if gateway_identity_on(config) else "")
+        + (CONNECTED_WIRE_TOOLS if tool_gateway_on(config) else "")
+        + (CONNECTED_WIRE_PASS if switchboard_pass_on(config) else "")
+        + (CONNECTED_WIRE_FIRST_GATEWAY if gateway_identity_on(config) else "")
         + (CONNECTED_WIRE_MODELS if gateway_on(config) else "")
         + "\n"
     )
@@ -3092,7 +3105,14 @@ def _update_connected_gojira_yaml(gojira_yaml_path: Path, agent, config) -> None
 # its own gojira.yaml changes one line.
 CONNECTED_DATA_PATH = "/data"
 CONNECTED_DATA_DIR_ENV = "KOBO_DATA_DIR"
-# Where the agent trades its pass for a gateway token, and the gateway itself.
+# The room's tool gateway, an MCP server, and the file that holds the agent's
+# own token for it: its pod's identity, written for that gateway and renewed
+# by the cluster (`composer.wire_gateway_token`).
+CONNECTED_TOOLS_URL_ENV = "KOBO_TOOLS_URL"
+CONNECTED_TOOLS_TOKEN_FILE_ENV = "KOBO_TOOLS_TOKEN_FILE"
+# The switchboard, where the agent's pass is its name. In a room that still
+# names the gateway it had first, the pass is also traded there for that
+# gateway's token, and `KOBO_GATEWAY_URL` is that gateway.
 CONNECTED_SWITCHBOARD_URL_ENV = "KOBO_SWITCHBOARD_URL"
 CONNECTED_GATEWAY_URL_ENV = "KOBO_GATEWAY_URL"
 # The room's model gateway, when it has one (an OpenAI-compatible base URL).
@@ -3118,11 +3138,30 @@ def connected_storage_claim(agent_name: str) -> str:
     return f"agent-{agent_name}-data"
 
 
+def tool_gateway_on(config) -> bool:
+    """Whether the room names the tool gateway a connected agent reaches with
+    its pod's own token: the address and the token file are wired then."""
+    return bool(getattr(config, "agentgateway_url", ""))
+
+
 def gateway_identity_on(config) -> bool:
-    """Whether a connected agent is given a gateway identity: the room has a
-    gateway AND a switchboard to mint the pass. With no gateway the pass
-    would open nothing, so nothing is wired (the gateway is an add-on)."""
+    """Whether a connected agent is told the gateway the room had first, the
+    one its pass is traded for a token to: the room still names that gateway
+    AND has a switchboard to mint the pass."""
     return bool(config.liminal_url) and cabal_enabled(config)
+
+
+def switchboard_pass_on(config) -> bool:
+    """Whether a connected agent is given a pass: the room has a switchboard
+    to mint it and a tool gateway of either kind. With no gateway the pass
+    would open nothing, so nothing is wired (the gateway is an add-on)."""
+    return cabal_enabled(config) and (bool(config.liminal_url) or tool_gateway_on(config))
+
+
+def room_gateway_on(config) -> bool:
+    """Whether the room has anything of a gateway to wire a connected agent
+    to: what the catch-up offer and the Access tab's line are gated on."""
+    return tool_gateway_on(config) or switchboard_pass_on(config)
 
 
 def add_room_wiring(data: dict, agent, config) -> None:
@@ -3136,8 +3175,14 @@ def add_room_wiring(data: dict, agent, config) -> None:
     mounted at `CONNECTED_DATA_PATH`. A repository that already declares a
     `data_mount` keeps its own; the room adds no second one.
 
-    Gateway identity (`gateway_identity_on`): the Secret that carries the
-    agent's pass, and the two URLs its code needs to use it.
+    Tool gateway (`tool_gateway_on`): the mount that puts the agent's own
+    token for the gateway in a file, and the two variables that name the
+    gateway and the file.
+
+    Switchboard pass (`switchboard_pass_on`): the Secret that carries the
+    agent's pass, and the switchboard's URL. While the room still names the
+    gateway it had first (`gateway_identity_on`), that gateway's URL too; a
+    room that no longer names it writes that variable into no new file.
 
     Model gateway: the Secret that carries the agent's key, and the URL.
     """
@@ -3154,9 +3199,14 @@ def add_room_wiring(data: dict, agent, config) -> None:
     mount = data["data_mount"]
     if isinstance(mount, dict) and mount.get("pvc") == claim and mount.get("path"):
         env[CONNECTED_DATA_DIR_ENV] = str(mount["path"])
-    if gateway_identity_on(config):
+    if tool_gateway_on(config):
+        wire_gateway_token(data)
+        env[CONNECTED_TOOLS_URL_ENV] = config.agentgateway_url
+        env[CONNECTED_TOOLS_TOKEN_FILE_ENV] = AGENTGATEWAY_TOKEN_FILE
+    if switchboard_pass_on(config):
         _append_secrets_from(data, f"{agent.name}-cabal")
         env[CONNECTED_SWITCHBOARD_URL_ENV] = config.cabal_url
+    if gateway_identity_on(config):
         env[CONNECTED_GATEWAY_URL_ENV] = config.liminal_url
     if gateway_on(config):
         _append_secrets_from(data, models_secret_name(agent.name))
@@ -3221,7 +3271,7 @@ def deliver_connected_identity(session, clients, config, agent, *, only_missing:
     def has(secret: str, key: str) -> bool:
         return only_missing and key in clients.kubectl.secret_literals(agent.name, secret, missing_ok=True)
 
-    if gateway_identity_on(config) and clients.cabal is not None and not has(
+    if switchboard_pass_on(config) and clients.cabal is not None and not has(
         f"{agent.name}-cabal", CABAL_COLLEAGUE_TOKEN_ENV
     ):
         issued.update(deliver_pass(clients.kubectl, clients.cabal, agent, clients.sero))

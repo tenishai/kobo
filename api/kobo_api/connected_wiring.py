@@ -62,6 +62,7 @@ from kobo_api.agent_env import (
     parse_gojira_yaml,
 )
 from kobo_api.clients import ClientError
+from kobo_api.composer import TOKEN_MOUNTS_KEY, gateway_token_mount
 from kobo_api.kinds import KIND_CONNECTED
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.slack_setup import (
@@ -77,6 +78,8 @@ from kobo_api.steps import (
     CONNECTED_GATEWAY_URL_ENV,
     CONNECTED_STORAGE_FILE,
     CONNECTED_SWITCHBOARD_URL_ENV,
+    CONNECTED_TOOLS_TOKEN_FILE_ENV,
+    CONNECTED_TOOLS_URL_ENV,
     CONNECTED_WIRE_BRANCH,
     add_room_wiring,
     connected_room_wiring_lines,
@@ -84,6 +87,9 @@ from kobo_api.steps import (
     gateway_identity_on,
     name_slack_secret,
     reads_slack_secret,
+    room_gateway_on,
+    switchboard_pass_on,
+    tool_gateway_on,
     write_connected_storage,
 )
 
@@ -147,24 +153,35 @@ def follow_through(github, gojira, *, repo: str, gojira_app_id: int | None, aske
     return True
 
 
-def identity_wired(data: dict, agent_name: str) -> bool:
+def identity_wired(data: dict, agent_name: str, config) -> bool:
+    """Whether this gojira.yaml carries every part of the gateway wiring this
+    room gives (`steps.add_room_wiring`): the token mount and the two
+    variables of the tool gateway, the pass and the switchboard's address,
+    and the address of the gateway the room had first while it names one."""
     env = data.get("env")
     env = env if isinstance(env, dict) else {}
-    return (
+    if tool_gateway_on(config) and not (
+        gateway_token_mount() in (data.get(TOKEN_MOUNTS_KEY) or [])
+        and bool(env.get(CONNECTED_TOOLS_URL_ENV))
+        and bool(env.get(CONNECTED_TOOLS_TOKEN_FILE_ENV))
+    ):
+        return False
+    if switchboard_pass_on(config) and not (
         f"{agent_name}-cabal" in (data.get("secrets_from") or [])
         and bool(env.get(CONNECTED_SWITCHBOARD_URL_ENV))
-        and bool(env.get(CONNECTED_GATEWAY_URL_ENV))
-    )
+    ):
+        return False
+    return not gateway_identity_on(config) or bool(env.get(CONNECTED_GATEWAY_URL_ENV))
 
 
 def state(github, agent, config) -> dict | None:
     """What the Access tab says about a connected agent's gateway identity,
     or None when the room has no gateway to give one for."""
-    if not gateway_identity_on(config):
+    if not room_gateway_on(config):
         return None
     repo = agent.repo_full_name
     data = parse_gojira_yaml(github.read_file(repo, GOJIRA_YAML) or "")
-    if identity_wired(data, agent.name):
+    if identity_wired(data, agent.name, config):
         return {"state": WIRED, "pull_request": None}
     open_pr = github.find_pr(repo, branch=CONNECTED_WIRE_BRANCH)
     return {"state": WAITING if open_pr else OWED, "pull_request": open_pr}
@@ -179,8 +196,9 @@ def offer(session, clients, config, agent) -> RepoEdit | None:
     when it is still only the room's own work.
 
     The Secrets are delivered before the request is opened, so they exist
-    by the time anything can merge it, and only then: delivering takes back
-    the pass before it."""
+    by the time anything can merge it. Only the ones the agent lacks: an
+    agent that already holds a pass keeps it, so a request that adds the
+    tool gateway to a running agent takes nothing back from it."""
     github = clients.github
     repo = agent.repo_full_name
     open_pr = github.find_pr(repo, branch=CONNECTED_WIRE_BRANCH)
@@ -199,7 +217,7 @@ def offer(session, clients, config, agent) -> RepoEdit | None:
             return None
         path.write_text(yaml.safe_dump(data, sort_keys=False))
         write_connected_storage(workdir, agent)
-        deliver_connected_identity(session, clients, config, agent)
+        deliver_connected_identity(session, clients, config, agent, only_missing=True)
         return _propose(
             github, workdir, repo,
             branch=CONNECTED_WIRE_BRANCH,
@@ -383,7 +401,7 @@ def keep(app) -> None:
             for a in session.query(Agent).filter(Agent.status == AgentStatus.READY, Agent.kind == KIND_CONNECTED).all()
         ]
     for name, repo, app_id in rows:
-        if name not in settled and bab is not None and gateway_identity_on(config):
+        if name not in settled and bab is not None and room_gateway_on(config):
             _offer_once(app, name, settled)
         if gojira is not None:
             try:

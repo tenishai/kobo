@@ -10665,7 +10665,7 @@ def create_app(
         # slow call). An open page asks this once a minute.
         session.close()
         lines = [connected_checks.running(_health_body(agent.name))]
-        if connected_wiring.gateway_identity_on(cfg):
+        if connected_wiring.room_gateway_on(cfg):
             wiring: object = connected_checks.UNREAD
             try:
                 wiring = connected_wiring.state(github, agent, cfg)

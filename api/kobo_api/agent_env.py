@@ -127,6 +127,8 @@ RESERVED_KEYS = frozenset(
         "KOBO_DATA_DIR",
         "KOBO_SWITCHBOARD_URL",
         "KOBO_GATEWAY_URL",
+        "KOBO_TOOLS_URL",
+        "KOBO_TOOLS_TOKEN_FILE",
         "KOBO_MODELS_URL",
     }
 )
