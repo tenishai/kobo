@@ -16,6 +16,13 @@ pack and the page renders three ways to bind them to that one member: the
 `gcloud` commands, Terraform `google_*_iam_member` resources, and the plain
 list for a console.
 
+Azure is granted too, and holds no secret: an app registration carries a
+federated credential that trusts the permission service's identity, and is
+assigned Reader on a management group or on one subscription. Nothing is
+vendored for it: the Connect Azure page shows the three values of that
+credential, read live from the permission service, and `azure_cli_snippet`
+writes the same steps for the `az` command line.
+
 Bedrock (kobo#390) rides an AWS account's role: when the Connect AWS sheet has
 the Bedrock box ticked, the role's snippets gain one more permissions block
 (`bedrock_permissions_policy`, `bedrock_terraform_snippet`) so a new install
@@ -295,6 +302,48 @@ def gcp_terraform_snippet(email: str, target: str, roles: list[str], mode: str =
         "  role    = each.value\n"
         f'  member  = "serviceAccount:{email or "<identity email>"}"\n'
         "}\n"
+    )
+
+
+# ---- Azure ------------------------------------------------------------------
+
+AZURE_PARENT_MODE = "parent"
+AZURE_SUBSCRIPTION_MODE = "subscription"
+# The one role the app registration is assigned, on the management group or the subscription.
+AZURE_ROLE = "Reader"
+# What the snippet calls the app registration and its federated credential.
+AZURE_APP_NAME = "kobo-room"
+
+
+def azure_scope(target: str, mode: str = AZURE_PARENT_MODE) -> str:
+    """Where Reader is assigned: the management group's scope, or the subscription's."""
+    if mode == AZURE_SUBSCRIPTION_MODE:
+        return f"/subscriptions/{target or '<subscription-id>'}"
+    return f"/providers/Microsoft.Management/managementGroups/{target or '<management-group-id>'}"
+
+
+def azure_cli_snippet(issuer: str, subject: str, audience: str, target: str, mode: str = AZURE_PARENT_MODE) -> str:
+    """The Connect Azure steps as `az` commands: register an app for one tenant with no
+    secret, add the federated credential that trusts the room's identity, assign Reader
+    on the management group or the subscription, and print the two IDs the form asks for."""
+    credential = json.dumps({"name": AZURE_APP_NAME, "issuer": issuer or "<issuer>", "subject": subject or "<subject>",
+                             "audiences": [audience or "<audience>"]}, indent=2)
+    return (
+        "# 1. Register the app: one tenant, no secret\n"
+        f"APP_ID=$(az ad app create --display-name {AZURE_APP_NAME} \\\n"
+        "  --sign-in-audience AzureADMyOrg --query appId -o tsv)\n"
+        'az ad sp create --id "$APP_ID"\n'
+        "\n"
+        "# 2. Trust the room's identity\n"
+        f"az ad app federated-credential create --id \"$APP_ID\" --parameters '{credential}'\n"
+        "\n"
+        f"# 3. {AZURE_ROLE} on the {'subscription' if mode == AZURE_SUBSCRIPTION_MODE else 'management group'}\n"
+        f'az role assignment create --assignee "$APP_ID" --role {AZURE_ROLE} \\\n'
+        f"  --scope {azure_scope(target, mode)}\n"
+        "\n"
+        "# 4. The two IDs to type below\n"
+        'echo "Application (client) ID: $APP_ID"\n'
+        'echo "Directory (tenant) ID: $(az account show --query tenantId -o tsv)"\n'
     )
 
 

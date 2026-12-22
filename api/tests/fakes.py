@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+from kobo_api.bab import ServiceRefused
 from kobo_api.clients import (
     COMMIT_AUTHOR_EMAIL,
     BranchComparison,
@@ -2614,6 +2615,26 @@ class FakeStorage:
         return True
 
 
+# The permission service's Azure rows as a test wants them: a level over two reads, the shape
+# its catalogue has. Not in the default catalogue.
+AZURE_CATALOGUE = {
+    "vendor": "azure",
+    "groups": [
+        {"name": "Access level", "permissions": [
+            {"name": "azure_all_read", "tier": "read", "label": "Full read access", "level": "all",
+             "description": "Read-only access to the configuration of the subscription's resources.",
+             "covers": ["azure_compute_read", "azure_network_read"]},
+            {"name": "azure_area_compute_read", "tier": "read", "label": "Compute", "level": "area",
+             "description": "Virtual machines and AKS.", "covers": ["azure_compute_read"]}]},
+        {"name": "Compute", "permissions": [
+            {"name": "azure_compute_read", "tier": "read", "description": "Virtual machines and scale sets", "hidden": True}]},
+        {"name": "Networking", "permissions": [
+            {"name": "azure_network_read", "tier": "read", "description": "Virtual networks", "hidden": True}]},
+    ],
+    "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}],
+}
+
+
 # The permission service's Google Cloud rows as a test wants them (kobo#390): two read
 # permissions with the viewer roles the minter binds, and the Vertex AI row the contract
 # names (`gcp_vertex_ai_user`, roles/aiplatform.user). Not in the default catalogue.
@@ -2656,6 +2677,18 @@ class FakeBab:
     reachable when in `reachable_projects`. The default catalogue has no `gcp`
     vendor (#301: vendors come from the catalogue alone); a test that connects a
     project adds `GCP_CATALOGUE` to `_catalogue`.
+
+    Azure: `identity("azure")` is what an admin types into the app registration's
+    federated credential (issuer, subject, audience); `probe("azure", tenant_id=...,
+    client_id=..., subscription=... | parent=...)` records the body in `azure_probes`,
+    refuses a subscription in `refused_subscriptions` in the service's sentence, and
+    answers the subscription as Azure spells it, or how many sit under the management
+    group. A row whose spec carries `parent_resource` is kind `org`, one with a
+    `subscription` an account, and the listing names `subscription`, `tenant_id` and
+    `client_id` on Azure rows alone. `org_accounts` and `discover_accounts` on a
+    management group list `SUBSCRIPTIONS`: one that is not enabled is not reachable and
+    says its state. `AZURE_CATALOGUE` is the vendor's rows for a test that connects one;
+    a test sets `azure_minter` False to be a service from before it signed in to Azure.
 
     bab 0.4.22: `reviewers`, when a test sets it, names who is on the admin or
     security team; anyone else may write only an agent's repository set, and a
@@ -2729,6 +2762,11 @@ class FakeBab:
         self.revoked_for: list[str | None] = []   # `on_behalf_of` of each revoke, in order
         self.probes: list[tuple[str, str]] = []
         self.gcp_probes: list[dict] = []
+        # Azure: every probe's body, the subscriptions the app registration cannot read, and
+        # whether the service signs in to Azure at all.
+        self.azure_probes: list[dict] = []
+        self.refused_subscriptions: set[str] = set()
+        self.azure_minter = True
         self.datadog_probes: list[str] = []
         self.github_probes: list[str] = []
         # What the service keeps for a vendor it leases from a credential of its own
@@ -2819,7 +2857,8 @@ class FakeBab:
         return [{"vendor": v, "kind": "cloud" if v in ("aws", "gcp", "azure") else "service",
                  "label": {"aws": "AWS", "gcp": "Google Cloud", "datadog": "Datadog", "github": "GitHub", "agents": "Other agents",
                            "mcp": "MCP server", "amplitude": "Amplitude"}.get(v, v),
-                 "account": {"aws": "account", "gcp": "project"}.get(v), "permissions": {}} for v in self._catalogue]
+                 "account": {"aws": "account", "gcp": "project", "azure": "subscription"}.get(v), "permissions": {}}
+                for v in self._catalogue]
 
     def integrations(self, actor):
         self._guard()
@@ -2969,6 +3008,13 @@ class FakeBab:
             return {"subject": self.agent_addresses, "kind": "google_account_per_agent"}
         if vendor == "gcp":
             return {"email": "access@example.iam.gserviceaccount.com", "subject": "102000000000000000000"}
+        if vendor == "azure":
+            if not self.azure_minter:
+                raise ServiceRefused("the permission service refused its azure identity: bab cannot mint for 'azure' yet",
+                                     status=501)
+            return {"issuer": "https://accounts.google.com", "subject": "102000000000000000000",
+                    "audience": "api://AzureADTokenExchange", "email": "access@example.iam.gserviceaccount.com",
+                    "kind": "federated_credential"}
         if vendor == "mcp":
             if not self.signed_identity:
                 raise ClientError("the permission service refused its mcp identity: the permission service has no signed "
@@ -2990,6 +3036,8 @@ class FakeBab:
                 raise ClientError("the permission service refused Google Workspace: agents have no Google address "
                                   "of their own here: BAB_GCP_AGENT_ACCOUNT names the pattern and it is not set")
             return {"ok": True, "subject": self.agent_addresses}
+        if vendor == "azure":
+            return self._probe_azure(what or "the azure probe", body)
         if vendor != "gcp":
             raise ClientError(f"the permission service refused the {vendor} probe: no minter for {vendor!r}")
         self.gcp_probes.append(dict(body))
@@ -3003,6 +3051,27 @@ class FakeBab:
         if body.get("vertex_location"):
             out["vertex"] = {"location": body["vertex_location"], "models": 1}
         return out
+
+    def _probe_azure(self, what: str, body: dict) -> dict:
+        """`POST /probe/azure`: sign in as the app registration, then read the subscription
+        or count the ones under the management group."""
+        if not self.azure_minter:
+            raise ServiceRefused(f"the permission service refused {what}: bab cannot mint for 'azure' yet", status=501)
+        self.azure_probes.append(dict(body))
+        client = str(body.get("client_id") or "")
+        base = {"tenant": body.get("tenant_id"), "subject": client, "hops": 1}
+        subscription = str(body.get("subscription") or "")
+        if subscription:
+            if subscription.lower() in self.refused_subscriptions:
+                raise ServiceRefused(
+                    f"the permission service refused {what}: app registration {client} has no access on subscription "
+                    f"{subscription} (or there is no such subscription): assign it Reader there, or on a management "
+                    "group above it", status=409)
+            name = next((n for i, n, _, _ in self.SUBSCRIPTIONS if i == subscription.lower()), "Example solo")
+            return {"subscription": subscription.lower(), "name": name, "state": "Enabled", **base}
+        if body.get("parent"):
+            return {"parent": body["parent"], "subscriptions": len(self.SUBSCRIPTIONS), **base}
+        return {"accounts": [], "subscriptions": 0, **base}
 
     def aws_identity(self, actor):
         return self.identity("aws", actor)
@@ -3099,7 +3168,8 @@ class FakeBab:
             raise ClientError(f"the permission service refused connecting {integration}: {parent!r} is not a connected "
                               f"{vendor} organization or connection")
         kind = "account" if parent else ("org" if spec.get("hub_role_arn") or spec.get("parent_resource")
-                                         else ("account" if spec.get("role_arn") or spec.get("project") else "connection"))
+                                         else ("account" if spec.get("role_arn") or spec.get("project")
+                                               or spec.get("subscription") else "connection"))
         existing = next((i for i in self._integrations if i["integration"] == integration), None)
         waits = [r for r in self._requests.values()
                  if r["integration"] == integration and r["kind"] == "repositories" and r["status"] == "pending"]
@@ -3152,6 +3222,9 @@ class FakeBab:
         self._integrations.append({"integration": integration, "vendor": vendor, "ceiling": list(ceiling), "kind": kind,
                                    "parent": parent, "name": spec.get("name") or integration, "account_id": spec.get("account_id"),
                                    "hub_role_arn": spec.get("hub_role_arn") if kind == "org" else None,
+                                   **({"subscription": spec.get("subscription"), "tenant_id": spec.get("tenant_id"),
+                                       "client_id": spec.get("client_id")} if vendor == "azure" else {}),
+                                   "parent_resource": spec.get("parent_resource") if kind == "org" else None,
                                    "spec": dict(spec), "created_at": "2026-10-29T12:00:00", "updated_at": "2026-10-29T12:00:00"})
         return {"integration": integration, "vendor": vendor, "ceiling": list(ceiling), "teams": [], "parent": parent, "kind": kind,
                 "all_repositories": every}
@@ -3161,11 +3234,22 @@ class FakeBab:
     PROJECTS = (("example-prod-1234", "Example prod", []), ("example-data-5678", "Example data", []),
                 ("example-lab-9012", "Example lab", []), ("example-nested-3456", "Example nested", ["Dev"]))
 
+    # The subscriptions under any Azure management group the fake holds, the whole tree
+    # down: the second sits two groups in, the third is not enabled.
+    SUBSCRIPTIONS = (("11111111-1111-4111-8111-111111111111", "Example Dev", "ACTIVE", []),
+                     ("22222222-2222-4222-8222-222222222222", "Example Prod", "ACTIVE", ["Workloads", "Production"]),
+                     ("33333333-3333-4333-8333-333333333333", "Example Old", "Warned", []))
+
     def org_accounts(self, integration, actor):
         self._guard()
         org = next((i for i in self._integrations if i["integration"] == integration), None)
         if org is None or org.get("kind") != "org":
             raise ClientError(f"the permission service refused the accounts of {integration}: not an organization")
+        if org.get("vendor") == "azure":
+            children = {str((i.get("spec") or {}).get("subscription")): i["integration"]
+                        for i in self._integrations if i.get("parent") == integration}
+            return [{"id": s, "name": n, "status": state, "folder": (path or ["root"])[-1].lower(), "folder_path": list(path),
+                     "integration": children.get(s), "connected": s in children} for s, n, state, path in self.SUBSCRIPTIONS]
         if org.get("vendor") == "gcp":
             children = {str((i.get("spec") or {}).get("project")): i["integration"]
                         for i in self._integrations if i.get("parent") == integration}
@@ -3195,6 +3279,11 @@ class FakeBab:
         org = next((i for i in self._integrations if i["integration"] == integration), None)
         if org is None or org.get("kind") != "org":
             raise ClientError(f"the permission service refused the accounts of {integration}: not an organization")
+        if org.get("vendor") == "azure":
+            out = [{**a, "reachable": True if a["status"] == "ACTIVE" else None,
+                    "reason": None if a["status"] == "ACTIVE" else f"subscription is {a['status']}"}
+                   for a in self.org_accounts(integration, actor)]
+            return {"organization": integration, "parent": (org.get("spec") or {}).get("parent_resource"), "accounts": out}
         if org.get("vendor") == "gcp":
             out = []
             for a in self.org_accounts(integration, actor):
