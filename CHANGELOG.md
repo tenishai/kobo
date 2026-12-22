@@ -13,10 +13,9 @@ All notable changes to kobo are documented here. The format follows
   person's save on one replica, another on the second, a pass of the worker. Two of
   them on one agent at once now go one after the other, and both land. Before, only
   changes made through the same process waited.
-  - A runtime move and a model change wait their turn too, with each other and with
-    every other change. They did not before, even within one process.
-  - A new picture, the colleague mode, the directory details, a knowledge file and
-    the Slack wiring do not wait yet.
+  - A runtime move, a model change, a new picture, the colleague mode, the directory
+    details, a knowledge file and the Slack wiring wait their turn too, with each
+    other and with every other change. They did not before, even within one process.
   - A change that waits two minutes for another to finish is refused with the answer
     for files the room could not reach, and can be made again.
   - The room opens one more database connection for each agent being changed at that

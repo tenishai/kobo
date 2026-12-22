@@ -41,6 +41,7 @@ from PIL import Image
 from kobo_api import delivery
 from kobo_api.clients import GitHubClient, ImageRefused
 from kobo_api.models import Agent
+from kobo_api.repo_lock import repo_write_lock
 
 log = logging.getLogger(__name__)
 
@@ -98,7 +99,7 @@ def set_avatar(github: GitHubClient, *, repo: str, png: bytes) -> str:
     clone's own HEAD right after the push — see `save_knowledge_file`'s
     docstring for why that's preferred over a `head_sha(repo)` API read.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         bundle_dir = workdir / "bundle"

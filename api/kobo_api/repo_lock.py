@@ -47,15 +47,17 @@ Not re-entrant, in either half: a writer must not call another locked
 writer for the same repository from inside. Within one process that never
 returns, as before.
 
-Taken by the skills, tooling, intake, guardrails, persona, memory,
-question-tool, helper-model, context, Slack-reading and gateway writers,
-by a runtime move (`kobo_api.runtime.commit_runtime_image`), by a model
-change (`kobo_api.model_providers.commit_gateway_model`) and by the
-environment, secret and model edits of gojira.yaml
-(`kobo_api.agent_env.edit_gojira_yaml`). A writer that does not take it
-still races with the ones that do, and some do not yet: the picture, the
-colleague mode, the directory details, the knowledge files and the Slack
-wiring.
+Taken by every lane of the room that writes to an agent's repository
+after it is made: the skills, tooling, intake, guardrails, persona, memory,
+question-tool, helper-model, context, Slack and gateway writers, a runtime
+move (`kobo_api.runtime.commit_runtime_image`), a model change
+(`kobo_api.model_providers.commit_gateway_model`), the environment, secret
+and model edits of gojira.yaml (`kobo_api.agent_env.edit_gojira_yaml`), the
+picture, the colleague mode, the directory details and the knowledge files.
+The Slack wiring (`kobo_api.slack_setup.wire_slack_values`) holds it from
+its clone to its push and lets it go before it waits on the deploy
+platform. A new writer takes it too: one that does not still races with
+the ones that do.
 """
 
 from __future__ import annotations
