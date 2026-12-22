@@ -6710,6 +6710,108 @@ def test_saving_an_atlassian_connection_hands_its_email_and_token_to_a_permissio
     assert row["state"] == "applied" and "keeps the email" not in row["state_detail"] and bab.credentials == {}
 
 
+def test_saving_an_atlassian_connection_hands_a_service_accounts_key_to_a_permission_service_that_keeps_it(tmp_path, fake_storage, monkeypatch):
+    """Gate (secrets): a service account's key is handed to a permission service that keeps
+    Atlassian's credential as the pair is, alone (`{"token": key}`, which the service sends as a
+    Bearer), with the spec the put before it sent, tool rules included. The target is one the
+    service carries, the row says what is kept, and the key is never echoed. A service that
+    does not take a key alone refuses, and its sentence is on the row."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_bearer_probe", lambda *a: None)
+    bab = FakeBab(integrations=[], catalogue=ATLASSIAN_CATALOGUE)
+    bab.keeps = {"atlassian"}
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+    body = {"vendor": "atlassian", "name": "Atlassian", "base_access": "write", "auth": "token",
+            "identity": {}, "secrets": {"TOKEN": "key-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
+
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+
+    row = response.json()
+    assert row["state"] == "applied" and "the permission service keeps the service account API key as well" in row["state_detail"], row
+    assert bab.credentials == {"atlassian": {"token": "key-1"}} and "key-1" not in response.text
+    assert sero.puts[-1][2] == {"TOKEN": "key-1"}
+    target = admin.targets["atlassian"]
+    assert "auth_scheme" not in target and admin_integrations.carried_target(target)
+    (held,) = bab.integrations("x")
+    assert held["spec"]["tool_rules"]["tools"]["editJiraIssue"] == ["atlassian_jira_issues_write"]
+    # Another vendor's token target is still the first gateway's own.
+    assert not admin_integrations.carried_target({**target, "required_scope": "tracker:read"})
+    # A service that takes only the pair refuses the key: the row carries its sentence.
+    put = bab.put_integration
+
+    def pair_only(integration, vendor, spec, ceiling, actor, parent=None, credential=None):
+        if credential is not None and "email" not in credential:
+            raise ClientError("the permission service refused connecting atlassian: Atlassian is connected with "
+                              "email and token: email missing")
+        return put(integration, vendor, spec, ceiling, actor, parent=parent, credential=credential)
+    monkeypatch.setattr(bab, "put_integration", pair_only)
+    response = client.post("/api/admin/integrations", json={**body, "secrets": {"TOKEN": "key-2"}}, headers=headers)
+    assert response.json()["state"] == "failed" and "email missing" in response.json()["state_detail"]
+    assert bab.credentials["atlassian"] == {"token": "key-1"} and "key-2" not in response.text
+
+
+def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_there_could_serve(tmp_path, fake_storage, monkeypatch):
+    """Gate (integrity): a room that names only the gateway which reaches vendors through the
+    permission service refuses a connection whose credential the first gateway alone would hold
+    (another vendor's token, a key pair, an Azure app registration) before anything is stored,
+    with what to do in its place, and tells the Integrations page not to offer them. Atlassian by
+    a service account's key connects there, carried, and its row says nothing of a sync no gateway
+    reads. A room that also names the first gateway takes all three as it always has."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_bearer_probe", lambda *a: None)
+    guid = "11111111-2222-3333-4444-555555555555"
+    refused = [
+        {"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "token", "secrets": {"TOKEN": "f-1"},
+         "address": "https://mcp.fastly.example/mcp"},
+        {"vendor": "wiz", "name": "Wiz", "base_access": "read", "auth": "api_keys", "secrets": {"CLIENT_ID": "w-1", "CLIENT_SECRET": "w-2"}},
+        {"vendor": "azure", "name": "Azure", "base_access": "read", "auth": "azure_federated",
+         "identity": {"client_id": guid, "tenant_id": guid}},
+    ]
+
+    def room(tmp, **overrides):
+        config = _config(tmp, bab_url="http://bab.bab.svc:8080", agentgateway_url="https://tools.example.com/mcp",
+                         gateway_namespace="", **overrides)
+        github = FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True)
+        client, headers = _client__api_admin_integrations(tmp, fake_storage, config, github=github, sero=FakeSero())
+        client.app.state.clients.bab = FakeBab(integrations=[])
+        client.app.state.clients.bab.keeps = {"atlassian"}
+        return client, headers
+
+    (tmp_path / "second").mkdir()
+    client, headers = room(tmp_path / "second", gateway_config_repo="")
+    client.app.state.clients.liminal_admin = FakeLiminalAdmin()
+    bab, sero = client.app.state.clients.bab, client.app.state.clients.sero
+
+    for body in refused:
+        response = client.post("/api/admin/integrations", json=body, headers=headers)
+        assert response.status_code == 409, body["vendor"]
+        assert response.json()["error"] == admin_integrations.NOTHING_SERVES.format(name=body["name"])
+    said = admin_integrations.NOTHING_SERVES.format(name="Fastly")
+    assert "Connect Fastly's MCP server by its address" in said and "\u2014" not in said
+    page = client.get("/api/admin/integrations", headers=headers).json()
+    assert page == {"integrations": [], "gateway_credentials": False}
+    assert sero.puts == [] and bab.integrations("x") == []
+    key = {"vendor": "atlassian", "name": "Atlassian", "base_access": "read", "auth": "token",
+           "secrets": {"TOKEN": "key-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
+    row = client.post("/api/admin/integrations", json=key, headers=headers).json()
+    assert row["state"] == "applied" and bab.credentials == {"atlassian": {"token": "key-1"}}, row
+    assert "no gateway namespace" not in row["state_detail"]
+
+    # The same room with the first gateway named beside it: connected as before, with the note.
+    (tmp_path / "both").mkdir()
+    client, headers = room(tmp_path / "both")
+    for body in refused:
+        response = client.post("/api/admin/integrations", json=body, headers=headers)
+        assert response.status_code == 201, (body["vendor"], response.text)
+    page = client.get("/api/admin/integrations", headers=headers).json()
+    assert page["gateway_credentials"] is True and len(page["integrations"]) == 3
+    fastly = next(i for i in page["integrations"] if i["id"] == "fastly")
+    assert "no gateway namespace is set" in fastly["state_detail"]
+
+
 ATLASSIAN_CATALOGUE = {"atlassian": {"vendor": "atlassian", "groups": [{"name": "Jira", "permissions": [
     {"name": "atlassian_jira_issues_read", "tier": "read", "description": "Read issues and search with JQL"},
     {"name": "atlassian_jira_issues_write", "tier": "mutate", "label": "Write issues",
@@ -8567,7 +8669,8 @@ def test_where_the_permission_service_signs_the_vendors_own_writing_tools_open_a
     Atlassian's opens a new issue and a comment at Write issues, and no other tool moves; no
     permission opens the first gateway's signing handler for an agent the room writes, and it
     leaves that agent's grant. An agent on its team's own code keeps the handler. Atlassian
-    connected with a service account's key is not carried, so nothing of it changes."""
+    connected with a service account's key is carried and signed as one connected with an
+    account's email and API token is."""
     from kobo_api import admin_integrations, gateway_lane
     github, atlassian, by_key = _signing_rows()
     plain_write, plain_jira = admin_integrations.github_write_target_spec(github), admin_integrations.target_spec(atlassian)
@@ -8585,7 +8688,7 @@ def test_where_the_permission_service_signs_the_vendors_own_writing_tools_open_a
         "createJiraIssue": {"summary": {"before": "[{agent}] ", "once": True}, "description": text,
                             "contentFormat": {"value": "markdown"}},
         "addOrEditJiraIssueComment": {"commentBody": text, "contentFormat": {"value": "markdown"}}}
-    assert admin_integrations.sign_rules(by_key) is None
+    assert admin_integrations.sign_rules(by_key) == admin_integrations.sign_rules(atlassian)
     assert not admin_integrations.signs_writes(github) and not admin_integrations.signs_writes(atlassian)
     assert admin_integrations.github_write_target_spec(github) == plain_write
     assert admin_integrations.target_spec(atlassian) == plain_jira
@@ -8613,7 +8716,9 @@ def test_where_the_permission_service_signs_the_vendors_own_writing_tools_open_a
     assert jira["tool_scopes"] == {**FIRST_GATEWAY_ATLASSIAN_SCOPES, "createJiraIssue": "atlassian:jira-write",
                                    "addOrEditJiraIssueComment": "atlassian:jira-write"}
     assert {k: v for k, v in jira.items() if k != "tool_scopes"} == {k: v for k, v in plain_jira.items() if k != "tool_scopes"}
-    assert admin_integrations.target_spec(by_key)["tool_scopes"] == FIRST_GATEWAY_ATLASSIAN_SCOPES
+    by_key_target = admin_integrations.target_spec(by_key)
+    assert by_key_target["tool_scopes"] == jira["tool_scopes"] and "auth_scheme" not in by_key_target
+    assert admin_integrations.service_spec(by_key, offered, _lanes()) == admin_integrations.service_spec(atlassian, offered, _lanes())
     # Atlassian's rules now open the two tools to Write issues, beside its sign.
     sent = admin_integrations.service_spec(atlassian, offered, _lanes())
     assert set(sent) == {"tool_rules", "sign"} and sent["sign"] == admin_integrations.sign_rules(atlassian)
@@ -8621,7 +8726,7 @@ def test_where_the_permission_service_signs_the_vendors_own_writing_tools_open_a
         "editJiraIssue", "transitionJiraIssue", "createJiraIssue", "addOrEditJiraIssueComment"}
     assert sent["tool_rules"]["tools"]["createJiraIssue"] == ["atlassian_jira_issues_write"]
 
-    # The lanes: a room with GitHub and Atlassian by a service account's key signs GitHub alone.
+    # The lanes: a room where the service is known to hold GitHub's rules alone signs GitHub alone.
     session = session__admin_store
     for row in (github, by_key):
         admin_store.put_integration(session, vendor=row.vendor, name=row.name, base_access=row.base_access, spec=row.spec,

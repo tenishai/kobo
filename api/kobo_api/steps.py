@@ -3146,6 +3146,16 @@ def tool_gateway_on(config) -> bool:
     return bool(getattr(config, "agentgateway_url", ""))
 
 
+def first_gateway_on(config) -> bool:
+    """Whether the room names the gateway it had first, the one that holds a
+    connection's credential itself: its address, its admin plane or its
+    config repository. A room that names only the gateway above reaches every
+    vendor through the permission service, which keeps the credential, so a
+    connection whose credential only the first gateway reads has nothing
+    behind it there (`admin_integrations.gateway_credentials_on`)."""
+    return bool(config.liminal_url or config.liminal_admin_url or config.gateway_config_repo)
+
+
 def gateway_identity_on(config) -> bool:
     """Whether a connected agent is told the gateway the room had first, the
     one its pass is traded for a token to: the room still names that gateway

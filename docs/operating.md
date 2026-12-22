@@ -427,9 +427,10 @@ each key stands alone.
   that carries vendor servers before the room names the second gateway. The servers move on
   the room's first pass over its connections after every agent it writes can reach
   agentgateway (below); until then they stay where they are, so no agent loses a tool on the
-  way. The first gateway keeps its own handlers, and the connections only it holds a token
-  for: a vendor connected as Other with a token, and Atlassian connected with a service
-  account's key. Each agent's grant is written to both, and each agent's bundle names both.
+  way. The first gateway keeps its own handlers, and the connections only it holds the
+  credential for: a vendor other than Atlassian connected with a plain token (Fastly), a key
+  pair (Wiz) and Azure. Each agent's grant is written to both, and each agent's bundle names
+  both.
   An agent that runs its team's own code is not waited for, and reaches a moved server only
   once its own bundle names agentgateway.
   Tools the permission service serves itself are reached on agentgateway too, by the names
@@ -442,17 +443,20 @@ each key stands alone.
   follows what the permission service lists, and goes back to the first gateway's handler
   when the service lists the card no more. An agent that runs its team's own code reaches
   these tools, like a moved server, once its own bundle names agentgateway.
-  Atlassian connected with an account's email and API token is the one connection to save
-  again first. The permission service keeps that pair itself, the room hands it over when
-  the connection is saved, and it cannot read back a token it stored earlier. Save the
-  connection again under Admin, Integrations before the room names the second gateway; in a
-  room that already names both, save it as soon as the room is upgraded.
+  Atlassian is the one connection to save again first, whichever credential it was
+  connected with: a service account's API key, or an account's email and API token. The
+  permission service keeps the credential itself, the room hands it over when the connection
+  is saved, and it cannot read back a value it stored earlier. Save the connection again
+  under Admin, Integrations before the room names the second gateway; in a room that already
+  names both, save it as soon as the room is upgraded. A service account's key needs the
+  permission service at 0.4.50 or later, which sends it as a Bearer; an older one refuses a
+  key alone, and the connection's row says so.
   A save also sends the permission service the connection's tool rules: which permissions
   open which of its tools. Nothing is saved again for those. Every five minutes the room reads
   the rules the permission service lists for each connection and writes them again where they
   are not its own, so an Atlassian connection, or an MCP server connected with one token, that
-  was made before the room sent tool rules gets them on the next pass. Only Atlassian's email
-  and token still need the save above.
+  was made before the room sent tool rules gets them on the next pass. Only Atlassian's
+  credential still needs the save above.
   For a server agentgateway serves, the permission service can also sign what an agent writes.
   The room sends it what to put in front of a GitHub comment, review and new pull request and
   of a Jira issue and comment: the agent's name and, on GitHub, its portrait, read from the
@@ -466,8 +470,8 @@ each key stands alone.
   grant and allow list of every agent the room writes. A permission service from before it
   listed rules never answers them, so in front of one nothing opens and the handlers stay; the
   change arrives on the first pass after it is upgraded, in either order. An agent on its
-  team's own code keeps the handlers. Atlassian connected with a service account's key stays
-  on the first gateway and keeps its handler.
+  team's own code keeps the handlers. Atlassian is signed the same way whichever credential
+  it was connected with.
   The first gateway's `datadog` handler is left out the same way, for agents the room writes,
   as soon as agentgateway serves Datadog's own server: that server has a tool for each of the
   handler's reads.
@@ -486,6 +490,15 @@ each key stands alone.
   answer, the first gateway's rows are still listed and the room's log says what was missed.
   With no row to list, and in a room that names agentgateway alone, Activity says the
   permission service's record could not be read, and the last-call line claims nothing.
+- *agentgateway alone.* A room that names `agentgateway_url` and none of `liminal_url`,
+  `liminal_admin_url` and `gateway_config_repo` reaches every vendor through the permission
+  service. The connections whose credential only the first gateway holds (a vendor other
+  than Atlassian connected with a plain token, a key pair, Azure) have nothing to serve them
+  there, so Add integration does not offer them and a connect of one is refused before
+  anything is stored, with what to do in its place: connect the vendor's MCP server by its
+  address. A row of such a kind made earlier stays in the table as it is. A connection's
+  detail says nothing of `gateway_namespace` in such a room, since only the first gateway
+  reads a credential synced there.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
   cluster token, read from `/var/run/secrets/tool-gateway/token`. The room asks the deploy
   platform for it in each agent's `gojira.yaml` (`token_mounts`), which needs a deploy platform

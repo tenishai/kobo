@@ -73,7 +73,7 @@
     const a = addons.data ?? [];
     const on = a.filter((x) => x.state === "on").length;
     const broken = a.filter((x) => x.state === "error").length;
-    const i = integrations.data ?? [];
+    const i = integrations.data?.integrations ?? [];
     const failed = i.filter((x) => x.state === "failed").length;
     const agents = connections.data?.agents ?? [];
     const noLane = agents.filter((x) => x.lanes.length === 0).length;
