@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.123] - 2026-12-22
+
 ### Changed
 
 - **The Access page's line about a refused attempt is only for something the agent asked for.**
