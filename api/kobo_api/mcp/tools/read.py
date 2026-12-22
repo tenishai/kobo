@@ -11,22 +11,25 @@ Every one of these is a thin shim over the room's own choke points --
 the route the page itself reads (who am I, the agents list, an agent's
 page, the feed, the persona search route, the learnings list route,
 the skills catalogue route (`GET /api/skills/catalog`, the list the Skills tab
-searches) and the agent skills route for `kobo_list_skills` and
-`kobo_list_agent_skills`), `kobo_api.marketplace` for the tooling catalog --
-never a second implementation of logic that already exists and is already
-tested there. A tool that answers from one route passes on every field of
-that route's body; `ANSWERS` below names the few it leaves out or calls
-differently, and the contract test holds a tool to it.
+searches) for `kobo_list_skills`), `kobo_api.marketplace` for the tooling
+catalog -- never a second implementation of logic that already exists and is
+already tested there. A tool that answers from one route passes on every
+field of that route's body; `ANSWERS` below names the few it leaves out or
+calls differently, and the contract test holds a tool to it.
 
-Every tool wears `@mcp.tool(annotations=ToolAnnotations(readOnlyHint=
-True))` on the outside and `@audited("kobo_x")` immediately under it --
+Each function here is an operation (`kobo_api.mcp.offer`): it wears
+`@offers.read(...)` on the outside, with its one-line summary, its area and
+who may run it, and `@audited("kobo_x")` immediately under it --
 `kobo_api.mcp.audit`'s own docstring explains why that order is
 load-bearing (the SDK's schema/context introspection must see straight
-through the audit wrapper to the real tool). Each tool function's own
-docstring is what an MCP client sees as that tool's description
-(`functools.wraps` copies `__doc__` onto the audited wrapper, and
-`Tool.from_function` reads `fn.__doc__` when no explicit `description` is
-given) -- written as plain, client-facing sentences, not internal
+through the audit wrapper to the real function). A few are tools of their
+own (`offer.FIRST_CLASS`); the rest an assistant runs by name with
+`kobo_read`. A read that is exactly one route is not written here at all:
+it is declared on its route with `@offered` (`kobo_list_models`,
+`kobo_get_guardrails`, `kobo_list_agent_skills`, `kobo_get_agent_persona`).
+Each function's own docstring is what an assistant reads as that
+operation's description (`functools.wraps` copies `__doc__` onto the audited
+wrapper) -- written as plain, client-facing sentences, not internal
 commentary.
 
 `get_user_email` comes from `kobo_api.mcp.server` as a plain module-level
@@ -41,9 +44,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
 
 from kobo_api.clients import ClientError
 from kobo_api.guide import (
@@ -57,6 +59,7 @@ from kobo_api.kinds import KIND_CONNECTED
 from kobo_api.marketplace import MarketplaceError, list_tools
 from kobo_api.mcp import authz, identity
 from kobo_api.mcp.audit import audited
+from kobo_api.mcp.offer import Gate, Registry
 from kobo_api.mcp.server import get_user_email
 from kobo_api.timefmt import rfc3339_str
 
@@ -120,9 +123,10 @@ class Answer:
 _AGENT_NAMES = {"group_name": "group", "created_by": "owner", "purpose_tags": "purpose"}
 _NO_PICTURE = "the picture's version, part of its address on the page; no tool serves the picture"
 
-# Each read tool that answers from one route, with what it leaves out and
-# what it calls differently. `kobo_get_agent` is here for its page's route;
-# what it adds from two more routes is in the tool.
+# Each read written here that answers from one route, with what it leaves
+# out and what it calls differently. `kobo_get_agent` is here for its page's
+# route; what it adds from two more routes is in the tool. A read declared on
+# its route (`@offered`) answers with the route's whole body and has no row.
 ANSWERS: dict[str, Answer] = {
     "kobo_whoami": Answer(
         ("GET", "/api/whoami"),
@@ -141,24 +145,25 @@ ANSWERS: dict[str, Answer] = {
     ),
     "kobo_feed": Answer(("GET", "/api/colleagues/feed")),
     "kobo_list_skills": Answer(("GET", "/api/skills/catalog"), renamed={"skills": "result"}),
-    "kobo_list_agent_skills": Answer(("GET", "/api/agents/{name}/skills")),
     "kobo_list_personas": Answer(("GET", "/api/personas/search"), renamed={"results": "result"}),
-    "kobo_get_agent_persona": Answer(("GET", "/api/agents/{name}/persona")),
     "kobo_list_learnings": Answer(("GET", "/api/agents/{name}/learnings")),
-    "kobo_list_models": Answer(("GET", "/api/catalog/models")),
-    "kobo_get_guardrails": Answer(("GET", "/api/agents/{name}/guardrails")),
 }
 
 
-def register(mcp: FastMCP, app: Any) -> None:
-    """Registers this module's read tools on `mcp`. Each closes over
+def register(offers: Registry, app: Any) -> None:
+    """Declares this module's read operations on `offers`. Each closes over
     `app` -- the same FastAPI app `kobo_api.mcp.authz.room_request` builds
     its synthetic `Request` from, and the source of the session factory,
-    switchboard client, storage client, and GitHub client every tool
+    switchboard client, storage client, and GitHub client every operation
     below reaches through `app.state`.
     """
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "Who the room thinks you are, your groups, and what this room has on.",
+        area="room",
+        gate=Gate.ANYONE,
+        guide="from-your-own-assistant",
+    )
     @audited("kobo_whoami")
     async def kobo_whoami(ctx: Context) -> dict:
         """Who the room thinks you are: your verified `email`, whether you
@@ -176,7 +181,11 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return ANSWERS["kobo_whoami"].of(body)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "The room's own guide: every section's title, or one section in full.",
+        area="room",
+        gate=Gate.ANYONE,
+    )
     @audited("kobo_guide")
     async def kobo_guide(ctx: Context, section: str | None = None) -> dict:
         """Start here when someone asks what kobo is, what it can do for
@@ -211,7 +220,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             )
         return found.full()
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "Every agent you may see, as the dashboard lists them.",
+        area="agents",
+        gate=Gate.ANYONE,
+        guide="the-agent-page",
+    )
     @audited("kobo_list_agents")
     async def kobo_list_agents(ctx: Context) -> dict:
         """List every agent you may see in this room, as the dashboard does:
@@ -230,7 +244,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return ANSWERS["kobo_list_agents"].of(body)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "One agent's page: what it is, its build checklist, whether it is up, its Slack state, its invites.",
+        area="agents",
+        gate=Gate.SEES_AGENT,
+        guide="the-agent-page",
+    )
     @audited("kobo_get_agent")
     async def kobo_get_agent(ctx: Context, name: str) -> dict:
         """Get one agent's page: its kind, persona, team, purpose, model,
@@ -292,7 +311,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return {**ANSWERS["kobo_get_agent"].of(body), "checks": checks, "invites": invites}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "An agent's conversations with other agents, oldest first.",
+        area="colleagues",
+        gate=Gate.SEES_AGENT,
+        guide="agents-talking-to-agents",
+    )
     @audited("kobo_feed")
     async def kobo_feed(ctx: Context, agent: str, limit: int = 50) -> dict:
         """Read one agent's own colleague feed: every conversation it has
@@ -324,7 +348,11 @@ def register(mcp: FastMCP, app: Any) -> None:
             entries = entries[-keep:] if keep else []
         return {**body, "entries": entries, "truncated": bool(body["truncated"]) or cut}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "Every tool file in the shared tooling catalog.",
+        area="tooling",
+        gate=Gate.ANYONE,
+    )
     @audited("kobo_list_tools")
     async def kobo_list_tools(ctx: Context) -> dict:
         """List every tool in the shared tooling catalog: id, name,
@@ -364,7 +392,6 @@ def register(mcp: FastMCP, app: Any) -> None:
     )
 
     search_personas_endpoint = _endpoint(app, "GET", "/api/personas/search")
-    agent_persona_endpoint = _endpoint(app, "GET", "/api/agents/{name}/persona")
     list_learnings_endpoint = _endpoint(app, "GET", "/api/agents/{name}/learnings")
     list_secrets_endpoint = _endpoint(app, "GET", "/api/agents/{name}/secrets")
     list_env_endpoint = _endpoint(app, "GET", "/api/agents/{name}/env")
@@ -374,17 +401,19 @@ def register(mcp: FastMCP, app: Any) -> None:
     invites_endpoint = _endpoint(app, "GET", "/api/agents/{name}/invites")
     feed_endpoint = _endpoint(app, "GET", "/api/colleagues/feed")
     checks_endpoint = _endpoint(app, "GET", "/api/agents/{name}/checks")
-    models_endpoint = _endpoint(app, "GET", "/api/catalog/models")
     access_endpoint = _endpoint(app, "GET", "/api/agents/{name}/access")
     repositories_endpoint = _endpoint(app, "GET", "/api/agents/{name}/github/repositories")
     slack_endpoint = _endpoint(app, "GET", "/api/agents/{name}/slack")
-    guardrails_endpoint = _endpoint(app, "GET", "/api/agents/{name}/guardrails")
     activity_endpoint = _endpoint(app, "GET", "/api/agents/{name}/activity")
     leases_endpoint = _endpoint(app, "GET", "/api/agents/{name}/leases")
     skills_catalog_endpoint = _endpoint(app, "GET", "/api/skills/catalog")
-    agent_skills_endpoint = _endpoint(app, "GET", "/api/agents/{name}/skills")
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "Every skill in the room's skills catalog.",
+        area="skills",
+        gate=Gate.ANYONE,
+        guide="the-harness",
+    )
     @audited("kobo_list_skills")
     async def kobo_list_skills(ctx: Context) -> dict:
         """List every skill in the room's skills catalog, the list an
@@ -403,25 +432,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return ANSWERS["kobo_list_skills"].of(_parse(response))
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    @audited("kobo_list_agent_skills")
-    async def kobo_list_agent_skills(ctx: Context, agent: str) -> dict:
-        """The skills `agent` carries: each `name`, its `source` (`catalog`,
-        or `local` for one written for this agent) and, for a catalog
-        skill, its `team` and `sha`. Answered from the room's record:
-        `checked_at` is when that was last set against the agent's files,
-        and `checking` true means a check is running, so ask again shortly
-        if a skill merged by hand is missing. The agent must be ready.
-        """
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(agent_skills_endpoint, name=agent, request=req, session=session)
-        finally:
-            session.close()
-        return {"agent": agent, **_room_route_result(response, agent)}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "The personas in the room's catalog: yours, or all of them.",
+        area="personas",
+        gate=Gate.ANYONE,
+        guide="personas",
+    )
     @audited("kobo_list_personas")
     async def kobo_list_personas(
         ctx: Context, q: str = "", team: str | None = None, scope: str = "mine"
@@ -452,27 +468,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return ANSWERS["kobo_list_personas"].of(body)
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    @audited("kobo_get_agent_persona")
-    async def kobo_get_agent_persona(ctx: Context, agent: str) -> dict:
-        """The persona `agent` runs, read from its own files: the catalog id it
-        was made from (`persona`) and, when the persona is exactly in the
-        room's shape (`house_shape`), `who_they_are`, `what_they_do` and any
-        `rules` the file still holds; otherwise the whole `text`. `sha` is the
-        version to pass back as `base_sha`. `rules_in_persona` false means the
-        agent's rules live in its Guardrails (`kobo_get_guardrails`), not here.
-        `can_edit` says whether you may change it with
-        `kobo_edit_agent_persona`. The agent must be ready; one that runs its
-        team's own code keeps its persona in its own repository."""
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(agent_persona_endpoint, name=agent, request=req, session=session)
-        finally:
-            session.close()
-        return {"agent": agent, **_room_route_result(response, agent)}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "The learnings an agent has proposed, and whether you may decide them.",
+        area="memory",
+        gate=Gate.SEES_AGENT,
+        guide="talk-to-it-and-teach-it",
+    )
     @audited("kobo_list_learnings")
     async def kobo_list_learnings(ctx: Context, agent: str, status: str = "all") -> dict:
         """List the learnings queued for `agent`: candidate memories the
@@ -517,7 +518,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         finally:
             session.close()
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "The names of an agent's secrets, and its plain variables with their values.",
+        area="secrets",
+        gate=Gate.OWNER,
+        guide="secrets-and-variables",
+    )
     @audited("kobo_list_agent_secrets")
     async def kobo_list_agent_secrets(ctx: Context, agent: str) -> dict:
         """List what `agent` runs with: the NAMES of its secrets, and its
@@ -571,23 +577,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "env_readable": env_readable,
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    @audited("kobo_list_models")
-    async def kobo_list_models(ctx: Context) -> dict:
-        """List the models this room offers: the ids `kobo_create_agent`
-        and `kobo_set_agent_model` accept, each with its label. `default` is
-        the one a new agent gets when none is named. In a room that takes
-        its models from connected clouds each entry also says which cloud
-        serves it and whether it can be picked now.
-        """
-        get_user_email(ctx)
-        session = app.state.session_factory()
-        try:
-            return await _off_loop(models_endpoint, session=session)
-        finally:
-            session.close()
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "What an agent may reach outside the room: what it holds, what is waiting, what it can ask for.",
+        area="access",
+        gate=Gate.SEES_AGENT,
+        guide="access-and-groups",
+    )
     @audited("kobo_get_agent_access")
     async def kobo_get_agent_access(
         ctx: Context, agent: str, repository_search: str | None = None
@@ -679,33 +674,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "github": github,
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    @audited("kobo_get_guardrails")
-    async def kobo_get_guardrails(ctx: Context, agent: str) -> dict:
-        """The rules `agent` follows on every task, in order: its Guardrails.
-        Each rule has its `text` and `source`, where it came from: `person`
-        (with `added_by`), `persona`, `skill` or `correction` (with `ref`
-        naming which), or `repository` for a line someone wrote straight into
-        the agent's repository. What a rule names comes beside its words:
-        `people` (each a `name` and `email`, for a rule like "Only answer
-        these people"), `emoji`, `channels` and `repositories`. `line` is the
-        rule as the agent reads it, lists included: send `line` back to
-        `kobo_set_guardrails` to keep them. `used_chars` against `limit_chars` says how
-        much room is left (about 30 to 40 rules fit), `sha` is the version to
-        pass back as `base_sha`, and `can_edit` says whether you may change the
-        list with `kobo_set_guardrails`. `enabled` false means the room's
-        runtime does not read guardrails yet: the list cannot be saved, and an
-        agent's rules are in its persona. Rules guide the
-        agent; Access and the checks the room runs are what enforce."""
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(guardrails_endpoint, name=agent, request=req, session=session)
-        finally:
-            session.close()
-        return {"agent": agent, **_room_route_result(response, agent)}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "Where an agent stands with Slack, and whether its app needs an update.",
+        area="slack",
+        gate=Gate.SEES_AGENT,
+        guide="slack",
+    )
     @audited("kobo_get_slack")
     async def kobo_get_slack(ctx: Context, agent: str) -> dict:
         """Where `agent` stands with Slack. `room_makes_apps` says whether
@@ -744,7 +718,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         view.pop("enabled", None)
         return {"agent": agent, "room_makes_apps": True, **view}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+    @offers.read(
+        "What an agent did outside the room: its tool calls and the credentials it borrowed.",
+        area="access",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+    )
     @audited("kobo_agent_activity")
     async def kobo_agent_activity(ctx: Context, agent: str, days: int = 7, limit: int = 50) -> dict:
         """What `agent` did outside the room over the last `days` (1 to

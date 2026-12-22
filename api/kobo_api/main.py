@@ -272,6 +272,7 @@ from kobo_api.mcp import identity as mcp_identity
 from kobo_api.mcp import rate_limit
 from kobo_api.mcp import refresh_tokens as mcp_refresh_tokens
 from kobo_api.mcp.mount import mcp_lifespan, mount_mcp
+from kobo_api.mcp.offer import Gate, Kind, Refusal, offered
 from kobo_api.mcp.server import forget_revocation_cache
 from kobo_api.metadata import (
     clean_capability_text,
@@ -4500,6 +4501,20 @@ def create_app(
         return mcp_identity.connection(app, request)
 
     @app.get("/api/catalog/models")
+    @offered(
+        "kobo_list_models",
+        "The models this room offers, and the one a new agent gets.",
+        area="room",
+        gate=Gate.ANYONE,
+        guide="the-harness",
+        description="""
+        List the models this room offers: the ids `kobo_create_agent`
+        and `kobo_set_agent_model` accept, each with its label. `default` is
+        the one a new agent gets when none is named. In a room that takes
+        its models from connected clouds each entry also says which cloud
+        serves it and whether it can be picked now.
+        """,
+    )
     def catalog_models(session: Session = Depends(get_session)) -> dict:  # noqa: B008
         cfg: Config = app.state.config
         if model_providers.gateway_on(cfg):
@@ -7153,6 +7168,23 @@ def create_app(
         return JSONResponse(updated)
 
     @app.post("/api/personas/{persona_id}/archive")
+    @offered(
+        "kobo_archive_persona",
+        "Archive a catalog persona: it leaves every list and picker.",
+        area="personas",
+        gate=Gate.PERSONA_KEEPER,
+        kind=Kind.DESTRUCTIVE,
+        guide="personas",
+        description="""
+        Archive persona `persona_id`: it leaves every list and picker but
+        nothing is deleted, and the Personas page's Archived view can bring
+        it back. Agents already built from it keep running unchanged.
+
+        Same gate as the room's own Archive button: the person who made
+        it, a member of its team, or a room operator. Returns the updated
+        catalog entry.
+        """,
+    )
     def archive_persona_route(
         persona_id: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -9441,6 +9473,31 @@ def create_app(
         return compose_line(text, clean_lists(given or from_text))
 
     @app.get("/api/agents/{name}/guardrails")
+    @offered(
+        "kobo_get_guardrails",
+        "The rules an agent follows on every task, each with where it came from.",
+        area="guardrails",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The rules `agent` follows on every task, in order: its Guardrails.
+        Each rule has its `text` and `source`, where it came from: `person`
+        (with `added_by`), `persona`, `skill` or `correction` (with `ref`
+        naming which), or `repository` for a line someone wrote straight into
+        the agent's repository. What a rule names comes beside its words:
+        `people` (each a `name` and `email`, for a rule like "Only answer
+        these people"), `emoji`, `channels` and `repositories`. `line` is the
+        rule as the agent reads it, lists included: send `line` back to
+        `kobo_set_guardrails` to keep them. `used_chars` against `limit_chars` says how
+        much room is left (about 30 to 40 rules fit), `sha` is the version to
+        pass back as `base_sha`, and `can_edit` says whether you may change the
+        list with `kobo_set_guardrails`. `enabled` false means the room's
+        runtime does not read guardrails yet: the list cannot be saved, and an
+        agent's rules are in its persona. Rules guide the
+        agent; Access and the checks the room runs are what enforce.
+        """,
+    )
     def get_guardrails(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -9780,6 +9837,22 @@ def create_app(
         )
 
     @app.get("/api/agents/{name}/skills")
+    @offered(
+        "kobo_list_agent_skills",
+        "The skills an agent carries.",
+        area="skills",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The skills `agent` carries: each `name`, its `source` (`catalog`,
+        or `local` for one written for this agent) and, for a catalog
+        skill, its `team` and `sha`. Answered from the room's record:
+        `checked_at` is when that was last set against the agent's files,
+        and `checking` true means a check is running, so ask again shortly
+        if a skill merged by hand is missing. The agent must be ready.
+        """,
+    )
     def list_skills(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -12355,6 +12428,30 @@ def create_app(
         )
 
     @app.put("/api/agents/{name}/slack/reading")
+    @offered(
+        "kobo_set_slack_reading",
+        "Whether an agent may read the Slack channels its app is in.",
+        area="slack",
+        gate=Gate.OWNER,
+        guide="slack",
+        idempotent=True,
+        description="""
+        Whether `agent` may read Slack channels. Off, which is how every
+        agent starts, it sees only the conversation it was woken in. On, it
+        can look through the threads and messages of every channel its Slack
+        app has been invited to, so it can check another channel for context
+        before it answers. Inviting the app to a channel in Slack is what
+        lets the agent read it; removing the app from the channel takes that
+        away. It posts only where it is asked, whatever this is.
+
+        The room commits the change to the agent's repository and the agent
+        restarts with it, usually within a minute (`applied_now` true; a room
+        still building an image for every change rebuilds first, a few
+        minutes). You must own `agent` or be a room operator, and `agent`
+        must be READY and built by the room: one that runs its team's own
+        code reads Slack however its code does.
+        """,
+    )
     def set_slack_reading(
         name: str,
         payload: SlackReadingRequest,
@@ -12436,6 +12533,31 @@ def create_app(
         )
 
     @app.put("/api/agents/{name}/memory")
+    @offered(
+        "kobo_set_agent_memory",
+        "Turn an agent's memory in conversation on or off.",
+        area="memory",
+        gate=Gate.OWNER,
+        guide="talk-to-it-and-teach-it",
+        idempotent=True,
+        description="""
+        Turn `agent`'s memory in conversation on or off, the Harness
+        tab's **Memory** switch. With it on the agent records its
+        conversations, keeps what is worth keeping from them by itself,
+        saves what a person asks it to remember and looks up what was said
+        before; it is then taught by telling it, so `kobo_teach` and the
+        learnings tools are not for it. The room turns this on by itself
+        for a new agent and on a runtime move, and never again for an
+        agent whose owner turned it off, so use this to say no or to take
+        a no back. `kobo_get_agent` shows where it stands (`memory`).
+
+        The room commits the change to the agent's repository and the
+        agent restarts with it. Turning it on is refused on a runtime
+        older than `memory.needs_runtime`. You must own `agent` or be a
+        room operator, and `agent` must be READY, built by the room and
+        not a team guide.
+        """,
+    )
     def set_agent_memory(
         name: str,
         payload: AgentMemoryRequest,
@@ -13423,6 +13545,25 @@ def create_app(
         return parse_persona_body(raw.decode()).what_they_do is not None
 
     @app.get("/api/agents/{name}/persona")
+    @offered(
+        "kobo_get_agent_persona",
+        "The persona an agent runs, read from its own files.",
+        area="personas",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The persona `agent` runs, read from its own files: the catalog id it
+        was made from (`persona`) and, when the persona is exactly in the
+        room's shape (`house_shape`), `who_they_are`, `what_they_do` and any
+        `rules` the file still holds; otherwise the whole `text`. `sha` is the
+        version to pass back as `base_sha`. `rules_in_persona` false means the
+        agent's rules live in its Guardrails (`kobo_get_guardrails`), not here.
+        `can_edit` says whether you may change it with
+        `kobo_edit_agent_persona`. The agent must be ready; one that runs its
+        team's own code keeps its persona in its own repository.
+        """,
+    )
     def get_agent_persona(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -13776,6 +13917,41 @@ def create_app(
     # --- Runtime (#15): move an existing agent to a different runtime image ----
 
     @app.patch("/api/agents/{name}/runtime")
+    @offered(
+        "kobo_set_runtime_image",
+        "Move an agent onto another runtime image, or back onto the room's.",
+        area="agents",
+        gate=Gate.OWNER,
+        guide="the-harness",
+        description="""
+        Move an existing agent onto a different runtime image (#15).
+
+        Every agent is built on the room's one runtime, so this tool is for
+        two jobs: pinning an agent to a specific tag or digest of it, and
+        carrying an agent created on a runtime the room has since retired
+        back onto the current one. The alternative is destroying the agent
+        and building a replacement -- which throws away Slack wiring (whose
+        tokens are supplied by hand at Slack's own site), everything the
+        agent has learned or been taught, and its channel membership. This
+        changes the runtime and leaves all three alone.
+
+        `runtime_image` must live under the room's own registry root; an
+        image from anywhere else is refused. Prefer `repo:tag@sha256:...`
+        to a bare digest: the agent's card takes its `version` from the tag,
+        and a bare digest leaves it showing the digest's first 12 hex.
+        `kobo_get_agent` shows what the agent runs (`runtime_image`) and
+        what the room builds on today (`room_runtime_image`). Passing
+        the room's own current runtime means "follow the room": the agent
+        moves onto it and its hold is cleared, so the room's next move
+        carries it too; any other ref is a hold the agent keeps until asked
+        again. You must own `agent` (or be a room
+        operator), and `agent` must be READY.
+
+        NOT DESTRUCTIVE OF DATA, but it does roll the pod: landing the
+        change pushes a commit, and the agent repo's CI rebuilds and
+        hard-rotates the running container. Expect a brief restart.
+        """,
+    )
     def update_agent_runtime(
         name: str,
         payload: AgentRuntimePatch,

@@ -1,27 +1,30 @@
 """What the room's MCP server offers of the room's own API, and what it does not.
 
 The room's pages and a person's assistant are two ways into the same room.
-A page calls an `/api` route; a tool should call that same route function
-(`kobo_api.mcp.tools.write._endpoint`), so a change to what the route does
-or returns reaches both. Routes are added every few days, and nothing used
-to say whether a new one was for assistants too. This module is where that
-is said, and `api/tests/test_mcp_contract.py` holds it.
+A page calls an `/api` route; an operation (`kobo_api.mcp.offer`) should call
+that same route function, so a change to what the route does or returns
+reaches both. Routes are added every few days, and nothing used to say
+whether a new one was for assistants too. This module is where that is
+said, and `api/tests/test_mcp_contract.py` holds it.
 
 Every `/api` route is one of three things:
 
-- called by a tool. Nothing to write down: `tool_routes` reads it off the
-  tools themselves, so the answer cannot fall behind the code.
-- stood in for by a tool that does the page's work without calling the
-  page's route (`STAND_INS`). A change to the route does not reach such a
-  tool, which is why each one is written down here with the reason.
+- called by an operation. Nothing to write down: `tool_routes` reads it off
+  the operations themselves, so the answer cannot fall behind the code.
+- stood in for by an operation that does the page's work without calling
+  the page's route (`STAND_INS`). A change to the route does not reach such
+  an operation, which is why each one is written down here with the reason.
 - not offered (`NOT_OFFERED`), with a `Reason`.
 
-When you add a route and the contract test fails, either offer it as a tool
-that calls that route (look the route up with `_endpoint` at the top of
-`register`, as every tool does), or add its `(METHOD, path)` to `BY_DESIGN`
-or `NOT_YET` below. `NOT_YET` is the honest list of what a person can do on
-a page and an assistant cannot: add to it freely, and take a line out when
-its tool ships.
+When you add a route and the contract test fails, either offer it or add its
+`(METHOD, path)` to `BY_DESIGN` or `NOT_YET` below. To offer a route that is
+the whole of the operation, put `@offered(...)` under the route's own
+decorator. To offer one as part of something more, write a function in
+`kobo_api/mcp/tools`, look the route up with `_endpoint` at the top of
+`register`, and declare the function with `@offers.read`, `@offers.change`
+or `@offers.destructive`. `NOT_YET` is the honest list of what a person can
+do on a page and an assistant cannot: add to it freely, and take a line out
+when its operation ships.
 
 Nothing here is read while the room runs. It is data and two readers for
 the test, and for anyone who wants the table without a connected assistant.
@@ -37,12 +40,12 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-# (METHOD, path), the path spelled as FastAPI spells it: `/api/agents/{name}`.
-Route = tuple[str, str]
+from kobo_api.mcp import offer
+from kobo_api.mcp.offer import Route
 
 
 class Reason(enum.Enum):
-    """Why a route has no tool. The value is the one line that says what it means."""
+    """Why a route is not offered. The value is the one line that says what it means."""
 
     ADMIN = "An admin page's own route. Running the room is done in the room."
     ADMIN_DECIDE = "Reviewing or deciding a request. A reviewer does that in the room."
@@ -55,11 +58,11 @@ class Reason(enum.Enum):
 
 @dataclass(frozen=True)
 class StandIn:
-    """A tool that does a page's work without calling the page's route.
+    """An operation that does a page's work without calling the page's route.
 
     `routes` is what it stands in for, empty when no page does this at all.
     `writes` is read only when `routes` is empty, where nothing else says
-    whether the tool changes anything.
+    whether the operation changes anything.
     """
 
     routes: tuple[Route, ...]
@@ -67,9 +70,9 @@ class StandIn:
     writes: bool = False
 
 
-# Tools that call no route. Each is a second copy of something, so a change
-# to the route beside it has to be made here by hand: move one onto its
-# route when you touch it, and take its line out.
+# Operations that call no route. Each is a second copy of something, so a
+# change to the route beside it has to be made here by hand: move one onto
+# its route when you touch it, and take its line out.
 STAND_INS: dict[str, StandIn] = {
     "kobo_guide": StandIn(
         (("GET", "/api/guide"), ("GET", "/api/guide/{section_id}")),
@@ -98,13 +101,13 @@ STAND_INS: dict[str, StandIn] = {
     ),
 }
 
-# A tool whose `readOnlyHint` is right though its routes say otherwise, with
-# the reason. A read that is a POST (a search with a body) would go here.
+# An operation whose kind is right though its routes say otherwise, with the
+# reason. A read that is a POST (a search with a body) would go here.
 HINT_EXEMPT: dict[str, str] = {}
 
 
 # What a person can do on a page and an assistant cannot. The note is the
-# tool the route would become.
+# operation the route would become.
 NOT_YET: dict[Route, str] = {
     # Taking on a team's own repository.
     ("POST", "/api/agents/connect"): "kobo_connect_agent: take on a repository a team already owns",
@@ -292,33 +295,42 @@ def api_routes(app: Any) -> set[Route]:
 def tool_server(app: Any) -> FastMCP:
     """The room's tools on a server nobody connects to: no sign-in, and the
     tool call log is left alone. For reading the tools, not for calling them."""
-    from kobo_api.mcp.tools import read, write
-
     mcp = FastMCP(name="kobo")
-    read.register(mcp, app)
-    write.register(mcp, app)
+    offer.install(mcp, app)
     return mcp
 
 
 def tool_routes(app: Any, mcp: FastMCP | None = None) -> dict[str, frozenset[Route]]:
-    """Which routes each tool calls, by tool name.
+    """Which routes each operation calls, by operation name.
 
-    A tool holds a route as a variable `register` looked up with `_endpoint`,
-    so the routes a tool can call are the route functions its own code closes
-    over, and Python keeps that list on the function. Helpers the tool closes
-    over are followed too. Nothing is declared, so nothing can be forgotten.
-    A tool that reached a route some other way would show here as calling
-    nothing, and the contract test would ask for a decision on that route.
+    An operation written as a function holds a route as a variable `register`
+    looked up with `_endpoint`, and one written from a route holds that
+    route's function. Either way the routes an operation can call are the
+    route functions its own code closes over, and Python keeps that list on
+    the function. Helpers it closes over are followed too. Nothing is
+    declared, so nothing can be forgotten. An operation that reached a route
+    some other way would show here as calling nothing, and the contract test
+    would ask for a decision on that route. The four general tools are not
+    operations and are not here: they run an operation, and call no route
+    of their own.
     """
-    mcp = mcp or tool_server(app)
+    operations = offer.operations_of(mcp or tool_server(app))
     route_of: dict[Callable[..., Any], set[Route]] = {}
     for route in app.routes:
         for method in getattr(route, "methods", None) or ():
             route_of.setdefault(route.endpoint, set()).add((method, route.path))
-    return {
-        tool.name: frozenset(_reached(tool.fn, route_of))
-        for tool in mcp._tool_manager.list_tools()
-    }
+    return {op.name: frozenset(_reached(op.tool.fn, route_of)) for op in operations}
+
+
+async def call(mcp: FastMCP, name: str, arguments: dict[str, Any], ctx: Any) -> Any:
+    """Run `name` the way a connected assistant reaches it: as a tool when it
+    is one, and through the general tool for its kind when it is an operation."""
+    operation = offer.operations_of(mcp).get(name)
+    if operation is None or operation.first_class:
+        return await mcp._tool_manager.call_tool(name, arguments, context=ctx)
+    return await mcp._tool_manager.call_tool(
+        operation.run_with, {"operation": name, "arguments": arguments}, context=ctx
+    )
 
 
 def _reached(fn: Callable[..., Any], route_of: dict[Callable[..., Any], set[Route]]) -> set[Route]:

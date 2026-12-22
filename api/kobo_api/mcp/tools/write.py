@@ -1,4 +1,12 @@
-"""kobo's MCP write tools: the original six from the MCP server arc (Task
+"""kobo's MCP operations that change something, each declared with
+`@offers.change(...)` or `@offers.destructive(...)` (`kobo_api.mcp.offer`):
+a few are tools of their own, the rest an assistant runs by name with
+`kobo_change` or `kobo_change_destructive`. A change that is exactly one
+route is not written here at all: it is declared on its route with
+`@offered` (`kobo_set_agent_memory`, `kobo_set_slack_reading`,
+`kobo_set_runtime_image`, `kobo_archive_persona`).
+
+The original six from the MCP server arc (Task
 8) -- create_agent, teach, chat, request_colleague, accept_invite, and
 wire_slack -- plus `kobo_set_agent_skills` (MCP marketplace wave Task 3,
 staging/removing marketplace catalog skills on an owned agent),
@@ -288,10 +296,10 @@ the catalog's index, which the room refreshes periodically, so
 pipeline and that refresh finish; `kobo_list_tools` reads the marketplace
 repo directly on every call (`marketplace.list_tools`'s own docstring), so
 `kobo_create_tool`'s note says the new entry is visible there immediately,
-no pipeline involved. Both tools carry `destructiveHint=False`: unlike
-`kobo_set_agent_skills`/`kobo_add_agent_tool`, neither ever overwrites
-anything -- an id already taken is refused (`MarketplaceError`), never
-replaced.
+no pipeline involved. Both are declared with `@offers.change`, not
+`@offers.destructive`: unlike `kobo_set_agent_skills`/`kobo_add_agent_tool`,
+neither ever overwrites anything -- an id already taken is refused
+(`MarketplaceError`), never replaced.
 
 `content` -- the skill body or tool source a caller is publishing -- is
 already in `kobo_api.mcp.audit.SENSITIVE_KEYS` (added by Task 4 for
@@ -395,9 +403,8 @@ from typing import Any
 import anyio.to_thread
 from fastapi import BackgroundTasks
 from fastapi.responses import JSONResponse
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 
 from kobo_api.clients import ClientError
@@ -410,6 +417,7 @@ from kobo_api.marketplace import (
 )
 from kobo_api.mcp import authz
 from kobo_api.mcp.audit import audited
+from kobo_api.mcp.offer import Gate, Registry
 from kobo_api.mcp.server import get_user_email
 from kobo_api.mcp.tools.read import _MARKETPLACE_DID_NOT_ANSWER
 
@@ -724,8 +732,8 @@ def _require_team_membership(app: Any, email: str, team: str) -> None:
         raise ToolError(f"you are not a member of team {team!r}")
 
 
-def register(mcp: FastMCP, app: Any) -> None:
-    """Registers this module's write tools on `mcp`. Every route this
+def register(offers: Registry, app: Any) -> None:
+    """Declares this module's operations that change something on `offers`. Every route this
     module calls is looked up exactly once, here, at registration time --
     never re-resolved per call. `kobo_create_skill`/`kobo_create_tool`
     (Task 5) call `kobo_api.marketplace` directly and have no route of
@@ -758,15 +766,11 @@ def register(mcp: FastMCP, app: Any) -> None:
     edit_persona_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/persona/text")
     set_model_endpoint = _endpoint(app, "PATCH", "/api/agents/{name}/model")
     set_slack_wake_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/slack/wake")
-    set_slack_reading_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/slack/reading")
     set_guardrails_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/guardrails")
     set_colleague_mode_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/colleague-mode")
-    set_memory_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/memory")
     metadata_endpoint = _endpoint(app, "PATCH", "/api/agents/{name}/metadata")
-    set_runtime_endpoint = _endpoint(app, "PATCH", "/api/agents/{name}/runtime")
     create_persona_endpoint = _endpoint(app, "POST", "/api/personas")
     move_persona_endpoint = _endpoint(app, "PATCH", "/api/personas/{persona_id}")
-    archive_persona_endpoint = _endpoint(app, "POST", "/api/personas/{persona_id}/archive")
     bulk_decide_learnings_endpoint = _endpoint(app, "POST", "/api/agents/{name}/learnings/bulk")
     set_secrets_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/secrets")
     set_env_endpoint = _endpoint(app, "PUT", "/api/agents/{name}/env")
@@ -776,7 +780,12 @@ def register(mcp: FastMCP, app: Any) -> None:
     create_slack_app_endpoint = _endpoint(app, "POST", "/api/agents/{name}/slack/app")
     update_slack_app_endpoint = _endpoint(app, "POST", "/api/agents/{name}/slack/app/update")
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Create a new agent from a persona, in a group you belong to.",
+        area="agents",
+        gate=Gate.MEMBER,
+        guide="create-your-first-agent",
+    )
     @audited("kobo_create_agent")
     async def kobo_create_agent(
         ctx: Context,
@@ -883,7 +892,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "note": "Watch the room; the checklist finishes in the background.",
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Give an agent a note to keep.",
+        area="memory",
+        gate=Gate.SEES_AGENT,
+        guide="talk-to-it-and-teach-it",
+    )
     @audited("kobo_teach")
     async def kobo_teach(ctx: Context, agent: str, note: str) -> dict:
         """Teach `agent` a new memory -- the same fast lane the room's own
@@ -918,7 +932,12 @@ def register(mcp: FastMCP, app: Any) -> None:
 
         return {"filename": body.get("filename"), "mode": body.get("mode")}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Send an agent one message and get its reply.",
+        area="agents",
+        gate=Gate.SEES_AGENT,
+        guide="talk-to-it-and-teach-it",
+    )
     @audited("kobo_chat")
     async def kobo_chat(ctx: Context, agent: str, message: str, history: list[dict] | None = None) -> dict:
         """Send `agent` one chat message and get its reply -- relayed
@@ -960,7 +979,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         body = _agent_route_result(response)
         return {"reply": body.get("reply"), **({"asks": True} if body.get("asks") else {})}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Ask for an agent to work with an agent in another group.",
+        area="colleagues",
+        gate=Gate.OWNER,
+        guide="agents-talking-to-agents",
+    )
     @audited("kobo_request_colleague")
     async def kobo_request_colleague(ctx: Context, agent: str, colleague: str) -> dict:
         """Ask for `agent` to work with `colleague`, an agent in another
@@ -1020,7 +1044,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "waits_for": "owner",
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Accept a colleague invite waiting on an agent you own.",
+        area="colleagues",
+        gate=Gate.OWNER,
+        guide="agents-talking-to-agents",
+    )
     @audited("kobo_accept_invite")
     async def kobo_accept_invite(ctx: Context, invite_id: int) -> dict:
         """Accept a pending colleague invite. `invite_id` is the `id` of a
@@ -1045,7 +1074,13 @@ def register(mcp: FastMCP, app: Any) -> None:
             "status": body.get("status"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "The older way to connect Slack: save the tokens of an app a person made by hand.",
+        area="slack",
+        gate=Gate.OWNER,
+        guide="slack",
+        idempotent=True,
+    )
     @audited("kobo_wire_slack")
     async def kobo_wire_slack(
         ctx: Context, agent: str, bot_token: str, app_token: str, channel_id: str
@@ -1111,7 +1146,13 @@ def register(mcp: FastMCP, app: Any) -> None:
 
         return {"agent": agent, "connected": True, "sha": body.get("sha")}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "How Slack wakes an agent: mentions, threads, channels, reactions, its slash command, other apps.",
+        area="slack",
+        gate=Gate.OWNER,
+        guide="slack",
+        idempotent=True,
+    )
     @audited("kobo_set_slack_wake")
     async def kobo_set_slack_wake(
         ctx: Context,
@@ -1200,7 +1241,13 @@ def register(mcp: FastMCP, app: Any) -> None:
             "pull_request": body.get("pull_request"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "Replace an agent's whole list of rules.",
+        area="guardrails",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+        idempotent=True,
+    )
     @audited("kobo_set_guardrails")
     async def kobo_set_guardrails(
         ctx: Context, agent: str, rules: list[str], base_sha: str | None = None
@@ -1256,42 +1303,13 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return {"agent": agent, **_agent_route_result(response)}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
-    @audited("kobo_set_slack_reading")
-    async def kobo_set_slack_reading(ctx: Context, agent: str, on: bool) -> dict:
-        """Whether `agent` may read Slack channels. Off, which is how every
-        agent starts, it sees only the conversation it was woken in. On, it
-        can look through the threads and messages of every channel its Slack
-        app has been invited to, so it can check another channel for context
-        before it answers. Inviting the app to a channel in Slack is what
-        lets the agent read it; removing the app from the channel takes that
-        away. It posts only where it is asked, whatever this is.
-
-        The room commits the change to the agent's repository and the agent
-        restarts with it, usually within a minute (`applied_now` true; a room
-        still building an image for every change rebuilds first, a few
-        minutes). You must own `agent` or be a room operator, and `agent`
-        must be READY and built by the room: one that runs its team's own
-        code reads Slack however its code does.
-        """
-        from kobo_api.main import SlackReadingRequest
-
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(
-                set_slack_reading_endpoint,
-                name=agent,
-                payload=SlackReadingRequest(on=on),
-                request=req,
-                session=session,
-            )
-        finally:
-            session.close()
-        body = _agent_route_result(response)
-        return {"agent": agent, **body}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "Whether an agent may hand questions to its colleagues.",
+        area="colleagues",
+        gate=Gate.OWNER,
+        guide="agents-talking-to-agents",
+        idempotent=True,
+    )
     @audited("kobo_set_colleague_mode")
     async def kobo_set_colleague_mode(ctx: Context, agent: str, mode: str) -> dict:
         """Set whether `agent` may delegate to its colleagues. `mode` is one
@@ -1328,92 +1346,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         body = _agent_route_result(response)
         return {"agent": agent, **body}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
-    @audited("kobo_set_agent_memory")
-    async def kobo_set_agent_memory(ctx: Context, agent: str, on: bool) -> dict:
-        """Turn `agent`'s memory in conversation on or off, the Harness
-        tab's **Memory** switch. With it on the agent records its
-        conversations, keeps what is worth keeping from them by itself,
-        saves what a person asks it to remember and looks up what was said
-        before; it is then taught by telling it, so `kobo_teach` and the
-        learnings tools are not for it. The room turns this on by itself
-        for a new agent and on a runtime move, and never again for an
-        agent whose owner turned it off, so use this to say no or to take
-        a no back. `kobo_get_agent` shows where it stands (`memory`).
-
-        The room commits the change to the agent's repository and the
-        agent restarts with it. Turning it on is refused on a runtime
-        older than `memory.needs_runtime`. You must own `agent` or be a
-        room operator, and `agent` must be READY, built by the room and
-        not a team guide.
-        """
-        from kobo_api.main import AgentMemoryRequest
-
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(
-                set_memory_endpoint,
-                name=agent,
-                payload=AgentMemoryRequest(on=on),
-                request=req,
-                session=session,
-            )
-        finally:
-            session.close()
-        body = _agent_route_result(response)
-        return {"agent": agent, **body}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-    @audited("kobo_set_runtime_image")
-    async def kobo_set_runtime_image(ctx: Context, agent: str, runtime_image: str) -> dict:
-        """Move an existing agent onto a different runtime image (#15).
-
-        Every agent is built on the room's one runtime, so this tool is for
-        two jobs: pinning an agent to a specific tag or digest of it, and
-        carrying an agent created on a runtime the room has since retired
-        back onto the current one. The alternative is destroying the agent
-        and building a replacement -- which throws away Slack wiring (whose
-        tokens are supplied by hand at Slack's own site), everything the
-        agent has learned or been taught, and its channel membership. This
-        changes the runtime and leaves all three alone.
-
-        `runtime_image` must live under the room's own registry root; an
-        image from anywhere else is refused. Prefer `repo:tag@sha256:...`
-        to a bare digest: the agent's card takes its `version` from the tag,
-        and a bare digest leaves it showing the digest's first 12 hex.
-        `kobo_get_agent` shows what the agent runs (`runtime_image`) and
-        what the room builds on today (`room_runtime_image`). Passing
-        the room's own current runtime means "follow the room": the agent
-        moves onto it and its hold is cleared, so the room's next move
-        carries it too; any other ref is a hold the agent keeps until asked
-        again. You must own `agent` (or be a room
-        operator), and `agent` must be READY.
-
-        NOT DESTRUCTIVE OF DATA, but it does roll the pod: landing the
-        change pushes a commit, and the agent repo's CI rebuilds and
-        hard-rotates the running container. Expect a brief restart.
-        """
-        from kobo_api.main import AgentRuntimePatch
-
-        email = get_user_email(ctx)
-        req = authz.room_request(app, email)
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(
-                set_runtime_endpoint,
-                name=agent,
-                payload=AgentRuntimePatch(runtime_image=runtime_image),
-                request=req,
-                session=session,
-            )
-            body = _agent_route_result(response)
-        finally:
-            session.close()
-
-        return {"agent": agent, **body}
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Add catalog skills to an agent, refresh them, or remove skills it carries.",
+        area="skills",
+        gate=Gate.OWNER,
+        guide="the-harness",
+    )
     @audited("kobo_set_agent_skills")
     async def kobo_set_agent_skills(
         ctx: Context,
@@ -1502,7 +1440,11 @@ def register(mcp: FastMCP, app: Any) -> None:
 
         return {"added": added, "removed": removed, "refused": refused}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Put a tool file on an agent, from the catalog or written inline.",
+        area="tooling",
+        gate=Gate.OWNER,
+    )
     @audited("kobo_add_agent_tool")
     async def kobo_add_agent_tool(
         ctx: Context,
@@ -1576,7 +1518,11 @@ def register(mcp: FastMCP, app: Any) -> None:
             "message": body.get("message"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Publish a new skill to the shared skills catalog.",
+        area="skills",
+        gate=Gate.MEMBER,
+    )
     @audited("kobo_create_skill")
     async def kobo_create_skill(ctx: Context, skill_id: str, content: str, team: str) -> dict:
         """Publish a brand-new skill to the org marketplace catalog -- a
@@ -1620,7 +1566,11 @@ def register(mcp: FastMCP, app: Any) -> None:
             ),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Publish a new tool file to the shared tooling catalog.",
+        area="tooling",
+        gate=Gate.MEMBER,
+    )
     @audited("kobo_create_tool")
     async def kobo_create_tool(
         ctx: Context,
@@ -1682,7 +1632,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             ),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Add a new persona to the room's catalog.",
+        area="personas",
+        gate=Gate.MEMBER,
+        guide="personas",
+    )
     @audited("kobo_create_persona")
     async def kobo_create_persona(
         ctx: Context,
@@ -1747,7 +1702,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         finally:
             session.close()
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "File a catalog persona under another team, or under shared.",
+        area="personas",
+        gate=Gate.PERSONA_KEEPER,
+        guide="personas",
+    )
     @audited("kobo_move_persona")
     async def kobo_move_persona(ctx: Context, persona_id: str, team: str) -> dict:
         """Re-file persona `persona_id` under `team` -- the same move the
@@ -1781,28 +1741,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         finally:
             session.close()
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
-    @audited("kobo_archive_persona")
-    async def kobo_archive_persona(ctx: Context, persona_id: str) -> dict:
-        """Archive persona `persona_id`: it leaves every list and picker but
-        nothing is deleted, and the Personas page's Archived view can bring
-        it back. Agents already built from it keep running unchanged.
-
-        Same gate as the room's own Archive button: the person who made
-        it, a member of its team, or a room operator. Returns the updated
-        catalog entry.
-        """
-        req = authz.room_request(app, get_user_email(ctx))
-        session = app.state.session_factory()
-        try:
-            response = await _off_loop(
-                archive_persona_endpoint, persona_id=persona_id, request=req, session=session
-            )
-            return _create_result(response)
-        finally:
-            session.close()
-
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Approve or deny one learning an agent proposed.",
+        area="memory",
+        gate=Gate.DECIDER,
+        guide="talk-to-it-and-teach-it",
+    )
     @audited("kobo_decide_learning")
     async def kobo_decide_learning(
         ctx: Context,
@@ -1861,7 +1805,12 @@ def register(mcp: FastMCP, app: Any) -> None:
 
         return body
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Approve or deny many of an agent's learnings in one call.",
+        area="memory",
+        gate=Gate.DECIDER,
+        guide="talk-to-it-and-teach-it",
+    )
     @audited("kobo_decide_learnings_bulk")
     async def kobo_decide_learnings_bulk(
         ctx: Context, agent: str, ids: list[int], action: str
@@ -1916,7 +1865,12 @@ def register(mcp: FastMCP, app: Any) -> None:
 
         return {"results": body.get("results", [])}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Add, change or remove an agent's secrets.",
+        area="secrets",
+        gate=Gate.OWNER,
+        guide="secrets-and-variables",
+    )
     @audited("kobo_set_agent_secrets")
     async def kobo_set_agent_secrets(
         ctx: Context,
@@ -1978,7 +1932,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "pull_request": body.get("pull_request"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Add, change or remove an agent's plain variables.",
+        area="secrets",
+        gate=Gate.OWNER,
+        guide="secrets-and-variables",
+    )
     @audited("kobo_set_agent_env")
     async def kobo_set_agent_env(
         ctx: Context,
@@ -2027,7 +1986,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "pull_request": body.get("pull_request"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Give a running agent a different persona from the catalog.",
+        area="personas",
+        gate=Gate.OWNER,
+        guide="the-harness",
+    )
     @audited("kobo_set_agent_persona")
     async def kobo_set_agent_persona(ctx: Context, agent: str, persona: str) -> dict:
         """Give a running agent a different persona: `persona` is a catalog id
@@ -2065,7 +2029,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         body = _persona_route_result(response)
         return {"agent": agent, "persona": body.get("persona"), "commit": body.get("sha")}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Rewrite the persona one agent runs, in place.",
+        area="personas",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+    )
     @audited("kobo_edit_agent_persona")
     async def kobo_edit_agent_persona(
         ctx: Context,
@@ -2117,7 +2086,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         result = _room_route_result(response, agent)
         return {"agent": agent, "persona": result.get("persona"), "commit": result.get("sha")}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Move a running agent onto another of the room's models.",
+        area="agents",
+        gate=Gate.OWNER,
+        guide="the-harness",
+    )
     @audited("kobo_set_agent_model")
     async def kobo_set_agent_model(ctx: Context, agent: str, model: str) -> dict:
         """Move a running agent onto another model: `model` is an id from
@@ -2154,7 +2128,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "wiring": body.get("wiring"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Move an agent to another group, which changes who can see it.",
+        area="agents",
+        gate=Gate.OPERATOR,
+        guide="access-and-groups",
+    )
     @audited("kobo_move_agent")
     async def kobo_move_agent(ctx: Context, agent: str, group: str) -> dict:
         """Re-file `agent` under `group` -- the ACL namespace that decides who
@@ -2194,7 +2173,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         body = _agent_route_result(response)
         return {"agent": agent, "group": body.get("group")}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True))
+    @offers.destructive(
+        "Restart a running agent now, so saved secrets and variables take effect.",
+        area="agents",
+        gate=Gate.OWNER,
+        guide="secrets-and-variables",
+    )
     @audited("kobo_restart_agent")
     async def kobo_restart_agent(ctx: Context, agent: str) -> dict:
         """Restart `agent` now -- the same rolling restart the room's own
@@ -2226,7 +2210,12 @@ def register(mcp: FastMCP, app: Any) -> None:
         body = _agent_route_result(response)
         return {"agent": agent, "restarted": body.get("restarted", False)}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Ask a reviewer to allow an agent a permission on something the room is connected to.",
+        area="access",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+    )
     @audited("kobo_request_access")
     async def kobo_request_access(
         ctx: Context, agent: str, integration: str, permissions: list[str], note: str | None = None
@@ -2269,7 +2258,13 @@ def register(mcp: FastMCP, app: Any) -> None:
             session.close()
         return {"agent": agent, "requested": _room_route_result(response, agent)}
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "Set which GitHub repositories an agent may work with.",
+        area="access",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+        idempotent=True,
+    )
     @audited("kobo_set_agent_repositories")
     async def kobo_set_agent_repositories(
         ctx: Context, agent: str, repositories: list[str] | None = None, every_repository: bool = False
@@ -2316,7 +2311,12 @@ def register(mcp: FastMCP, app: Any) -> None:
             "waiting": body.get("waiting"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+    @offers.change(
+        "Have the room make an agent a Slack app, and get the link a person opens to allow it.",
+        area="slack",
+        gate=Gate.OWNER,
+        guide="slack",
+    )
     @audited("kobo_create_slack_app")
     async def kobo_create_slack_app(ctx: Context, agent: str, wake: str = "thread") -> dict:
         """Have the room make `agent` a Slack app: the Access tab's Create
@@ -2359,7 +2359,13 @@ def register(mcp: FastMCP, app: Any) -> None:
             "pull_request": body.get("pull_request"),
         }
 
-    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
+    @offers.change(
+        "Bring a Slack app the room made up to what the room asks Slack for today.",
+        area="slack",
+        gate=Gate.OWNER,
+        guide="slack",
+        idempotent=True,
+    )
     @audited("kobo_update_slack_app")
     async def kobo_update_slack_app(ctx: Context, agent: str) -> dict:
         """Bring a Slack app the room made up to what the room asks Slack
