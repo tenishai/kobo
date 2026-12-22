@@ -167,7 +167,7 @@ Every stored row shows whether the platform has actually delivered it (live, syn
 the agent yet), read off the delivery object and never off the Secret itself, and the two
 secrets the room sets for an agent are listed beside them as locked rows. A change reaches the
 agent at its next boot, so the panel has a **Restart agent** button that rolls its pods now. The
-MCP tools `kobo_list_agent_secrets`, `kobo_set_agent_secrets`, `kobo_set_agent_env` and
+MCP operations `kobo_list_agent_secrets`, `kobo_set_agent_secrets`, `kobo_set_agent_env` and
 `kobo_restart_agent` do the same four things. Destroying an agent
 now removes its stored secrets too, both the cluster objects and the paths, which closes the gap
 this section used to name.

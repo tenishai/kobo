@@ -44,6 +44,7 @@ from kobo_api.main import create_app
 from kobo_api.mcp import audit, authz, rate_limit
 from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.jwt import ACCESS_TTL_S, mint, signing_key
+from kobo_api.mcp.offer import Kind, operations_of
 from kobo_api.mcp.server import build_mcp_server
 from kobo_api.mcp.tools.write import _endpoint
 from kobo_api.model_providers import (
@@ -4164,7 +4165,7 @@ def _ctx_for(email):
 
 
 def _call_tool(mcp, tool_name, ctx, **arguments):
-    return asyncio.run(mcp._tool_manager.call_tool(tool_name, arguments, context=ctx))
+    return asyncio.run(mcp_coverage.call(mcp, tool_name, arguments, ctx))
 
 
 def _seed_learning(session_factory__mcp_tools_read, agent_name, **overrides):
@@ -4547,7 +4548,7 @@ def _ctx_for(email):
 
 
 def _call_tool(mcp, tool_name, ctx, **arguments):
-    return asyncio.run(mcp._tool_manager.call_tool(tool_name, arguments, context=ctx))
+    return asyncio.run(mcp_coverage.call(mcp, tool_name, arguments, ctx))
 
 
 def test_create_agent_happy_path_returns_name_status_and_note(
@@ -4582,15 +4583,15 @@ def test_set_agent_skills_is_marked_destructive(session_factory__mcp_tools_write
     """Wire shape: Set agent skills is marked destructive.
 
     remove deletes a whole bundle/skills/<id>/ tree from the agent's
-    repo -- this tool's own annotation must say so, distinct from the
-    module-wide `destructiveHint=False` every other write tool here
-    carries."""
+    repo -- the operation's own kind must say so, distinct from the
+    plain change most other operations here are, so it runs only through
+    the tool an assistant asks its person about first."""
     app = _app__mcp_tools_write(session_factory__mcp_tools_write, config__mcp_tools_write, groups_resolver=_resolver__mcp_tools_write(), storage=fake_storage__mcp_tools_write)
     mcp = build_mcp_server(app)
 
-    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "kobo_set_agent_skills")
+    operation = operations_of(mcp).get("kobo_set_agent_skills")
 
-    assert tool.annotations.destructiveHint is True
+    assert operation.kind is Kind.DESTRUCTIVE and operation.run_with == "kobo_change_destructive"
 
 
 def _skills_room__mcp_tools_write(session_factory, config, entries, *, github=None):
@@ -4749,16 +4750,15 @@ def test_add_agent_tool_is_marked_destructive(session_factory__mcp_tools_write, 
     A same-named upload silently REPLACES whatever `bundle/tools` file
     was already there (`kobo_api.tooling.upload_tooling_file`'s own
     "Write (or overwrite)" docstring, an unconditional `write_text`) --
-    including a live, enforced hook -- so this tool's own annotation must
-    say so, matching `kobo_set_agent_skills`'s own `destructiveHint=True`
-    rather than the module-wide `False` most other write tools carry
-    (review round 1, important 2)."""
+    including a live, enforced hook -- so this operation's own kind must
+    say so, matching `kobo_set_agent_skills`'s own rather than the plain
+    change most other operations are (review round 1, important 2)."""
     app = _app__mcp_tools_write(session_factory__mcp_tools_write, config__mcp_tools_write, groups_resolver=_resolver__mcp_tools_write(), storage=fake_storage__mcp_tools_write)
     mcp = build_mcp_server(app)
 
-    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "kobo_add_agent_tool")
+    operation = operations_of(mcp).get("kobo_add_agent_tool")
 
-    assert tool.annotations.destructiveHint is True
+    assert operation.kind is Kind.DESTRUCTIVE and operation.run_with == "kobo_change_destructive"
 
 
 def test_create_persona_without_rules_is_refused_in_plain_words(session_factory__mcp_tools_write, config__mcp_tools_write, fake_storage__mcp_tools_write):
@@ -5946,7 +5946,9 @@ def test_the_access_tab_carries_each_vendors_last_failed_lease_until_a_newer_lea
     in the last day as `{at, kind, reason}`, so the owner reads why the agent's credential
     did not resolve. Another agent's failure, one older than a day and a lease issued before
     the failure leave it standing; a lease at the vendor issued after it clears it; and the
-    service's events being away leaves every vendor without one instead of failing the tab."""
+    service's events being away leaves every vendor without one instead of failing the tab.
+    A refusal written when a gateway only listed a server's tools for the agent (a carried
+    call that names no permission) is not the agent's failure and is never shown."""
     from datetime import timedelta
 
     c, h, bab = a2a_room.client, a2a_room.headers, a2a_room.bab
@@ -5961,6 +5963,8 @@ def test_the_access_tab_carries_each_vendors_last_failed_lease_until_a_newer_lea
         {"id": 2, "at": stamp(30), "kind": "lease.refused", "actor": "asker", "detail": {**failed, "reason": "not granted"}},
         {"id": 3, "at": stamp(12), "kind": "lease.failed", "actor": "asker", "detail": failed},
         {"id": 4, "at": stamp(1), "kind": "lease.failed", "actor": "oracle", "detail": {**failed, "agent": "oracle"}},
+        {"id": 5, "at": stamp(2), "kind": "lease.refused", "actor": "asker",
+         "detail": {"agent": "asker", "integration": "aws-prod", "permissions": [], "reason": "not granted", "via": "proxy"}},
     ])
     bab._leases.append({"id": 7, "agent": "asker", "integration": "aws-prod", "permissions": ["aws_inventory_read"], "task": "before",
                         "minter": "aws", "issued_at": stamp(20), "expires_at": stamp(-40)})

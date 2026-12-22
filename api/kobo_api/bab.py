@@ -970,7 +970,12 @@ def last_failures(bab: BabClient, agent: str, vendors: list[dict], actor: str,
     vendors: a vendor's own id, or one of its accounts, an agent's GitHub set included).
     A failure is cleared by a lease at the same vendor issued after it: the agent got
     its credential since, so there is nothing to warn about. The service being away is
-    not a reason to fail the Access tab: the answer is then no failures."""
+    not a reason to fail the Access tab: the answer is then no failures.
+    One kind of event is no failure of the agent's: a refusal written for a carried call
+    (`via: proxy`) that names no permission. A tool gateway asks every MCP server it
+    fronts what it offers each time an agent lists its tools, and a permission service
+    older than the one that stopped writing that down records each ask at a vendor the
+    agent holds nothing on. The agent asked for nothing there, so the row says nothing."""
     now = now or datetime.now(UTC)
     since = now - FAILURE_WINDOW
     vendor_of: dict[str, str] = {}
@@ -989,6 +994,8 @@ def last_failures(bab: BabClient, agent: str, vendors: list[dict], actor: str,
         at = _instant(event.get("at"))
         vendor = vendor_of.get(str(detail.get("integration") or "")) or vendor_of.get(str(detail.get("vendor") or ""))
         if at is None or at < since or vendor is None:
+            continue
+        if event.get("kind") == "lease.refused" and detail.get("via") == "proxy" and not detail.get("permissions"):
             continue
         if vendor in out and out[vendor][0] >= at:
             continue

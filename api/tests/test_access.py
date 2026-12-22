@@ -1560,7 +1560,7 @@ def _ctx_for(email):
 
 
 def _call_tool(mcp, tool_name, ctx, **arguments):
-    return asyncio.run(mcp._tool_manager.call_tool(tool_name, arguments, context=ctx))
+    return asyncio.run(mcp_coverage.call(mcp, tool_name, arguments, ctx))
 
 
 def _seed_learning(session_factory__mcp_tools_read, agent_name, **overrides):
@@ -1929,7 +1929,7 @@ def _ctx_for(email):
 
 
 def _call_tool(mcp, tool_name, ctx, **arguments):
-    return asyncio.run(mcp._tool_manager.call_tool(tool_name, arguments, context=ctx))
+    return asyncio.run(mcp_coverage.call(mcp, tool_name, arguments, ctx))
 
 
 # Satisfies kobo_api.tooling's own validator: a top-level `post_draft` hook,

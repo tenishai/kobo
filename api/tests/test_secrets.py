@@ -69,6 +69,7 @@ from kobo_api.iap import ASSERTION_HEADER, IAP_ISSUER
 from kobo_api.kinds import KIND_COMPOSED, KIND_CONNECTED, RUN_MODE_HTTP
 from kobo_api.main import RESTART_FAILED, create_app
 from kobo_api.mcp import audit, rate_limit
+from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.server import build_mcp_server
 from kobo_api.models import Agent, AgentStatus, Base, MCPToolCallLog
 from kobo_api.org import load_org_config
@@ -2968,7 +2969,7 @@ def _ctx_for(email):
 
 
 def _call_tool(mcp, tool_name, ctx, **arguments):
-    return asyncio.run(mcp._tool_manager.call_tool(tool_name, arguments, context=ctx))
+    return asyncio.run(mcp_coverage.call(mcp, tool_name, arguments, ctx))
 
 
 def _last_audit_row(session_factory__mcp_tools_write) -> MCPToolCallLog:
@@ -3181,9 +3182,9 @@ def test_set_agent_env_tells_a_connected_agents_owner_it_is_an_operators(
     mcp = build_mcp_server(_secrets_app(session_factory__mcp_tools_write, config__mcp_tools_write, fake_storage__mcp_tools_write))
 
     with pytest.raises(ToolError, match="operator-only"):
-        _call_tool(mcp, "kobo_set_agent_env", _ctx_for(MEMBER_A_EMAIL), agent=SECRETS_AGENT, values={"LOG_LEVEL": "debug"})
+        _call_tool(mcp, "kobo_set_agent_env", _ctx_for(MEMBER_A_EMAIL), agent=SECRETS_AGENT, variables={"LOG_LEVEL": "debug"})
     with pytest.raises(ToolError, match="agent not found"):
-        _call_tool(mcp, "kobo_set_agent_env", _ctx_for(OWNER_B_EMAIL), agent=SECRETS_AGENT, values={"LOG_LEVEL": "debug"})
+        _call_tool(mcp, "kobo_set_agent_env", _ctx_for(OWNER_B_EMAIL), agent=SECRETS_AGENT, variables={"LOG_LEVEL": "debug"})
 
 
 def test_an_operator_moves_a_connected_agent_between_groups(
