@@ -123,6 +123,26 @@ serve the connection: a room that names no such gateway is refused before
 Wiz is asked anything. It needs the permission service, at a version that
 knows Wiz.
 
+Azure (`azure_parent`, `azure_subscription`) is the third cloud, in the shape
+Google Cloud has and with no secret anywhere. An admin registers an app in
+Microsoft Entra, adds a federated credential that trusts the permission
+service's identity (`GET /identity/azure` answers the issuer, the subject and
+the audience to type; `azure_setup` shows them) and assigns it Reader on a
+management group or on one subscription. The service signs in as the app and
+reads what was named before anything is written (`POST /probe/azure`), and a
+refusal is the connect's, in the service's own sentence. A management group
+is the organization shape (`CLOUD_TREES`, the one Google Cloud's folder or
+organization has): a row with no ceiling, whose subscriptions an admin picks
+under Check subscriptions (`register_accounts`, `connect_accounts`); one
+subscription is a row with the read ceiling. The row keeps the tenant ID, the
+application (client) ID and the management group or subscription, none of
+them a secret. The service's own tools make every call, so nothing is leased
+to a gateway and no target is the connection's own: the target follows the
+service's card (`_reconcile_service_targets`), on the gateway that reaches
+servers through the service, and a room that names no such gateway is refused
+before Azure is asked anything. A row an earlier version saved as
+`azure_federated` still lists, and is removed before Azure is added again.
+
 A room that names a second tool gateway (`kobo_api.gateway_pair`) serves from
 it every MCP server the permission service carries: the service adds the
 connection's credential to each call, so that gateway holds none.
@@ -137,7 +157,7 @@ back, so a connection made before that is handed over when it is saved again.
 A room that names only that second gateway (`gateway_credentials_on` is
 false) has nothing to serve a connection whose credential only the first
 gateway reads: a plain token for a vendor the room has no kind of its own
-for, a key pair, an Azure app registration (`gateway_holds`). A connect of one is refused before anything
+for, a key pair (`gateway_holds`). A connect of one is refused before anything
 is stored, with what to do in its place, and the Integrations page is told
 not to offer them.
 
@@ -300,7 +320,14 @@ AUTH_KINDS = {
     # a folder or organization whose readable projects then connect under it.
     "gcp_identity": "a Google Cloud project the permission service's identity is granted on",
     "gcp_parent": "a Google Cloud organization (or folder): the projects under it the identity can read connect under it, and it may name the Vertex AI project",
-    "azure_federated": "an app registration federated to the gateway's identity",
+    # Azure (2026-12-22): an app registration whose federated credential trusts the permission
+    # service's identity, assigned Reader on a management group, whose subscriptions are then
+    # picked under it, or on one subscription. No secret anywhere.
+    "azure_parent": "an Azure management group: the subscriptions under it are picked and connect under it",
+    "azure_subscription": "an Azure subscription the permission service reads as an app registration that trusts its identity",
+    # The kind an earlier version saved Azure with: a row of it still lists, and a new
+    # connection is one of the two above.
+    "azure_federated": "an Azure app registration as an earlier version saved it",
     # Datadog through the permission service (kobo#322): the room holds the service
     # account's API key and a management application key (scoped to
     # service_account_write) for the service, which mints a scoped key per agent.
@@ -440,7 +467,6 @@ GATEWAY_LIVE = "live"
 _AWS_ACCOUNT_ID = re.compile(r"^\d{12}$")
 _AWS_ROLE_ARN = re.compile(r"^arn:aws:iam::\d{12}:role/[\w+=,.@/-]+$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_GUID = re.compile(r"^[0-9a-fA-F-]{32,36}$")
 GCP_AUTH = "gcp_identity"
 GCP_PARENT_AUTH = "gcp_parent"
 GCP_AUTHS = frozenset({GCP_AUTH, GCP_PARENT_AUTH})
@@ -476,10 +502,23 @@ GWORKSPACE_PATTERN_KEY = "address_pattern"
 FASTLY_AUTH = "fastly_token"
 FASTLY_VENDOR = "fastly"
 FASTLY_API = "https://api.fastly.com"
+# Azure: the vendor, the two kinds (one subscription; a management group, the parent shape
+# Google Cloud has), the kind an earlier version saved, and what its ids look like. A tenant,
+# an application (client) and a subscription are each a GUID; a management group's ID is at
+# most 90 letters, digits and - _ ( ) . with no / in it, the shape the permission service holds
+# it to as well.
+AZURE_VENDOR = "azure"
+AZURE_AUTH = "azure_subscription"
+AZURE_PARENT_AUTH = "azure_parent"
+AZURE_AUTHS = frozenset({AZURE_AUTH, AZURE_PARENT_AUTH})
+AZURE_LEGACY_AUTH = "azure_federated"
+_AZURE_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_AZURE_GROUP = re.compile(r"^[A-Za-z0-9_()-]([A-Za-z0-9_().-]{0,88}[A-Za-z0-9_()-])?$")
+AZURE_ID_EXAMPLE = "00000000-0000-0000-0000-000000000000"
 # Kinds served from tools and not from a target of the connection's own: a handler built
 # into the first gateway, or a toolset the permission service serves, whose target follows
 # the service's card. A connect writes no target for one and a disconnect removes none.
-HANDLER_AUTHS = frozenset({OKTA_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH})
+HANDLER_AUTHS = frozenset({OKTA_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH}) | AZURE_AUTHS
 # Kinds whose stored credential no gateway reads: the permission service is handed it and
 # makes every call. Nothing of theirs is synced to a gateway's namespace, so nothing is
 # unsynced either.
@@ -612,13 +651,13 @@ def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
 def gateway_holds(vendor: str, auth: str) -> bool:
     """Whether a connection of this kind is one whose credential only the
     first tool gateway reads, from the copy the secrets service syncs to it:
-    a vendor's plain token, a named key pair, an Azure app registration.
+    a vendor's plain token, a named key pair.
     Atlassian's token is not one: the permission service keeps a service
     account's key (`_keep_credential`). Nor is a vendor with a kind of its own
-    that the permission service serves or carries (Okta, Fastly, Wiz): only
-    the plain `token` kind is, whatever vendor it names, and a key pair made
-    the way an earlier version connected Wiz."""
-    return auth in ("api_keys", "azure_federated") or (auth == "token" and vendor != ATLASSIAN_VENDOR)
+    that the permission service serves or carries (Okta, Fastly, Wiz, Azure):
+    only the plain `token` kind is, whatever vendor it names, and a key pair
+    made the way an earlier version connected Wiz."""
+    return auth == "api_keys" or (auth == "token" and vendor != ATLASSIAN_VENDOR)
 
 
 def gateway_credentials_on(config: Config) -> bool:
@@ -633,6 +672,9 @@ def gateway_credentials_on(config: Config) -> bool:
     return first_gateway_on(config) or not tool_gateway_on(config)
 
 
+# What a connect of the kind an earlier version saved Azure with is told.
+AZURE_MOVED = ("Azure connects through the permission service now: add Azure under Add integration, with the directory "
+               "(tenant) ID, the application (client) ID and a management group or a subscription. Nothing was saved.")
 # What a connect of a `gateway_holds` kind is told in a room where nothing could serve it.
 NOTHING_SERVES = ("This room cannot serve a connection of this kind yet, so no agent could use {name} through it and "
                   "nothing was saved. If {name} has an MCP server, it can be connected as one: choose MCP server under "
@@ -691,10 +733,19 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
         location = identity.get("models_location", "").strip()
         if provider and location and not _GCP_LOCATION.match(location):
             raise ConnectRefused(f"{location!r} is not a Vertex AI location; global, or a region such as us-east5")
-    if auth == "azure_federated" and not (
-        _GUID.match(identity.get("client_id", "").strip()) and _GUID.match(identity.get("tenant_id", "").strip())
-    ):
-        raise ConnectRefused("Azure needs the app registration's client ID and tenant ID")
+    if auth == AZURE_LEGACY_AUTH:
+        raise ConnectRefused(AZURE_MOVED)
+    if auth in AZURE_AUTHS:
+        if not _AZURE_ID.match(identity.get("tenant_id", "").strip()):
+            raise ConnectRefused(f"Azure needs the directory (tenant) ID, an ID such as {AZURE_ID_EXAMPLE}")
+        if not _AZURE_ID.match(identity.get("client_id", "").strip()):
+            raise ConnectRefused("Azure needs the application (client) ID of the app registration, "
+                                 f"an ID such as {AZURE_ID_EXAMPLE}")
+    if auth == AZURE_PARENT_AUTH and not _AZURE_GROUP.match(identity.get("parent_resource", "").strip()):
+        raise ConnectRefused("an Azure management group is named by its ID: at most 90 letters, digits and - _ ( ) . "
+                             "(its ID, not its display name)")
+    if auth == AZURE_AUTH and not _AZURE_ID.match(identity.get("subscription", "").strip()):
+        raise ConnectRefused(f"Azure needs the subscription ID, an ID such as {AZURE_ID_EXAMPLE} (not the subscription's name)")
     if auth == DATADOG_AUTH:
         if not identity.get("service_account_id", "").strip():
             raise ConnectRefused("Datadog needs the id of the service account the room mints keys from")
@@ -2550,12 +2601,42 @@ def _connect_datadog(
     return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=waiting, actor=actor, label="Datadog\'s MCP server")
 
 
-_PARENT_LABEL = {"aws": "AWS organizations", "gcp": "Google Cloud folders or organizations"}
+_PARENT_LABEL = {"aws": "AWS organizations", "gcp": "Google Cloud folders or organizations",
+                 "azure": "Azure management groups"}
+
+
+@dataclass(frozen=True)
+class CloudTree:
+    """A cloud whose identity is granted once on a parent, and whose units under the
+    parent an admin picks: Google Cloud's projects under a folder or organization,
+    Azure's subscriptions under a management group. The permission service lists the
+    whole tree down (`register_accounts`), and each picked unit is read once and then
+    held under the parent (`connect_accounts`). `key` is what names a unit in the
+    service's spec and in the row's; `auth` is the kind a picked unit is saved with;
+    `reader` is who reads it there."""
+
+    vendor: str
+    auth: str
+    noun: str
+    parent_noun: str
+    key: str
+    unit_id: re.Pattern
+    not_an_id: str
+    reader: str
+
+
+CLOUD_TREES = {
+    "gcp": CloudTree("gcp", GCP_AUTH, "project", "folder or organization", "project", _GCP_PROJECT,
+                     "not a Google Cloud project id", "the identity"),
+    AZURE_VENDOR: CloudTree(AZURE_VENDOR, AZURE_AUTH, "subscription", "management group", "subscription", _AZURE_ID,
+                            "not an Azure subscription ID", "the app registration"),
+}
 
 
 def _org_or_refused(bab, parent: str, actor: str, vendor: str | None = "aws") -> dict:
-    """The connected organization (AWS) or folder or organization (Google Cloud) an
-    account or project hangs under. `vendor=None` takes whichever vendor's it is."""
+    """The connected organization (AWS), folder or organization (Google Cloud) or
+    management group (Azure) an account, project or subscription hangs under.
+    `vendor=None` takes whichever vendor's it is."""
     for i in bab.integrations(actor):
         if i["integration"] == parent and i.get("kind") == "org" and (vendor is None or i.get("vendor") == vendor):
             return i
@@ -2903,6 +2984,133 @@ def _connect_gcp(
         return row
     detail += ("; connected in the permission service for its models alone, no agent is offered it" if models_only
                else "; connected in the permission service, agents may ask for its read permissions")
+    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
+    return row
+
+
+# What an Azure connect is told in front of a permission service from before it signed in to Azure.
+AZURE_NEEDS_NEWER = "this room's permission service does not connect Azure yet; it needs a newer version first"
+# And in a room where no gateway reaches the tools the permission service serves itself.
+AZURE_NEEDS_TOOLS = ("Azure is read through the permission service's own tools, and this room's tool gateway does not "
+                     "reach those yet, so no agent could use the connection and nothing was saved.")
+
+
+def _older_service(exc: ClientError) -> bool:
+    """Whether the permission service answered that it has nothing for the vendor asked about."""
+    return getattr(exc, "status", None) == 501
+
+
+def azure_setup(clients: Clients | None, *, actor: str = "operator@room", mode: str = cloud_access.AZURE_PARENT_MODE,
+                target: str = "") -> dict[str, Any]:
+    """Everything the Connect Azure page shows: the three values an admin types into the
+    app registration's federated credential (the issuer, the subject and the audience the
+    permission service signs in with, read from it now and never written down here), the
+    role to assign, and the same steps as `az` commands. `mode` is `parent` (a management
+    group, whose subscriptions are picked under it; the default) or `subscription` (one);
+    `target` is the ID typed so far, so the commands read whole. A room with no identity
+    to show says why in `identity_note`."""
+    bab = _bab(clients)
+    mode = (cloud_access.AZURE_SUBSCRIPTION_MODE if mode == cloud_access.AZURE_SUBSCRIPTION_MODE
+            else cloud_access.AZURE_PARENT_MODE)
+    identity: dict[str, str] | None = None
+    identity_note: str | None = None
+    if bab is None:
+        identity_note = "Azure connects through the permission service; turn Access on first"
+    else:
+        try:
+            got = bab.identity(AZURE_VENDOR, actor)
+            identity = {key: str(got.get(key) or "") for key in ("issuer", "subject", "audience")}
+            if not all(identity.values()):
+                identity, identity_note = None, "the permission service did not say who it signs in to Azure as"
+        except ClientError as exc:
+            identity_note = AZURE_NEEDS_NEWER if _older_service(exc) else str(exc)
+    shown = identity or {}
+    return {
+        "mode": mode,
+        "identity": identity,
+        "identity_note": identity_note,
+        "role": cloud_access.AZURE_ROLE,
+        "target": target,
+        "scope": cloud_access.azure_scope(target, mode),
+        "az": cloud_access.azure_cli_snippet(shown.get("issuer", ""), shown.get("subject", ""), shown.get("audience", ""),
+                                             target, mode),
+        "checked": bab is not None,
+    }
+
+
+def _connect_azure(
+    session: Session, clients: Clients | None, config: Config, bab, *, name: str, trust: str, actor: str, auth: str,
+    identity: dict[str, str],
+) -> AdminIntegration:
+    """Azure through the permission service, in Google Cloud's shape and with no secret:
+    the service signs in to Microsoft Entra as the app registration (its federated
+    credential trusts the service's identity) and reads the management group or the
+    subscription, and nothing is written until it does. A management group is the parent
+    shape: no ceiling of its own, and its subscriptions are picked under it
+    (`connect_accounts`). One subscription is held with the read ceiling. Read only,
+    whatever was asked. The service's own tools make every call, so the gateway learns
+    nothing from the connect: the target follows the service's card."""
+    if bab is None:
+        raise ConnectRefused("Azure connects through the permission service, which signs in as the app registration and "
+                             "decides what each agent may read; turn Access on first")
+    if not tool_gateway_on(config):
+        # The token the service gets for the app registration never leaves it: only a
+        # gateway that reaches the service's own tools could put Azure in front of an agent.
+        raise ConnectRefused(AZURE_NEEDS_TOOLS)
+    earlier = next((r for r in admin_store.list_integrations(session)
+                    if (r.spec or {}).get("auth") == AZURE_LEGACY_AUTH), None)
+    if earlier is not None:
+        # A row of the earlier kind has a gateway target and a row in the service of its
+        # own, which only its Remove takes back.
+        raise ConnectRefused(f"{earlier.name} is connected here the way an earlier version did it; remove that "
+                             "connection first, then add Azure again")
+    row_id = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:64]
+    held = session.get(AdminIntegration, row_id) if row_id else None
+    if held is not None and held.vendor != AZURE_VENDOR:
+        raise ConnectRefused(f"{held.name} is already the name of another connection here; give this one a name of its own")
+    try:
+        known = any(v.get("vendor") == AZURE_VENDOR for v in bab.vendors(actor))
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was connected") from exc
+    if not known:
+        raise ConnectRefused(AZURE_NEEDS_NEWER)
+    app = {"tenant_id": identity["tenant_id"], "client_id": identity["client_id"]}
+    group = identity.get("parent_resource", "") if auth == AZURE_PARENT_AUTH else ""
+    asked = {"parent": group} if group else {"subscription": identity["subscription"]}
+    what = f"the management group {group}" if group else f"the subscription {identity['subscription']}"
+    try:
+        probe = bab.probe(AZURE_VENDOR, actor, what=what, **app, **asked)
+    except ClientError as exc:
+        if _older_service(exc):
+            raise ConnectRefused(AZURE_NEEDS_NEWER) from exc
+        raise ConnectRefused(f"{exc}; nothing was connected") from exc
+    base_spec: dict[str, Any] = {
+        "address": "", "trust": trust if trust in ("trusted", "untrusted") else "untrusted", "auth": auth, "secret_keys": [],
+    }
+    signed_in = f"Azure agreed: the permission service signed in as app registration {app['client_id']}"
+    if group:
+        spec = {**base_spec, "kind": "org", "parent_resource": group, "identity": {**app, "parent_resource": group}}
+        for_service: dict[str, Any] = {**app, "parent_resource": group, "name": name}
+        ceiling: list[str] = []  # nothing is granted on a management group; its subscriptions carry the ceilings
+        found = int(probe.get("subscriptions") or 0)
+        detail = (f"{signed_in} and read management group {group}; {found} subscription(s) under it: "
+                  "pick the ones to connect under Check subscriptions")
+    else:
+        # The ID as Azure writes it, so the service's listing and the row agree on one spelling.
+        subscription = str(probe.get("subscription") or identity["subscription"])
+        spec = {**base_spec, "kind": "account", "subscription": subscription, "identity": {**app, "subscription": subscription}}
+        for_service = {**app, "subscription": subscription, "name": name}
+        ceiling = bab_mod.read_permissions(bab, AZURE_VENDOR, actor)
+        detail = (f"{signed_in} and read subscription {probe.get('name') or subscription}; connected in the permission "
+                  "service, agents may ask for its read permissions")
+    row = admin_store.put_integration(session, vendor=AZURE_VENDOR, name=name, base_access="read", spec=spec,
+                                      credential_ref=None, actor=actor, integration_id=row_id or None)
+    try:
+        bab.put_integration(row.id, AZURE_VENDOR, for_service, ceiling, actor)
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{signed_in}; the permission service refused: {exc}")
+        return row
     admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
     return row
 
@@ -3584,6 +3792,9 @@ def _connect(
                            trust=trust, actor=actor, auth=auth, identity=identity)
         _fill_models_gateway(session, clients, config, row)
         return row
+    if auth in AZURE_AUTHS:
+        return _connect_azure(session, clients, config, bab, name=name, trust=trust, actor=actor, auth=auth,
+                              identity=identity)
     if auth == SELF_HOSTED_AUTH:
         row = _connect_self_hosted(session, clients, config, vendor=vendor, name=name, base_access=base_access,
                                    trust=trust, actor=actor, identity=identity, secrets=secrets)
@@ -3898,13 +4109,16 @@ def register_accounts(session: Session, clients: Clients | None, config: Config,
     role (probed through the hub with the organization's one external id) and connect
     the ones that do: a row here and an account under the organization there, with the
     read ceiling. Accounts without the role are reported, not created. Safe to run again:
-    connected accounts are left alone."""
+    connected accounts are left alone. A parent whose units are picked (`CLOUD_TREES`:
+    a Google Cloud folder or organization, an Azure management group) is listed and
+    nothing under it is connected here (`_list_units`)."""
     bab = _bab(clients)
     if bab is None:
         raise ConnectRefused("checking an organization\'s accounts needs the permission service")
     org = _org_or_refused(bab, org_id, actor, vendor=None)
-    if org.get("vendor") == "gcp":
-        return _register_projects(session, bab, org_id=org_id, actor=actor)
+    tree = CLOUD_TREES.get(str(org.get("vendor")))
+    if tree is not None:
+        return _list_units(bab, tree, org_id=org_id, actor=actor)
     # An organization connected before external ids were per organization has none in
     # the permission service; give it its id now (the same derivation the set-up page
     # shows), so discover can probe its accounts. Its spoke rows keep their own ids.
@@ -3947,19 +4161,20 @@ def register_accounts(session: Session, clients: Clients | None, config: Config,
     return out
 
 
-def _register_projects(session: Session, bab, *, org_id: str, actor: str) -> dict[str, Any]:
-    """The Google Cloud half of `register_accounts` (kobo#390, picked since 2026-11-09): the
-    permission service lists every project under the folder or organization, the whole tree
-    down, and says which its identity can read. Nothing connects here: the list is what the
-    admin picks from (`connect_projects`), so a folder of a hundred projects does not become a
-    hundred rows. The AWS-shaped keys stay for the pane: `already` holds the connected ones,
-    `without_role` the ones the identity cannot read yet, `connected` is empty."""
+def _list_units(bab, tree: CloudTree, *, org_id: str, actor: str) -> dict[str, Any]:
+    """The picked half of `register_accounts` (kobo#390, picked since 2026-11-09): the
+    permission service lists every project under the folder or organization, or every
+    subscription under the management group, the whole tree down, and says which it can
+    read. Nothing connects here: the list is what the admin picks from
+    (`connect_accounts`), so a parent of a hundred units does not become a hundred rows.
+    The AWS-shaped keys stay for the pane: `already` holds the connected ones,
+    `without_role` the ones that cannot be read yet, `connected` is empty."""
     found = bab.discover_accounts(org_id, actor)
     out: dict[str, Any] = {"organization": org_id, "parent": found.get("parent") or found.get("parent_resource"),
                            "connected": [], "already": [], "without_role": [], "accounts": []}
     for a in found.get("accounts", []):
-        project = str(a.get("project") or a["id"])
-        entry = {"id": project, "name": a.get("name") or project, "integration": a.get("integration"),
+        unit = str(a.get(tree.key) or a["id"])
+        entry = {"id": unit, "name": a.get("name") or unit, "integration": a.get("integration"),
                  "reason": a.get("reason"), "connected": bool(a.get("connected")), "reachable": a.get("reachable"),
                  "project_number": str(a.get("project_number") or ""), "folder_path": list(a.get("folder_path") or [])}
         out["accounts"].append(entry)
@@ -3970,38 +4185,53 @@ def _register_projects(session: Session, bab, *, org_id: str, actor: str) -> dic
     return out
 
 
-PROJECTS_PER_CONNECT = 50
+UNITS_PER_CONNECT = 50
 
 
-def connect_projects(session: Session, clients: Clients | None, *, org_id: str, actor: str,
-                     projects: list[str]) -> dict[str, Any]:
-    """Connect the projects an admin picked under a Google Cloud folder or organization
-    (2026-11-09): each must sit under the parent (the permission service's listing says
-    where), is read once with the service's identity before anything is written, and then
-    is held there with the read ceiling and here as a row whose id IS the project id (the
-    gateway's handler leases by that id). A project already connected is left alone; one
-    the identity cannot read, or one not under the parent, is reported, not written."""
+def connect_accounts(session: Session, clients: Clients | None, *, org_id: str, actor: str,
+                     accounts: list[str]) -> dict[str, Any]:
+    """Connect the units an admin picked under a parent (2026-11-09; `CLOUD_TREES`): the
+    projects under a Google Cloud folder or organization, the subscriptions under an
+    Azure management group. Each must sit under the parent (the permission service's
+    listing says where), is read once by the service before anything is written, and
+    then is held there with the read ceiling and here as a row under the parent. A
+    project's row id IS the project id (the gateway's handler leases by that id); a
+    subscription's is its name in the room's spelling, since Azure's tools take either
+    the name or the ID. A unit already connected is left alone; one that cannot be read,
+    or one not under the parent, is reported, not written."""
     bab = _bab(clients)
     if bab is None:
-        raise ConnectRefused("connecting a folder's projects needs the permission service")
-    _org_or_refused(bab, org_id, actor, vendor="gcp")
+        raise ConnectRefused("connecting what is under a parent needs the permission service")
+    org = _org_or_refused(bab, org_id, actor, vendor=None)
+    tree = CLOUD_TREES.get(str(org.get("vendor")))
+    if tree is None:
+        raise ConnectRefused(f"{org_id!r} is not a Google Cloud folder or organization or an Azure management group; "
+                             "an AWS organization's accounts connect under Check accounts")
     wanted: list[str] = []
-    for raw in projects:
-        pid = str(raw or "").strip()
-        if pid and pid not in wanted:
-            wanted.append(pid)
+    for raw in accounts:
+        unit = str(raw or "").strip()
+        if unit and unit not in wanted:
+            wanted.append(unit)
     if not wanted:
-        raise ConnectRefused("pick at least one project")
-    if len(wanted) > PROJECTS_PER_CONNECT:
-        raise ConnectRefused(f"pick at most {PROJECTS_PER_CONNECT} projects at a time")
-    under = {str(a.get("project") or a["id"]): a for a in bab.org_accounts(org_id, actor)}
+        raise ConnectRefused(f"pick at least one {tree.noun}")
+    if len(wanted) > UNITS_PER_CONNECT:
+        raise ConnectRefused(f"pick at most {UNITS_PER_CONNECT} {tree.noun}s at a time")
+    azure = tree.vendor == AZURE_VENDOR
+    # A subscription ID reads the same in either case; a project id is lowercase already.
+    under = {str(a.get(tree.key) or a["id"]).lower(): a for a in bab.org_accounts(org_id, actor)}
+    app: dict[str, str] = {}
+    if azure:
+        # A subscription signs in as its management group's app registration.
+        kept = dict((getattr(session.get(AdminIntegration, org_id), "spec", None) or {}).get("identity") or {})
+        app = {key: str(org.get(key) or kept.get(key) or "") for key in ("tenant_id", "client_id")}
+    taken = {r.id for r in admin_store.list_integrations(session)} | {i["integration"] for i in bab.integrations(actor)}
     out: dict[str, Any] = {"organization": org_id, "connected": [], "already": [], "refused": []}
     ceiling: list[str] | None = None
-    for pid in wanted:
-        listed = under.get(pid)
-        entry = {"id": pid, "name": (listed or {}).get("name") or pid, "integration": (listed or {}).get("integration"), "reason": None}
-        if not _GCP_PROJECT.match(pid):
-            entry["reason"] = "not a Google Cloud project id"
+    for unit in wanted:
+        listed = under.get(unit.lower())
+        entry = {"id": unit, "name": (listed or {}).get("name") or unit, "integration": (listed or {}).get("integration"), "reason": None}
+        if not tree.unit_id.match(unit):
+            entry["reason"] = tree.not_an_id
             out["refused"].append(entry)
             continue
         if listed is None:
@@ -4011,28 +4241,38 @@ def connect_projects(session: Session, clients: Clients | None, *, org_id: str, 
         if listed.get("connected"):
             out["already"].append(entry)
             continue
+        unit = entry["id"] = str(listed.get(tree.key) or listed["id"])
         try:
-            probe = bab.probe("gcp", actor, what=f"the project {pid}", project=pid)
+            probe = bab.probe(tree.vendor, actor, what=f"the {tree.noun} {unit}", **app, **{tree.key: unit})
         except ClientError as exc:
             entry["reason"] = str(exc)
             out["refused"].append(entry)
             continue
         if ceiling is None:
-            ceiling = bab_mod.read_permissions(bab, "gcp", actor)
+            ceiling = bab_mod.read_permissions(bab, tree.vendor, actor)
         name = str(entry["name"])
-        bab.put_integration(pid, "gcp", {"project": pid, "service_account": None, "name": name}, ceiling, actor, parent=org_id)
-        spec: dict[str, Any] = {"address": "", "trust": "untrusted", "auth": GCP_AUTH, "kind": "account", "parent": org_id,
-                                "project": pid, "identity": {"parent": org_id, "project": pid}, "secret_keys": [],
+        spec: dict[str, Any] = {"address": "", "trust": "untrusted", "auth": tree.auth, "kind": "account", "parent": org_id,
+                                tree.key: unit, "identity": {"parent": org_id, tree.key: unit}, "secret_keys": [],
                                 "folder_path": list(listed.get("folder_path") or [])}
-        number = str(probe.get("project_number") or listed.get("project_number") or "")
-        if number:
-            spec["project_number"] = number
+        if azure:
+            base = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]", "-", name.lower())).strip("-")[:60] or unit
+            row_id = base if base not in taken else f"{base}-{unit[:8]}"
+            for_service: dict[str, Any] = {tree.key: unit, "name": name}
+        else:
+            row_id = unit
+            for_service = {tree.key: unit, "service_account": None, "name": name}
+            number = str(probe.get("project_number") or listed.get("project_number") or "")
+            if number:
+                spec["project_number"] = number
+        taken.add(row_id)
+        bab.put_integration(row_id, tree.vendor, for_service, ceiling, actor, parent=org_id)
         row = admin_store.put_integration(
-            session, vendor="gcp", name=name, base_access="read", spec=spec, credential_ref=None, actor=actor, integration_id=pid,
+            session, vendor=tree.vendor, name=name, base_access="read", spec=spec, credential_ref=None, actor=actor,
+            integration_id=row_id,
         )
         admin_store.set_integration_state(
             session, row.id, state=admin_store.STATE_APPLIED,
-            detail="picked under its folder or organization: the identity can read the project; connected in the "
+            detail=f"picked under its {tree.parent_noun}: {tree.reader} can read the {tree.noun}; connected in the "
                    "permission service, agents may ask for its read permissions")
         entry["integration"] = row.id
         out["connected"].append(entry)

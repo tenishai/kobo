@@ -376,12 +376,13 @@ describe("AdminPanel", () => {
     expect(await screen.findByRole("heading", { name: "Add an integration" })).toBeTruthy();
     // The catalog is this room's vendors, one line each; Slack is one of them and GitHub,
     // already connected, is not offered twice.
-    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Azure", "Okta", "Slack"]) {
+    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Okta", "Slack"]) {
       expect(screen.getByText(vendor)).toBeTruthy();
     }
-    // Fastly and Wiz need the permission service, which this room has off.
+    // Fastly, Wiz and Azure need the permission service, which this room has off.
     expect(screen.queryByRole("button", { name: "Add Fastly" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add Wiz" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Azure" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add GitHub" })).toBeNull();
     expect(screen.queryByText("PagerDuty")).toBeNull();
     // AWS is its own sheet: what agents may read, the role three ways, paste the ARN. No key anywhere.
@@ -422,8 +423,12 @@ describe("AdminPanel", () => {
     for (const vendor of ["Azure", "Wiz", "Fastly"]) {
       expect(screen.queryByRole("button", { name: `Add ${vendor}` })).toBeNull();
     }
+    // No vendor on the list is a kind only a gateway holds any more: Azure was the last, and
+    // it is offered wherever the permission service is on and not without it.
     expect(catalogFor(true, false).filter(gatewayHolds)).toEqual([]);
-    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure"]);
+    expect(catalogFor(true).filter(gatewayHolds)).toEqual([]);
+    expect(catalogFor(true, false).find((c) => c.id === "azure")?.auth).toBe("azure_parent");
+    expect(catalogFor(false).some((c) => c.id === "azure")).toBe(false);
     expect(catalogFor(false, false).some((c) => c.id === "datadog")).toBe(false);
     // Fastly is a kind the permission service serves: offered wherever that service is on,
     // whichever tool gateway the room names, and not without it. The entry a row of the
@@ -476,6 +481,121 @@ describe("AdminPanel", () => {
       vendor: "wiz", name: "Wiz", auth: "wiz_service_account", base_access: "read",
       identity: { client_id: "wiz-client-1", data_center: "us17" }, secrets: { CLIENT_SECRET: "wiz-secret" },
     });
+  });
+
+  const AZURE_SETUP = {
+    mode: "parent",
+    identity: { issuer: "https://accounts.google.com", subject: "102000000000000000000", audience: "api://AzureADTokenExchange" },
+    identity_note: null, role: "Reader", target: "", scope: "/providers/Microsoft.Management/managementGroups/<management-group-id>",
+    az: "az ad app federated-credential create --id \"$APP_ID\"\naz role assignment create --role Reader", checked: true,
+  };
+  const AZURE_ROOM = {
+    "/api/whoami": ADMIN_WHOAMI,
+    "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+    "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+    "/api/admin/integrations/azure/setup": AZURE_SETUP,
+  };
+  const TENANT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const CLIENT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const SUBSCRIPTION = "22222222-2222-4222-8222-222222222222";
+
+  it("Azure opens on the management group: the three values to copy, the steps, no secret, then the subscriptions to pick", async () => {
+    vi.unstubAllGlobals();
+    const GROUP = {
+      id: "example-azure", vendor: "azure", name: "example-azure", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "azure_parent", kind: "org", parent_resource: "example-platform", identity: {} }, created_by: "k", created_at: "", updated_at: "",
+    };
+    stubFetch({
+      ...AZURE_ROOM,
+      "/api/admin/integrations/example-azure/accounts/check": { organization: "example-azure", parent: "example-platform", connected: [], already: [], without_role: [], accounts: [] },
+      // One answer for the list and for the connect: the stub tells no method apart.
+      "/api/admin/integrations": { integrations: [], gateway_credentials: false, ...GROUP },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Azure" }));
+    expect(await screen.findByRole("heading", { name: "Connect Azure" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: /A management group/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("radio", { name: /A subscription/ }).getAttribute("aria-checked")).toBe("false");
+    // The federated credential's three values, each with its own copy control.
+    expect(await screen.findByText("https://accounts.google.com")).toBeTruthy();
+    expect(screen.getByText("102000000000000000000")).toBeTruthy();
+    expect(screen.getByText("api://AzureADTokenExchange")).toBeTruthy();
+    for (const value of ["issuer", "subject identifier", "audience"]) {
+      expect(screen.getByRole("button", { name: `Copy the ${value}` })).toBeTruthy();
+    }
+    const steps = [...document.querySelectorAll("#integration-form ol li")].map((li) => li.textContent ?? "").join(" ");
+    for (const said of ["single tenant, no client secret", "Federated credentials, Add credential", "Other issuer",
+      "On the management group, open Access control (IAM)", "Choose Reader", "Wait a few minutes"]) {
+      expect(steps).toContain(said);
+    }
+    expect(screen.getByText(/A new federated credential can take a few minutes to work/)).toBeTruthy();
+    expect(document.querySelector("#integration-form")?.textContent).not.toContain("\u2014");
+    expect(document.querySelector("#integration-form input[type=password]")).toBeNull();
+    // The same steps as commands.
+    await fireEvent.click(screen.getByRole("radio", { name: /az CLI/ }));
+    expect(screen.getByText(/az ad app federated-credential create/)).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Name for this connection"), { target: { value: "example-azure" } });
+    await fireEvent.input(screen.getByLabelText("Directory (tenant) ID"), { target: { value: TENANT } });
+    await fireEvent.input(screen.getByLabelText("Application (client) ID"), { target: { value: CLIENT } });
+    await fireEvent.input(screen.getByLabelText("Management group ID"), { target: { value: "example-platform" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    const body = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(body).toMatchObject({ vendor: "azure", name: "example-azure", auth: "azure_parent", base_access: "read", secrets: {} });
+    expect(body.identity).toEqual({ tenant_id: TENANT, client_id: CLIENT, parent_resource: "example-platform" });
+    // The commands were asked for with the management group once its ID read whole.
+    const setupCalls = vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((u) => u.includes("/azure/setup"));
+    expect(setupCalls.some((u) => u.includes("mode=parent") && u.includes("target=example-platform"))).toBe(true);
+    // Nothing under it connects by itself: the list of its subscriptions opens.
+    expect(await screen.findByRole("heading", { name: "Subscriptions under example-azure" })).toBeTruthy();
+  });
+
+  it("Azure as one subscription sends the subscription, and a management group row lists its subscriptions under it", async () => {
+    vi.unstubAllGlobals();
+    const row = (id: string, spec: Record<string, unknown>) => ({
+      id, vendor: "azure", name: id, base_access: "read", state: "applied", state_detail: null, credential_ref: null, spec,
+      created_by: "k", created_at: "2026-12-22T01:00:00", updated_at: "2026-12-22T01:00:00",
+    });
+    stubFetch({
+      ...AZURE_ROOM,
+      "/api/admin/integrations": {
+        gateway_credentials: false,
+        integrations: [
+          row("example-azure", { auth: "azure_parent", kind: "org", parent_resource: "example-platform", identity: {} }),
+          row("example-prod", { auth: "azure_subscription", kind: "account", parent: "example-azure", subscription: SUBSCRIPTION, identity: {} }),
+          // A row an earlier version saved still shows, as a connection.
+          row("azure", { auth: "azure_federated", identity: { client_id: CLIENT, tenant_id: TENANT } }),
+        ],
+      },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    expect(await screen.findByText("example-prod")).toBeTruthy();
+    expect(screen.getByText("management group")).toBeTruthy();
+    expect(screen.getByText("subscription")).toBeTruthy();
+    expect(screen.getByText("connection")).toBeTruthy();
+    expect(screen.getByText("example-platform")).toBeTruthy();
+    expect(screen.getByText(SUBSCRIPTION)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check subscriptions" })).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Azure" }));
+    await screen.findByText("https://accounts.google.com");
+    await fireEvent.click(screen.getByRole("radio", { name: /A subscription/ }));
+    expect(screen.queryByLabelText("Management group ID")).toBeNull();
+    expect([...document.querySelectorAll("#integration-form ol li")].some((li) => (li.textContent ?? "").includes("On the subscription, open Access control (IAM)"))).toBe(true);
+    await fireEvent.input(screen.getByLabelText("Name for this connection"), { target: { value: "example-solo" } });
+    await fireEvent.input(screen.getByLabelText("Directory (tenant) ID"), { target: { value: TENANT } });
+    await fireEvent.input(screen.getByLabelText("Application (client) ID"), { target: { value: CLIENT } });
+    await fireEvent.input(screen.getByLabelText("Subscription ID"), { target: { value: SUBSCRIPTION } });
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    const body = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(body.auth).toBe("azure_subscription");
+    expect(body.identity).toEqual({ tenant_id: TENANT, client_id: CLIENT, subscription: SUBSCRIPTION });
   });
 
   it("Fastly asks for the API token alone and says how to make it", async () => {

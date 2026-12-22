@@ -148,6 +148,7 @@ import {
   archivePersona,
   type AwsSetupRequest,
   type CatalogEntry,
+  type AzureSetupRequest,
   type GcpSetupRequest,
   type ChatMessage,
   chatWithAgent,
@@ -207,6 +208,7 @@ import {
   fetchAdminAudit,
   fetchAdminAuditAgents,
   fetchAdminAwsSetup,
+  fetchAdminAzureSetup,
   fetchAdminGcpSetup,
   fetchAdminMcpSetup,
   fetchAdminMcpVendors,
@@ -356,8 +358,8 @@ import {
   uploadIntake,
   type Whoami,
   checkOrgAccounts,
-  connectGcpProjects,
-  type GcpProjectsConnect,
+  connectOrgUnits,
+  type OrgUnitsConnect,
   checkSelfHostedModels,
   type OrgAccountsCheck,
   type PortraitResult,
@@ -845,14 +847,24 @@ export function adminGcpSetupQuery(input: GcpSetupRequest) {
   });
 }
 
-/** Connect the projects picked under a Google Cloud parent (2026-11-09): the rows and the picker follow. */
-export function connectGcpProjectsMutation(queryClient: QueryClient) {
+export function adminAzureSetupQuery(input: AzureSetupRequest) {
+  return queryOptions({
+    queryKey: ["admin", "integrations", "azure-setup", input.mode ?? "parent", input.target ?? ""] as const,
+    queryFn: () => fetchAdminAzureSetup(input),
+    staleTime: 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** Connect what was picked under a parent (2026-11-09): a Google Cloud folder's or organization's
+ * projects, an Azure management group's subscriptions. The rows and the picker follow. */
+export function connectOrgUnitsMutation(queryClient: QueryClient) {
   return {
-    mutationFn: (input: { integrationId: string; projects: string[] }) => connectGcpProjects(input.integrationId, input.projects),
-    onSuccess: (_out: GcpProjectsConnect, input: { integrationId: string; projects: string[] }) => {
+    mutationFn: (input: { integrationId: string; accounts: string[] }) => connectOrgUnits(input.integrationId, input.accounts),
+    onSuccess: (_out: OrgUnitsConnect, input: { integrationId: string; accounts: string[] }) => {
       queryClient.invalidateQueries({ queryKey: ["admin", "integrations"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "integrations", input.integrationId, "accounts"] });
-      queryClient.invalidateQueries({ queryKey: ["agents"] }); // every agent's Access tab offers the new projects
+      queryClient.invalidateQueries({ queryKey: ["agents"] }); // every agent's Access tab offers what was connected
     },
   };
 }

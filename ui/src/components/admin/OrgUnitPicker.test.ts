@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
-import GcpProjectPicker from "./GcpProjectPicker.svelte";
+import OrgUnitPicker from "./OrgUnitPicker.svelte";
 import { renderWithClient, stubFetch } from "../../test-utils/render";
 
 // The picker's contract (2026-11-09): the whole tree is listed with where each project
 // sits, only a readable unconnected project can be ticked, and Connect sends exactly the
 // ticked ids to the parent's connect route.
-describe("GcpProjectPicker", () => {
+describe("OrgUnitPicker", () => {
   const CHECK = {
     organization: "example-platform",
     parent: "folders/123",
@@ -25,7 +25,7 @@ describe("GcpProjectPicker", () => {
   it("lists the tree, ticks only what can be picked, and connects the ticked ids", async () => {
     stubFetch({ "/accounts/check": CHECK, "/accounts/connect": CONNECT });
     const onclose = vi.fn();
-    renderWithClient(GcpProjectPicker, { integrationId: "example-platform", name: "example-platform", onclose });
+    renderWithClient(OrgUnitPicker, { integrationId: "example-platform", name: "example-platform", onclose });
 
     await screen.findByText("Example data");
     expect(screen.getByText(/example-data-5678 · Dev/)).toBeTruthy();
@@ -55,6 +55,37 @@ describe("GcpProjectPicker", () => {
     const calls = (fetch as unknown as { mock: { calls: [RequestInfo | URL, RequestInit?][] } }).mock.calls;
     const post = calls.find(([url]) => String(url).includes("/accounts/connect"));
     expect(post).toBeTruthy();
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ projects: ["example-data-5678"] });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ accounts: ["example-data-5678"] });
+  });
+
+  it("lists an Azure management group's subscriptions in Azure's words", async () => {
+    const PROD = "22222222-2222-4222-8222-222222222222";
+    const OLD = "33333333-3333-4333-8333-333333333333";
+    stubFetch({
+      "/accounts/check": {
+        organization: "example-azure", parent: "example-platform", connected: [], already: [], without_role: [],
+        accounts: [
+          { id: PROD, name: "Example Prod", integration: null, reason: null, connected: false, reachable: true, project_number: "", folder_path: ["Workloads", "Production"] },
+          { id: OLD, name: "Example Old", integration: null, reason: "subscription is Warned", connected: false, reachable: null, project_number: "", folder_path: [] },
+        ],
+      },
+      "/accounts/connect": { organization: "example-azure", connected: [{ id: PROD, name: "Example Prod", integration: "example-prod", reason: null }], already: [], refused: [] },
+    });
+    const onclose = vi.fn();
+    renderWithClient(OrgUnitPicker, { integrationId: "example-azure", name: "example-azure", vendor: "azure", onclose });
+
+    expect(await screen.findByRole("heading", { name: "Subscriptions under example-azure" })).toBeTruthy();
+    await screen.findByText("Example Prod");
+    expect(screen.getByText(`${PROD} · Workloads / Production`)).toBeTruthy();
+    expect(screen.getByText("0 connected · 1 can be picked · 1 not enabled")).toBeTruthy();
+    expect(screen.getByText("Not enabled").getAttribute("title")).toBe("subscription is Warned");
+    expect((screen.getByLabelText("Connect Example Old") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getByLabelText("Search subscriptions")).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText("Connect Example Prod"));
+    await fireEvent.click(screen.getByRole("button", { name: "Connect 1 selected" }));
+    await waitFor(() => expect(onclose).toHaveBeenCalled());
+    const calls = (fetch as unknown as { mock: { calls: [RequestInfo | URL, RequestInit?][] } }).mock.calls;
+    const post = calls.find(([url]) => String(url).includes("/accounts/connect"));
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ accounts: [PROD] });
   });
 });

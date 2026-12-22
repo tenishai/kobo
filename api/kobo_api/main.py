@@ -25,6 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -931,9 +932,11 @@ def _drop_env_key(data: dict, key: str) -> bool:
 
 
 class ConnectProjectsBody(BaseModel):
-    """The projects an admin picked under a Google Cloud folder or organization (2026-11-09)."""
+    """What an admin picked under a parent (2026-11-09): the projects under a Google Cloud
+    folder or organization, the subscriptions under an Azure management group. The ids
+    travel as `accounts`; `projects` is the name the field had first and is still read."""
 
-    projects: list[str] = Field(min_length=1, max_length=50)
+    projects: list[str] = Field(min_length=1, max_length=50, validation_alias=AliasChoices("accounts", "projects"))
 
 
 class AdminLaneBody(BaseModel):
@@ -1106,7 +1109,7 @@ class AdminConnectIntegration(BaseModel):
     # `secrets` (named values stored in the secrets service); see
     # kobo_api.admin_integrations.AUTH_KINDS.
     credential: str = Field(default="", max_length=20000)
-    auth: str = Field(default="token", pattern="^(token|basic_token|api_keys|aws_role|aws_hub|aws_spoke|gcp_identity|gcp_parent|azure_federated|datadog_service_account|github_app|slack_config_token|self_hosted_endpoint|okta_token|fastly_token|google_workspace|mcp_server|amplitude_service_account|wiz_service_account)$")
+    auth: str = Field(default="token", pattern="^(token|basic_token|api_keys|aws_role|aws_hub|aws_spoke|gcp_identity|gcp_parent|azure_parent|azure_subscription|azure_federated|datadog_service_account|github_app|slack_config_token|self_hosted_endpoint|okta_token|fastly_token|google_workspace|mcp_server|amplitude_service_account|wiz_service_account)$")
     identity: dict[str, str] = Field(default_factory=dict)
     secrets: dict[str, str] = Field(default_factory=dict)
     address: str = Field(default="", max_length=500)
@@ -6137,6 +6140,18 @@ def create_app(
         except admin_integrations_flow.ConnectRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
 
+    @app.get("/api/admin/integrations/azure/setup")
+    def admin_azure_setup(request: Request, mode: str = "parent", target: str = "") -> JSONResponse:
+        """The Connect Azure page: the three values an admin types into the app
+        registration's federated credential (the permission service's issuer, subject
+        and audience, read now), the role to assign, and the same steps as `az` commands."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        safe_target = re.sub(r"[^A-Za-z0-9_().-]", "", target.strip())[:90]
+        return JSONResponse(admin_integrations_flow.azure_setup(
+            app.state.clients, actor=_bab_actor(request), mode=mode, target=safe_target))
+
     @app.get("/api/admin/integrations/mcp/setup")
     def admin_mcp_setup(request: Request) -> JSONResponse:
         """The MCP server form, for an app that issues its own tokens (kobo#616): the
@@ -6318,8 +6333,9 @@ def create_app(
 
     @app.get("/api/admin/integrations/{integration_id}/accounts")
     def admin_org_accounts(integration_id: str, request: Request) -> JSONResponse:
-        """An AWS organization's accounts as its hub sees them, or a Google Cloud folder's
-        or organization's projects (kobo#390), each connected or not."""
+        """An AWS organization's accounts as its hub sees them, a Google Cloud folder's
+        or organization's projects (kobo#390), or an Azure management group's
+        subscriptions, each connected or not."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6336,8 +6352,9 @@ def create_app(
         integration_id: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
         """Check an organization\'s accounts through its hub and connect the ones that
-        carry the spoke role (#275), or a Google Cloud folder's projects and connect the ones
-        the identity can read (kobo#390). Run at connect time and from the Integrations pane."""
+        carry the spoke role (#275). For a Google Cloud folder or organization (kobo#390) and
+        an Azure management group, list what is under it for an admin to pick from; nothing
+        connects. Run at connect time and from the Integrations pane."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6359,16 +6376,16 @@ def create_app(
     def admin_org_connect_projects(
         integration_id: str, request: Request, body: ConnectProjectsBody, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """Connect the projects an admin picked under a Google Cloud folder or organization
-        (2026-11-09): each is read with the permission service's identity first, then held
-        there and here under the project's own id."""
+        """Connect what an admin picked under a parent (2026-11-09): the projects under a
+        Google Cloud folder or organization, the subscriptions under an Azure management
+        group. Each is read by the permission service first, then held there and here."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
         actor = getattr(request.state, "iap_email", None) or "operator"
         try:
-            out = admin_integrations_flow.connect_projects(
-                session, app.state.clients, org_id=integration_id, actor=actor, projects=body.projects
+            out = admin_integrations_flow.connect_accounts(
+                session, app.state.clients, org_id=integration_id, actor=actor, accounts=body.projects
             )
         except (admin_integrations_flow.ConnectRefused, admin_store.AdminStoreError) as exc:
             session.rollback()

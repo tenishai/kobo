@@ -88,6 +88,7 @@ from kobo_api.steps import (
     refresh_colleague_rosters,
 )
 from tests.fakes import (
+    AZURE_CATALOGUE,
     GCP_CATALOGUE,
     HOUSE_RULES,
     HOUSE_WHAT_THEY_DO,
@@ -6756,22 +6757,19 @@ def test_saving_an_atlassian_connection_hands_a_service_accounts_key_to_a_permis
 def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_there_could_serve(tmp_path, fake_storage, monkeypatch):
     """Gate (integrity): a room that names only the gateway which reaches vendors through the
     permission service refuses a connection whose credential the first gateway alone would hold
-    (a plain token for a vendor the room has no kind of its own for, a key pair, an Azure app
-    registration) before anything is stored, in a sentence that is true of each, and tells the
-    Integrations page not to offer them. Atlassian by a service account's key connects there,
+    (a plain token for a vendor the room has no kind of its own for, a key pair) before
+    anything is stored, in a sentence that is true of each, and tells the Integrations page
+    not to offer them. Azure is not one of them: the permission service serves it. Atlassian by a service account's key connects there,
     carried, and its row says nothing of a sync no gateway reads; so does Fastly by its own kind,
     which the permission service serves. A room that also names the first gateway takes all three
     as it always has."""
     from kobo_api import admin_integrations
     monkeypatch.setattr(admin_integrations, "_bearer_probe", lambda *a: None)
     monkeypatch.setattr(admin_integrations, "_fastly_probe", lambda name, token: None)
-    guid = "11111111-2222-3333-4444-555555555555"
     refused = [
         {"vendor": "acme", "name": "Acme", "base_access": "read", "auth": "token", "secrets": {"TOKEN": "f-1"},
          "address": "https://mcp.acme.example/mcp"},
         {"vendor": "wiz", "name": "Wiz", "base_access": "read", "auth": "api_keys", "secrets": {"CLIENT_ID": "w-1", "CLIENT_SECRET": "w-2"}},
-        {"vendor": "azure", "name": "Azure", "base_access": "read", "auth": "azure_federated",
-         "identity": {"client_id": guid, "tenant_id": guid}},
     ]
 
     def room(tmp, **overrides):
@@ -6798,6 +6796,8 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
         "saved. If Wiz has an MCP server, it can be connected as one: choose MCP server under Add integration.")
     assert "\u2014" not in admin_integrations.NOTHING_SERVES and "instead" not in admin_integrations.NOTHING_SERVES
     assert not admin_integrations.gateway_holds("fastly", "fastly_token") and admin_integrations.gateway_holds("fastly", "token")
+    assert not any(admin_integrations.gateway_holds("azure", kind)
+                   for kind in ("azure_parent", "azure_subscription", "azure_federated"))
     page = client.get("/api/admin/integrations", headers=headers).json()
     assert page == {"integrations": [], "gateway_credentials": False}
     assert sero.puts == [] and bab.integrations("x") == []
@@ -6817,7 +6817,7 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
         response = client.post("/api/admin/integrations", json=body, headers=headers)
         assert response.status_code == 201, (body["vendor"], response.text)
     page = client.get("/api/admin/integrations", headers=headers).json()
-    assert page["gateway_credentials"] is True and len(page["integrations"]) == 3
+    assert page["gateway_credentials"] is True and len(page["integrations"]) == 2
     acme = next(i for i in page["integrations"] if i["id"] == "acme")
     assert "no gateway namespace is set" in acme["state_detail"]
 
@@ -7888,6 +7888,208 @@ def test_a_wiz_connect_the_room_cannot_serve_or_over_an_earlier_key_pair_row_sto
         "Wiz is connected here the way an earlier version did it; remove that connection first, then add Wiz again")
     (kept,) = client.get("/api/admin/integrations", headers=headers).json()["integrations"]
     assert (kept["id"], kept["spec"]["auth"]) == ("wiz", "api_keys") and bab.wiz_probes == [] and bab.credentials == {}
+
+
+AZURE_TENANT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+AZURE_CLIENT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+AZURE_APP = {"tenant_id": AZURE_TENANT, "client_id": AZURE_CLIENT}
+AZURE_DEV, AZURE_PROD, AZURE_OLD = (s[0] for s in FakeBab.SUBSCRIPTIONS)
+AZURE_SOLO = "44444444-4444-4444-8444-444444444444"
+AZURE_GROUP_BODY = {"vendor": "azure", "name": "example-azure", "base_access": "write", "auth": "azure_parent",
+                    "identity": {**AZURE_APP, "parent_resource": "example-platform"}}
+AZURE_SUBSCRIPTION_BODY = {"vendor": "azure", "name": "example-solo", "base_access": "read", "auth": "azure_subscription",
+                           "identity": {**AZURE_APP, "subscription": AZURE_SOLO.upper()}}
+AZURE_READS = ["azure_all_read", "azure_area_compute_read", "azure_compute_read", "azure_network_read"]
+
+AZURE_CARD = {"name": "azure", "path": "/tools/azure", "card": {
+    "handler": "azure", "description": "Azure through the room's permissions.", "required_scope": "azure:read",
+    "labels": {"vendor": "azure"}, "tools": [
+        {"name": "read", "description": "Read one path.", "permissions": ["azure_compute_read"], "risk": "low"}]}}
+
+
+def _azure_bab() -> FakeBab:
+    bab = FakeBab(integrations=[])
+    bab._catalogue["azure"] = AZURE_CATALOGUE
+    return bab
+
+
+def test_azure_connects_as_a_management_group_or_one_subscription_with_no_secret_anywhere(tmp_path, fake_storage):
+    """Gate (authorization, secrets): Azure is an app registration that trusts the permission
+    service's identity, so the connection holds no secret. The page shows the three values of
+    its federated credential, read from the service. A management group is the parent shape:
+    the service signs in and reads it before anything is saved, it is held with no ceiling,
+    and its subscriptions are listed for an admin to pick; a picked one is read once and held
+    under it with the read ceiling. One subscription connects alone with the app registration
+    of its own. Read only, whatever was asked, and nothing goes to the secrets service."""
+    from kobo_api import admin_integrations
+    bab = _azure_bab()
+    client, headers, admin = _wiz_room(tmp_path, fake_storage, bab)
+    sero = client.app.state.clients.sero
+
+    page = client.get("/api/admin/integrations/azure/setup?mode=parent&target=example-platform", headers=headers).json()
+    assert page["identity"] == {"issuer": "https://accounts.google.com", "subject": "102000000000000000000",
+                                "audience": "api://AzureADTokenExchange"}
+    assert page["identity_note"] is None and page["role"] == "Reader" and page["checked"] is True
+    assert page["scope"] == "/providers/Microsoft.Management/managementGroups/example-platform"
+    for said in ('"issuer": "https://accounts.google.com"', '"subject": "102000000000000000000"', "api://AzureADTokenExchange",
+                 "--sign-in-audience AzureADMyOrg", "--role Reader", f"--scope {page['scope']}"):
+        assert said in page["az"], said
+    one = client.get(f"/api/admin/integrations/azure/setup?mode=subscription&target={AZURE_SOLO}", headers=headers).json()
+    assert one["mode"] == "subscription" and one["scope"] == f"/subscriptions/{AZURE_SOLO}" and one["scope"] in one["az"]
+
+    row = client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers).json()
+    assert (row["id"], row["state"], row["base_access"]) == ("example-azure", "applied", "read"), row
+    assert row["spec"]["kind"] == "org" and row["spec"]["parent_resource"] == "example-platform"
+    assert row["spec"]["identity"] == {**AZURE_APP, "parent_resource": "example-platform"} and row["spec"]["secret_keys"] == []
+    assert "3 subscription(s) under it: pick the ones to connect under Check subscriptions" in row["state_detail"]
+    assert bab.azure_probes == [{**AZURE_APP, "parent": "example-platform"}]
+    (held,) = bab.integrations("x")
+    assert (held["kind"], held["ceiling"]) == ("org", [])
+    assert held["spec"] == {**AZURE_APP, "parent_resource": "example-platform", "name": "example-azure"}
+
+    # Check subscriptions lists the whole tree for picking; nothing connects by itself.
+    found = client.post("/api/admin/integrations/example-azure/accounts/check", headers=headers).json()
+    assert found["parent"] == "example-platform" and found["connected"] == []
+    assert [(a["id"], a["reachable"], a["folder_path"]) for a in found["accounts"]] == [
+        (AZURE_DEV, True, []), (AZURE_PROD, True, ["Workloads", "Production"]), (AZURE_OLD, None, [])]
+    assert [(a["id"], a["reason"]) for a in found["without_role"]] == [(AZURE_OLD, "subscription is Warned")]
+    assert len(bab.integrations("x")) == 1
+
+    # The admin picks: one connects, one the app registration cannot read is refused in the
+    # service's sentence, one not under the group is refused, and a repeat is left alone.
+    bab.refused_subscriptions.add(AZURE_DEV)
+    picked = client.post("/api/admin/integrations/example-azure/accounts/connect",
+                         json={"accounts": [AZURE_PROD.upper(), AZURE_DEV, AZURE_SOLO, "prod"]}, headers=headers).json()
+    assert [(a["id"], a["integration"]) for a in picked["connected"]] == [(AZURE_PROD, "example-prod")]
+    assert [(a["id"], a["reason"].split(":")[0]) for a in picked["refused"]] == [
+        (AZURE_DEV, f"the permission service refused the subscription {AZURE_DEV}"),
+        (AZURE_SOLO, "not under example-azure as the permission service lists it"),
+        ("prod", "not an Azure subscription ID")]
+    assert bab.azure_probes[-2:] == [{**AZURE_APP, "subscription": AZURE_PROD}, {**AZURE_APP, "subscription": AZURE_DEV}]
+    rows = {i["integration"]: i for i in bab.integrations("x")}
+    assert set(rows) == {"example-azure", "example-prod"}
+    prod = rows["example-prod"]
+    assert (prod["parent"], prod["kind"], prod["ceiling"]) == ("example-azure", "account", AZURE_READS)
+    assert prod["spec"] == {"subscription": AZURE_PROD, "name": "Example Prod"}
+    panel = {r["id"]: r for r in client.get("/api/admin/integrations", headers=headers).json()["integrations"]}
+    child = panel["example-prod"]
+    assert (child["name"], child["state"], child["spec"]["auth"]) == ("Example Prod", "applied", "azure_subscription")
+    assert child["spec"]["parent"] == "example-azure" and child["spec"]["subscription"] == AZURE_PROD
+    assert child["spec"]["folder_path"] == ["Workloads", "Production"]
+    again = client.post("/api/admin/integrations/example-azure/accounts/connect", json={"projects": [AZURE_PROD]}, headers=headers).json()
+    assert [a["id"] for a in again["already"]] == [AZURE_PROD] and again["connected"] == []
+
+    # One subscription by itself carries the app registration and the read ceiling.
+    row = client.post("/api/admin/integrations", json=AZURE_SUBSCRIPTION_BODY, headers=headers).json()
+    assert (row["id"], row["state"], row["spec"]["kind"]) == ("example-solo", "applied", "account"), row
+    assert row["spec"]["subscription"] == AZURE_SOLO and row["spec"]["identity"] == {**AZURE_APP, "subscription": AZURE_SOLO}
+    assert bab.azure_probes[-1] == {**AZURE_APP, "subscription": AZURE_SOLO.upper()}
+    solo = {i["integration"]: i for i in bab.integrations("x")}["example-solo"]
+    assert (solo["kind"], solo["parent"], solo["ceiling"]) == ("account", None, AZURE_READS)
+    assert solo["spec"] == {**AZURE_APP, "subscription": AZURE_SOLO, "name": "example-solo"}
+
+    # No secret anywhere, no target of the connection's own, and the Access tab's tree offers
+    # the two subscriptions and never the management group.
+    assert sero.puts == [] and bab.credentials == {} and admin.targets == {}
+    assert all(r["credential_ref"] is None for r in panel.values())
+    assert not admin_integrations.gateway_holds("azure", "azure_parent")
+    picker = {v["id"]: v for v in client.get("/api/access/picker", headers=headers).json()["vendors"]}["azure"]
+    assert picker["account_noun"] == "subscription" and [o["id"] for o in picker["organizations"]] == ["example-azure"]
+    assert {a["id"]: a["organization"] for a in picker["accounts"]} == {"example-prod": "example-azure", "example-solo": None}
+    # Nothing of Azure's is written in the room for the Access tab or the lanes: the levels are
+    # the catalogue's, and what a read opens comes from the card the service lists for its tools.
+    from kobo_api.bab import picker as access_picker
+    lanes = _lanes([AZURE_CARD])
+    lane = lanes.lane_for("azure", "azure_compute_read")
+    assert (lane.scopes, lane.handlers, lane.allow) == (("azure:read",), ("azure",), ("azure.*",))
+    offered = {p["name"]: p for v in access_picker(bab, "x", lanes=lanes) if v["id"] == "azure"
+               for g in v["groups"] for p in g["permissions"]}
+    assert offered["azure_all_read"]["tool"] is True and offered["azure_all_read"]["level"] == "all"
+    assert offered["azure_area_compute_read"]["tool"] is True and offered["azure_network_read"]["tool"] is False
+    # Remove takes a subscription out of the permission service; no gateway target was the connection's.
+    out = client.delete("/api/admin/integrations/example-prod", headers=headers).json()
+    assert out["access"].startswith("removed") and out["gateway"] == "nothing to remove"
+    assert "example-prod" not in {i["integration"] for i in bab.integrations("x")}
+
+
+def test_an_azure_connect_that_is_refused_or_cannot_be_served_stores_nothing(tmp_path, fake_storage):
+    """Gate (authorization, integrity): a subscription the app registration cannot read is
+    refused in the permission service's sentence, and an ID of the wrong shape before the
+    service is asked; neither stores anything. Azure needs the permission service, a service
+    that signs in to Azure, and a tool gateway that reaches the service's own tools: each
+    missing is a sentence. A row an earlier version saved still lists as it was, a connect
+    over it asks for it to be removed first, and a new one of that kind is not made."""
+    from kobo_api import admin_integrations, admin_store
+    for name in ("on", "off", "first", "old", "earlier"):
+        (tmp_path / name).mkdir()
+    bab = _azure_bab()
+    client, headers, _ = _wiz_room(tmp_path / "on", fake_storage, bab)
+    bab.refused_subscriptions.add(AZURE_SOLO)
+    r = client.post("/api/admin/integrations", json=AZURE_SUBSCRIPTION_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        f"the permission service refused the subscription {AZURE_SOLO.upper()}: app registration {AZURE_CLIENT} has no "
+        f"access on subscription {AZURE_SOLO.upper()} (or there is no such subscription): assign it Reader there, or on "
+        "a management group above it; nothing was connected")
+    asked = len(bab.azure_probes)
+    for identity, says in (
+            ({**AZURE_APP, "tenant_id": "example.onmicrosoft.com", "subscription": AZURE_SOLO}, "directory (tenant) ID"),
+            ({**AZURE_APP, "client_id": "my-app", "subscription": AZURE_SOLO}, "application (client) ID"),
+            ({**AZURE_APP, "subscription": "Example Prod"}, "subscription ID")):
+        r = client.post("/api/admin/integrations", json={**AZURE_SUBSCRIPTION_BODY, "identity": identity}, headers=headers)
+        assert r.status_code == 409 and says in r.json()["error"], r.text
+    r = client.post("/api/admin/integrations", json={**AZURE_GROUP_BODY, "identity": {**AZURE_APP, "parent_resource": "groups/platform"}},
+                    headers=headers)
+    assert r.status_code == 409 and "management group is named by its ID" in r.json()["error"]
+    assert len(bab.azure_probes) == asked and bab.integrations("x") == []
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
+    assert client.app.state.clients.sero.puts == []
+
+    # No permission service at all: the page says so, and so does the connect.
+    client, headers = _client__api_admin_integrations(tmp_path / "off", fake_storage, _config(tmp_path / "off"),
+                                                       github=FakeGitHub(existing_repos={GATEWAY_REPO}), sero=FakeSero())
+    page = client.get("/api/admin/integrations/azure/setup", headers=headers).json()
+    assert page["identity"] is None and page["checked"] is False
+    assert page["identity_note"] == "Azure connects through the permission service; turn Access on first"
+    r = client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Azure connects through the permission service, which signs in as the app registration and decides what each "
+        "agent may read; turn Access on first")
+    # The permission service is on and the room names only the gateway it had first.
+    first = _azure_bab()
+    client, headers = _access_client(tmp_path / "first", fake_storage, bab=first)
+    r = client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == admin_integrations.AZURE_NEEDS_TOOLS and "\u2014" not in r.text
+    assert first.azure_probes == [] and first.integrations("x") == []
+    # A permission service from before it signed in to Azure.
+    older = _azure_bab()
+    older.azure_minter = False
+    client, headers, _ = _wiz_room(tmp_path / "old", fake_storage, older)
+    page = client.get("/api/admin/integrations/azure/setup", headers=headers).json()
+    assert page["identity"] is None and page["identity_note"] == admin_integrations.AZURE_NEEDS_NEWER
+    r = client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == admin_integrations.AZURE_NEEDS_NEWER
+    assert older.integrations("x") == []
+
+    # A row an earlier version saved: it lists as it was, and Azure is added again once it is removed.
+    bab = _azure_bab()
+    client, headers, _ = _wiz_room(tmp_path / "earlier", fake_storage, bab)
+    with client.app.state.session_factory() as session:
+        earlier = admin_store.put_integration(
+            session, vendor="azure", name="Azure", base_access="read", credential_ref=None, actor="ops@example.com",
+            spec={"address": "", "trust": "untrusted", "auth": "azure_federated", "identity": dict(AZURE_APP), "secret_keys": []})
+        admin_store.set_integration_state(session, earlier.id, state=admin_store.STATE_APPLIED, detail="no secret to store")
+        session.commit()
+    r = client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Azure is connected here the way an earlier version did it; remove that connection first, then add Azure again")
+    (kept,) = client.get("/api/admin/integrations", headers=headers).json()["integrations"]
+    assert (kept["id"], kept["state"], kept["spec"]["auth"]) == ("azure", "applied", "azure_federated")
+    assert bab.azure_probes == [] and bab.integrations("x") == []
+    again = {"vendor": "azure", "name": "Azure", "base_access": "read", "auth": "azure_federated", "identity": dict(AZURE_APP)}
+    r = client.post("/api/admin/integrations", json=again, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == admin_integrations.AZURE_MOVED
+    assert client.delete("/api/admin/integrations/azure", headers=headers).status_code == 200
+    assert client.post("/api/admin/integrations", json=AZURE_GROUP_BODY, headers=headers).json()["state"] == "applied"
 
 
 def test_a_connection_that_is_good_and_reaches_nothing_says_so_on_its_row(tmp_path, fake_storage):
