@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.126] - 2026-12-22
+
 ### Changed
 
 - **Atlassian by a service account's key is served through the permission service.** The
