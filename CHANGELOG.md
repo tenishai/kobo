@@ -36,6 +36,9 @@ All notable changes to kobo are documented here. The format follows
     with no `model` to put an agent back on the room's default, and `model` null still
     means no helper. `GET /api/admin/models/helper` answers `following`, and its `PUT`
     answers `restarting`.
+- **The bundle schema the room checks against is daedalus 0.19.0's.** It adds the keys for
+  tools opened on demand and `model.helper`. The room writes none of them yet, so no
+  agent's bundle changes.
 
 ## [0.3.129] - 2026-12-22
 
