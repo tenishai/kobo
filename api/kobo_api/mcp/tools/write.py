@@ -507,7 +507,8 @@ _BASELINE_PREFIX_RESERVED = (
 # `kobo_create_tool` for why this refuses rather than assumes membership.
 _DIRECTORY_LOOKUP_UNAVAILABLE = "directory lookup unavailable; try again"
 
-_OK_STATUSES = (200, 201)
+# 202 is a route that has started work it does not wait for: a retry.
+_OK_STATUSES = (200, 201, 202)
 
 
 def _endpoint(app: Any, method: str, path: str) -> Callable[..., Any]:
