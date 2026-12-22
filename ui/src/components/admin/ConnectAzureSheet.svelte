@@ -162,7 +162,7 @@
 </div>
 
 <style>
-  .sheet { display: flex; flex-direction: column; gap: var(--space-md); }
+  .sheet { display: flex; flex-direction: column; gap: var(--space-md); margin-top: var(--space-md); }
   .block { display: flex; flex-direction: column; gap: var(--space-sm); }
   .scopes, .methods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); }
   .choice {
@@ -217,9 +217,9 @@
   .code pre {
     margin: 0;
     padding: var(--space-md);
-    padding-right: 8.5rem;
+    padding-right: var(--space-md);
     overflow: auto;
-    max-height: 22rem;
+    max-height: 32rem;
     border-radius: var(--radius-sm);
     background: var(--ink);
     color: var(--bg);
@@ -227,7 +227,7 @@
     font-size: 0.8rem;
     line-height: 1.5;
     white-space: pre-wrap;
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
   .code__copy {
     position: absolute;

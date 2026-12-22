@@ -183,7 +183,7 @@ export const CATALOG: CatalogEntry[] = [
     note: "No access key. The hub role lives in the organization's management account and trusts the room's identity; each member account then gets its own role that the hub assumes.",
   },
   {
-    id: "azure", name: "Azure", summary: "A management group, granted once, or one subscription: resources and settings, read only.", auth: "azure_parent",
+    id: "azure", name: "Azure", summary: "A management group, granted once, or one subscription. Read only.", auth: "azure_parent",
     fields: [
       { key: "tenant_id", label: "Directory (tenant) ID", secret: false, placeholder: "00000000-0000-0000-0000-000000000000" },
       { key: "client_id", label: "Application (client) ID", secret: false, placeholder: "00000000-0000-0000-0000-000000000000" },

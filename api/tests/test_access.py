@@ -7901,6 +7901,11 @@ AZURE_SUBSCRIPTION_BODY = {"vendor": "azure", "name": "example-solo", "base_acce
                            "identity": {**AZURE_APP, "subscription": AZURE_SOLO.upper()}}
 AZURE_READS = ["azure_all_read", "azure_area_compute_read", "azure_compute_read", "azure_network_read"]
 
+AZURE_CARD = {"name": "azure", "path": "/tools/azure", "card": {
+    "handler": "azure", "description": "Azure through the room's permissions.", "required_scope": "azure:read",
+    "labels": {"vendor": "azure"}, "tools": [
+        {"name": "read", "description": "Read one path.", "permissions": ["azure_compute_read"], "risk": "low"}]}}
+
 
 def _azure_bab() -> FakeBab:
     bab = FakeBab(integrations=[])
@@ -7991,6 +7996,16 @@ def test_azure_connects_as_a_management_group_or_one_subscription_with_no_secret
     picker = {v["id"]: v for v in client.get("/api/access/picker", headers=headers).json()["vendors"]}["azure"]
     assert picker["account_noun"] == "subscription" and [o["id"] for o in picker["organizations"]] == ["example-azure"]
     assert {a["id"]: a["organization"] for a in picker["accounts"]} == {"example-prod": "example-azure", "example-solo": None}
+    # Nothing of Azure's is written in the room for the Access tab or the lanes: the levels are
+    # the catalogue's, and what a read opens comes from the card the service lists for its tools.
+    from kobo_api.bab import picker as access_picker
+    lanes = _lanes([AZURE_CARD])
+    lane = lanes.lane_for("azure", "azure_compute_read")
+    assert (lane.scopes, lane.handlers, lane.allow) == (("azure:read",), ("azure",), ("azure.*",))
+    offered = {p["name"]: p for v in access_picker(bab, "x", lanes=lanes) if v["id"] == "azure"
+               for g in v["groups"] for p in g["permissions"]}
+    assert offered["azure_all_read"]["tool"] is True and offered["azure_all_read"]["level"] == "all"
+    assert offered["azure_area_compute_read"]["tool"] is True and offered["azure_network_read"]["tool"] is False
     # Remove takes a subscription out of the permission service; no gateway target was the connection's.
     out = client.delete("/api/admin/integrations/example-prod", headers=headers).json()
     assert out["access"].startswith("removed") and out["gateway"] == "nothing to remove"

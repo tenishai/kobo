@@ -6,6 +6,45 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Azure connects through the permission service, read only, with no secret.** Admin,
+  Integrations, **Azure** asks for the directory (tenant) ID and the application (client)
+  ID of an app registration, and either a management group ID or one subscription ID.
+  - The sheet shows the three values to type into the app registration's federated
+    credential (issuer, subject identifier and audience, read from the permission
+    service), each with a copy control, and the steps: register an app for a single
+    tenant with no client secret; under Certificates & secrets, Federated credentials,
+    add a credential of the kind Other issuer; assign the app Reader on the management
+    group or the subscription under Access control (IAM); wait a few minutes; connect.
+    The same steps are there as `az` commands.
+  - The permission service signs in as the app and reads the management group or the
+    subscription before anything is saved. When it cannot, nothing is saved and the
+    sheet says what Microsoft Entra or Azure refused.
+  - A management group connects nothing by itself: the list of subscriptions under it
+    opens, the whole tree down, and an admin ticks the ones agents may be granted.
+    **Check subscriptions** on its row opens the list again. One subscription connects
+    alone the same way a Google Cloud project does.
+  - On an agent's Access tab Azure offers what the permission service's catalogue
+    offers: **Full read access**, or its areas one by one. Nothing is written.
+  - `GET /api/admin/integrations/azure/setup?mode=parent|subscription&target=` answers
+    the sheet. `POST /api/admin/integrations/{id}/accounts/connect` takes the picked ids
+    as `accounts`; `projects` is still read.
+  - This needs the permission service at 0.4.53 or later with `azure` among the tools it
+    serves (`BAB_TOOLS`), and a room whose tool gateway reaches that service's tools
+    (`agentgateway_url`). In front of an older service, or in a room that names only the
+    first tool gateway, the connect is refused in a sentence before Azure is asked
+    anything; with the permission service off Azure is not on the list.
+  - An Azure row saved by an earlier version stays in the table as it is. Remove it,
+    then add Azure again from its tile.
+
+### Changed
+
+- **Azure is offered wherever the permission service is on**, and no longer as a kind
+  only the first tool gateway holds. With the permission service off it is not offered.
+- **The list of projects under a Google Cloud folder or organization wraps a long line**
+  where it used to end in an ellipsis.
+
 ## [0.3.128] - 2026-12-22
 
 ### Added

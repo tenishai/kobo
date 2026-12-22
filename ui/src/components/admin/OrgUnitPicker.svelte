@@ -185,7 +185,8 @@
   .row__pick input { margin: 0; flex: none; }
   .row__text { display: flex; flex-direction: column; min-width: 0; }
   .row__name { color: var(--ink); }
-  .row__id { font-size: 0.85rem; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The id and where it sits wrap rather than end in an ellipsis: a subscription ID is 36 characters before its groups. */
+  .row__id { font-size: 0.85rem; font-family: var(--font-mono); overflow-wrap: anywhere; }
   .status { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; font-size: 0.85rem; }
   .status--on { color: var(--ok, var(--ink)); }
   .status--warn { color: var(--warn, var(--ink)); }

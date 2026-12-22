@@ -326,8 +326,10 @@ def azure_cli_snippet(issuer: str, subject: str, audience: str, target: str, mod
     """The Connect Azure steps as `az` commands: register an app for one tenant with no
     secret, add the federated credential that trusts the room's identity, assign Reader
     on the management group or the subscription, and print the two IDs the form asks for."""
-    credential = json.dumps({"name": AZURE_APP_NAME, "issuer": issuer or "<issuer>", "subject": subject or "<subject>",
-                             "audiences": [audience or "<audience>"]}, indent=2)
+    fields = {"name": AZURE_APP_NAME, "issuer": issuer or "<issuer>", "subject": subject or "<subject>",
+              "audiences": [audience or "<audience>"]}
+    # One field a line, so the whole snippet is read without scrolling.
+    credential = "{\n" + ",\n".join(f"  {json.dumps(key)}: {json.dumps(value)}" for key, value in fields.items()) + "\n}"
     return (
         "# 1. Register the app: one tenant, no secret\n"
         f"APP_ID=$(az ad app create --display-name {AZURE_APP_NAME} \\\n"
@@ -335,15 +337,16 @@ def azure_cli_snippet(issuer: str, subject: str, audience: str, target: str, mod
         'az ad sp create --id "$APP_ID"\n'
         "\n"
         "# 2. Trust the room's identity\n"
-        f"az ad app federated-credential create --id \"$APP_ID\" --parameters '{credential}'\n"
+        'az ad app federated-credential create --id "$APP_ID" \\\n'
+        f"  --parameters '{credential}'\n"
         "\n"
         f"# 3. {AZURE_ROLE} on the {'subscription' if mode == AZURE_SUBSCRIPTION_MODE else 'management group'}\n"
         f'az role assignment create --assignee "$APP_ID" --role {AZURE_ROLE} \\\n'
         f"  --scope {azure_scope(target, mode)}\n"
         "\n"
-        "# 4. The two IDs to type below\n"
-        'echo "Application (client) ID: $APP_ID"\n'
-        'echo "Directory (tenant) ID: $(az account show --query tenantId -o tsv)"\n'
+        "# 4. The two IDs to type below: application (client), then directory (tenant)\n"
+        'echo "$APP_ID"\n'
+        "az account show --query tenantId -o tsv\n"
     )
 
 

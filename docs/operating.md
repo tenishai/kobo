@@ -429,7 +429,7 @@ each key stands alone.
   agentgateway (below); until then they stay where they are, so no agent loses a tool on the
   way. The first gateway keeps its own handlers, and the connections only it holds the
   credential for: a vendor the room has no kind of its own for, connected with a plain
-  token, a key pair and Azure. Each agent's grant is written to both, and each agent's bundle names
+  token, and a key pair. Each agent's grant is written to both, and each agent's bundle names
   both.
   An agent that runs its team's own code is not waited for, and reaches a moved server only
   once its own bundle names agentgateway.
@@ -493,7 +493,7 @@ each key stands alone.
 - *agentgateway alone.* A room that names `agentgateway_url` and none of `liminal_url`,
   `liminal_admin_url` and `gateway_config_repo` reaches every vendor through the permission
   service. The connections whose credential only the first gateway holds (a vendor other
-  than Atlassian connected with a plain token, a key pair, Azure) have nothing to serve them
+  than Atlassian connected with a plain token, a key pair) have nothing to serve them
   there, so Add integration does not offer them and a connect of one is refused before
   anything is stored, in one sentence: the room cannot serve that kind yet, and a vendor
   that has an MCP server can be connected as one. A row of such a kind made earlier stays
@@ -508,7 +508,16 @@ each key stands alone.
   names `agentgateway_url`, alone or beside the first gateway, and is refused in a sentence
   before Wiz is asked anything in a room that names only the first gateway. A Wiz row an
   earlier version made as a key pair is removed first, and Wiz is then added again from
-  its tile. A connection's
+  its tile. Azure is not one of them either. It holds no secret: an app registration in
+  Microsoft Entra carries a federated credential that trusts the permission service's
+  identity and is assigned Reader on a management group or on one subscription, and the
+  permission service reads Azure from tools of its own (`azure` in that service's
+  `BAB_TOOLS`, permission service 0.4.53 or later). Those tools are reached through
+  agentgateway, so Azure connects in a room that names `agentgateway_url`, alone or
+  beside the first gateway, and is refused in a sentence before Azure is asked anything
+  in a room that names only the first tool gateway or in front of an older permission
+  service. An Azure row an earlier version saved (`azure_federated`) stays in the table
+  as it is; remove it, then add Azure again from its tile. A connection's
   detail says nothing of `gateway_namespace` in such a room, since only the first gateway
   reads a credential synced there.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own
