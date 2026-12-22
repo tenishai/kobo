@@ -17,7 +17,9 @@ What a permission opens comes from two places:
   say: `TARGET_LANES` per vendor (any permission of that vendor), and
   `TARGET_PERMISSION_LANES` per (vendor, permission) for a vendor whose
   levels open different targets (GitHub: Read opens the read-only
-  `github-mcp`, Review and Open pull requests open `github-mcp-write`).
+  `github-mcp`, Review and Open pull requests open `github-mcp-write`) or
+  different tools of one target (Wiz: each read opens its own area's tools
+  on `wiz-mcp`, by the table `WIZ_AREAS`).
 - **The gateway's handlers, as their cards say** (`GET /admin/cards`, liminal
   0.10.0). A card's `labels.vendor` names the vendor whose permissions open
   it, each tool's `permissions` the ones that open that tool (`*`: any of the
@@ -140,6 +142,78 @@ def amplitude_lane(integration_id: str) -> Lane:
     return Lane(scopes=(f"{integration_id}:read",), handlers=(target,), allow=(f"{target}.*",))
 
 
+# Wiz's own hosted MCP server (2026-12-22), which the permission service carries: it signs
+# every call in as the room's one Wiz integration, so what an agent may call there is decided
+# by tool name alone. This table is that decision, and the one place to correct it: each
+# read permission the service offers for Wiz, the scope it earns on the `wiz-mcp` target,
+# and the tools that sit behind that scope. The gateway's target and the service's tool
+# rules are both read off it (`wiz_tool_scopes`, `tool_rules`), and both match a tool by
+# its exact name: neither takes a prefix or a pattern. A tool no row names sits behind
+# `WIZ_CLOSED_SCOPE`, which no permission earns, so a tool Wiz adds later is open to nobody
+# until a row here names it. The names are the ones seen on a Wiz connector, not yet read
+# off a live tenant's own list.
+WIZ_VENDOR = "wiz"
+WIZ_TARGET = "wiz-mcp"
+WIZ_ALL = "wiz_all_read"
+WIZ_CLOSED_SCOPE = "wiz:closed"
+WIZ_AREAS: dict[str, tuple[str, tuple[str, ...]]] = {
+    "wiz_issues_read": ("wiz:issues", (
+        "list_issues", "get_issue", "list_issues_grouped", "list_threats", "get_threat", "list_detections",
+        "list_threat_detection_rules", "list_posture_issues", "get_posture_issue")),
+    "wiz_vulnerabilities_read": ("wiz:vulnerabilities", (
+        "list_vulnerability_findings", "get_vulnerability_finding", "list_vulnerability_findings_grouped",
+        "get_vulnerability_catalog", "list_end_of_life_technologies_findings", "list_sbom")),
+    "wiz_configuration_read": ("wiz:configuration", (
+        "list_cloud_configurations_findings", "get_cloud_configuration_finding", "list_cloud_configuration_rules",
+        "list_compliance_frameworks", "get_compliance_framework", "list_controls", "get_control",
+        "list_host_configuration_findings")),
+    "wiz_inventory_read": ("wiz:inventory", (
+        "list_cloud_resources", "get_cloud_resource", "list_cloud_resources_grouped", "graph_search",
+        "execute_graph_query", "list_projects", "get_project", "list_subscriptions", "list_cloud_accounts",
+        "list_technologies", "list_network_exposure")),
+    "wiz_code_read": ("wiz:code", (
+        "list_code_repositories", "list_cicd_scans", "get_cicd_scan", "list_iac_findings", "list_sast_findings",
+        "list_sca_library_findings", "list_ci_pipelines")),
+    "wiz_runtime_read": ("wiz:runtime", (
+        "list_kubernetes_clusters", "list_kubernetes_deployments", "list_cloud_events", "get_cloud_event",
+        "list_sensor_cloud_events", "list_container_images", "get_container_image")),
+    "wiz_cost_read": ("wiz:cost", (
+        "get_cost_analysis_grouped", "list_cost_optimization_opportunities", "get_resource_cost",
+        "get_kubernetes_cost")),
+}
+# Never in any area, whatever is granted: secret findings, the tenant's people, accounts and
+# roles, the system activity log, contacts, sensitive-data findings, a resource's raw record,
+# and the one tool that writes. The permission service refuses these by itself as well; they
+# are named here so the gateway and the rules say so too, and so a row above cannot take one.
+WIZ_NEVER_OPENED: tuple[str, ...] = (
+    "list_secret_findings", "get_secret_finding", "list_secret_findings_grouped", "list_secrets_detection_rules",
+    "list_users", "get_wiz_service_account", "list_wiz_portal_roles", "get_wiz_portal_role",
+    "list_identities", "get_identity", "list_principals", "get_principal",
+    "list_system_activity_logs", "get_tenant_contacts", "get_account_team_contacts",
+    "list_data_findings", "get_data_finding", "get_data_scan_results",
+    "create_penetration_test_finding", "get_graph_entity_raw_data",
+)
+
+
+def wiz_tool_scopes() -> dict[str, str]:
+    """The scope each named Wiz tool sits behind on the `wiz-mcp` target: its area's, and
+    the closed scope for a tool that is never opened, which wins over any area."""
+    behind = {tool: scope for scope, tools in WIZ_AREAS.values() for tool in tools}
+    return {**behind, **dict.fromkeys(WIZ_NEVER_OPENED, WIZ_CLOSED_SCOPE)}
+
+
+def wiz_lane(permission: str = WIZ_ALL) -> Lane | None:
+    """The lane one Wiz permission earns: the target, behind its own area's scope, or
+    behind every area's for full read access. None for a name that is not Wiz's."""
+    if permission == WIZ_ALL:
+        scopes = tuple(sorted(scope for scope, _ in WIZ_AREAS.values()))
+    elif permission in WIZ_AREAS:
+        scopes = (WIZ_AREAS[permission][0],)
+    else:
+        return None
+    return Lane(scopes=scopes, handlers=(WIZ_TARGET,), allow=(f"{WIZ_TARGET}.*",))
+
+
 # vendor -> the lane to a target the room puts on the gateway, for ANY permission of that vendor.
 TARGET_LANES: dict[str, Lane] = {
     # Datadog's hosted MCP server (kobo#327), each agent's calls carrying its leased key.
@@ -167,6 +241,9 @@ TARGET_PERMISSION_LANES: dict[tuple[str, str], Lane] = {
     # connection never offers this permission (its ceiling is the read tier).
     ("atlassian", "atlassian_jira_issues_write"): Lane(scopes=("atlassian:read", "atlassian:jira-write"),
                                                        handlers=("atlassian",), allow=("atlassian.*",)),
+    # Wiz: each read earns its own area's scope on the one target, full read access every area's.
+    **{(WIZ_VENDOR, permission): lane for permission in (WIZ_ALL, *WIZ_AREAS)
+       if (lane := wiz_lane(permission)) is not None},
 }
 # The permissions a room target serves tools for, where that is not every permission of its
 # vendor (kobo#474): Datadog's hosted server serves a fixed default set of tools, and the

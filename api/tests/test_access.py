@@ -7721,6 +7721,175 @@ def test_amplitude_connects_with_a_service_account_the_service_checks_keeps_and_
     assert bab.credentials == kept
 
 
+WIZ_READS = ["wiz_issues_read", "wiz_vulnerabilities_read", "wiz_configuration_read", "wiz_inventory_read",
+             "wiz_code_read", "wiz_runtime_read", "wiz_cost_read"]
+WIZ_CATALOGUE = {"wiz": {"vendor": "wiz", "groups": [
+    {"name": "Access level", "permissions": [
+        {"name": "wiz_all_read", "tier": "read", "label": "Full read access", "description": "Read-only access to Wiz.",
+         "level": "all", "covers": WIZ_READS}]},
+    {"name": "Areas", "permissions": [{"name": name, "tier": "read", "label": name, "description": name} for name in WIZ_READS]}],
+    "tiers": _TIERS[:1]}}
+WIZ_BODY = {"vendor": "wiz", "name": "Wiz", "base_access": "write", "auth": "wiz_service_account",
+            "identity": {"client_id": "wiz-client-1", "data_center": "US17"}, "secrets": {"CLIENT_SECRET": "wiz-secret"}}
+
+
+def _wiz_room(tmp_path, fake_storage, bab, **overrides):
+    """A room whose tool gateway reaches servers through the permission service."""
+    config = _config(tmp_path, bab_url="http://bab.bab.svc:8080", agentgateway_url="https://tools.example.com/mcp", **overrides)
+    client, headers = _client__api_admin_integrations(
+        tmp_path, fake_storage, config, sero=FakeSero(),
+        github=FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True))
+    client.app.state.clients.bab = bab
+    admin = client.app.state.clients.liminal_admin = FakeLiminalAdmin()
+    return client, headers, admin
+
+
+def test_wiz_connects_through_the_permission_service_which_tries_and_keeps_the_pair_and_is_sent_the_tool_rules(
+        tmp_path, fake_storage):
+    """Gate (authorization, secrets): Wiz is the client ID and secret of a Wiz MCP integration and
+    the tenant's data center. The permission service tries the pair before anything is kept, then
+    keeps it; the room and the gateway hold no secret and it is never echoed. The connection is
+    read only whatever was asked, goes to the service with its data center, toolset and tool
+    rules, and its target names each tool behind its area's scope and every other tool behind a
+    scope nobody earns. A warning from the probe is kept on the row. Removing it takes the
+    credential, the target and the lane back."""
+    from kobo_api import admin_integrations, gateway_lane
+    from kobo_api.gateway_lane import ISSUER
+    bab = FakeBab(integrations=[], catalogue=WIZ_CATALOGUE)
+    bab.keeps = {"wiz"}
+    bab.wiz_mcp_closed = True
+    client, headers, admin = _wiz_room(tmp_path, fake_storage, bab)
+    admin.grants[(ISSUER, "sage")] = GatewayGrant(issuer=ISSUER, persona="sage", scopes=("wiz:cost",), allowed_handlers=("wiz-mcp",))
+    sero = client.app.state.clients.sero
+
+    response = client.post("/api/admin/integrations", json=WIZ_BODY, headers=headers)
+
+    row = response.json()
+    assert row["id"] == "wiz" and row["state"] == "applied" and row["base_access"] == "read", row
+    assert bab.wiz_probes == [("wiz-client-1", "us17", "devops")]
+    assert bab.credentials == {"wiz": {"client_id": "wiz-client-1", "client_secret": "wiz-secret"}}
+    assert "wiz-secret" not in response.text and not sero.puts and not sero.syncs
+    assert row["spec"]["identity"] == {"client_id": "wiz-client-1", "data_center": "us17", "toolset": "devops"}
+    assert row["spec"]["url"] == "https://mcp.app.wiz.io/?toolset=devops"
+    assert row["spec"]["warnings"] == ["Wiz took the client ID and secret, and its MCP server did not open for them."]
+    (integ,) = bab.integrations("x")
+    assert integ["vendor"] == "wiz" and integ["ceiling"] == sorted(["wiz_all_read", *WIZ_READS]) and integ["credential_kept"] is True
+    assert {k: integ["spec"][k] for k in ("name", "data_center", "toolset")} == {
+        "name": "Wiz", "data_center": "us17", "toolset": "devops"}
+    rules = integ["spec"]["tool_rules"]
+    assert rules["default"] == [] and rules["tools"]["list_issues"] == ["wiz_all_read", "wiz_issues_read"]
+    assert rules["tools"]["get_resource_cost"] == ["wiz_all_read", "wiz_cost_read"] and rules["tools"]["list_secret_findings"] == []
+    target = admin.targets["wiz-mcp"]
+    assert (target["url"], target["catalog_token_provider"], target["required_scope"]) == (
+        "https://mcp.app.wiz.io/?toolset=devops", "lease:wiz", "wiz:closed")
+    assert target["tool_scopes"] == gateway_lane.wiz_tool_scopes() and admin_integrations.carried_target(target)
+    assert not admin_integrations.gateway_holds("wiz", "wiz_service_account") and admin_integrations.gateway_holds("wiz", "api_keys")
+    # A pair Wiz refuses, a missing secret, something that is no data center and an unknown toolset keep nothing new.
+    kept = dict(bab.credentials)
+    for changes, said in (({"identity": {"client_id": "wiz-refuse", "data_center": "us17"}}, "Wiz refused the client ID and secret"),
+                          ({"secrets": {}}, "the client ID and the client secret of a Wiz MCP integration"),
+                          ({"identity": {"client_id": "wiz-client-1", "data_center": "wiz-secret"}}, "such as us17 or eu1"),
+                          ({"identity": {"client_id": "wiz-client-1", "data_center": "us17", "toolset": "all"}}, "not a Wiz toolset")):
+        r = client.post("/api/admin/integrations", json={**WIZ_BODY, **changes}, headers=headers)
+        assert r.status_code == 409 and said in r.json()["error"] and "wiz-secret" not in r.text, r.text
+    assert bab.credentials == kept
+    # A table corrected in a later release reaches a target the gateway already serves.
+    admin.targets["wiz-mcp"] = {**target, "tool_scopes": {"list_issues": "wiz:cost"}}
+    with client.app.state.session_factory() as session:
+        assert admin_integrations.reconcile_targets(session, client.app.state.clients)["put"] == 1
+    assert admin.targets["wiz-mcp"]["tool_scopes"] == gateway_lane.wiz_tool_scopes()
+
+    out = client.delete("/api/admin/integrations/wiz", headers=headers).json()
+
+    assert out["access"].startswith("removed") and out["secret"] == "removed" and "sage" in out["gateway"], out
+    assert bab.credentials == {} and bab.integrations("x") == [] and admin.targets == {} and (ISSUER, "sage") not in admin.grants
+
+
+def test_a_wiz_grant_opens_its_own_areas_tools_and_some_tools_open_for_nobody():
+    """Gate (authorization): what a Wiz permission opens is one table. One area's read opens that
+    area's tools and no other's, at the gateway and in the rules the permission service decides
+    by; full read access opens every area's; a tool no area names, and each tool that is never
+    opened, stays closed with every area held."""
+    from kobo_api import admin_integrations as ai
+    from kobo_api import agentgateway_admin, gateway_lane
+    from kobo_api.models import AdminIntegration
+    row = AdminIntegration(id="wiz", vendor="wiz", name="Wiz", base_access="read", created_by="ops@example.com",
+                           spec={"auth": ai.WIZ_AUTH, "identity": {"client_id": "c", "data_center": "us17", "toolset": "core"}})
+    target, lanes = ai.wiz_target_spec(row), _lanes()
+    assert target["url"] == "https://mcp.app.wiz.io/?toolset=core" and ai.shares_one_credential(row)
+    areas = {permission: set(tools) for permission, (_, tools) in gateway_lane.WIZ_AREAS.items()}
+    named = set().union(*areas.values())
+    assert set(areas) == set(WIZ_READS) and sum(map(len, areas.values())) == len(named) == 52
+    assert not named & set(gateway_lane.WIZ_NEVER_OPENED) and len(gateway_lane.WIZ_NEVER_OPENED) == 20
+
+    def opened(*permissions):
+        """The tools an agent holding these may call: at the gateway, and by the service's rules."""
+        held = gateway_lane.lanes_of([("wiz", p) for p in permissions], lanes)
+        grant = {"persona": "sage", "scopes": sorted({s for lane in held for s in lane.scopes}),
+                 "allowed_handlers": sorted({h for lane in held for h in lane.handlers})}
+        (rule,) = agentgateway_admin.rules_for(grant, {"wiz-mcp": target}) or [""]
+        at_gateway = {tool for tool in target["tool_scopes"] if f'"{tool}"' in rule}
+        assert "mcp.tool.name in [" in rule or not at_gateway  # only named tools, never the whole target
+        rules = gateway_lane.tool_rules(target, "wiz", ["wiz_all_read", *WIZ_READS], lanes)
+        by_rules = {tool for tool, needs in rules["tools"].items() if set(needs) & set(permissions)}
+        assert rules["default"] == [] and at_gateway == by_rules
+        return by_rules
+
+    assert opened("wiz_cost_read") == areas["wiz_cost_read"] == {
+        "get_cost_analysis_grouped", "list_cost_optimization_opportunities", "get_resource_cost", "get_kubernetes_cost"}
+    assert opened("wiz_issues_read", "wiz_code_read") == areas["wiz_issues_read"] | areas["wiz_code_read"]
+    assert opened("wiz_all_read") == opened(*WIZ_READS) == opened("wiz_all_read", *WIZ_READS) == named
+    assert opened() == set()
+    # The rules name every never-opened tool for nobody, and a tool the table does not name is not in them:
+    # it falls to the default, which is nobody too.
+    rules = gateway_lane.tool_rules(target, "wiz", ["wiz_all_read", *WIZ_READS], lanes)
+    assert all(rules["tools"][tool] == [] for tool in gateway_lane.WIZ_NEVER_OPENED)
+    assert "some_new_tool" not in rules["tools"] and "create_penetration_test_finding" in rules["tools"]
+    # A never-opened name wins over an area that names it by mistake.
+    assert gateway_lane.wiz_tool_scopes()["list_secret_findings"] == gateway_lane.WIZ_CLOSED_SCOPE
+    assert gateway_lane.WIZ_CLOSED_SCOPE not in lanes.managed_scopes and "wiz:cost" in lanes.managed_scopes
+
+
+def test_a_wiz_connect_the_room_cannot_serve_or_over_an_earlier_key_pair_row_stores_nothing(tmp_path, fake_storage):
+    """Gate (secrets, integrity): Wiz needs the permission service, a service that knows Wiz, and a
+    tool gateway that reaches servers through the service; each missing is a sentence before Wiz
+    is asked anything. A Wiz row an earlier version made as a key pair still lists as it was, and a
+    connect over it is refused: its Remove takes back what it stored."""
+    from kobo_api import admin_integrations
+    for name in ("off", "first", "old", "pair"):
+        (tmp_path / name).mkdir()
+    client, headers = _client__api_admin_integrations(tmp_path / "off", fake_storage, _config(tmp_path / "off"),
+                                                       github=FakeGitHub(existing_repos={GATEWAY_REPO}), sero=FakeSero())
+    r = client.post("/api/admin/integrations", json=WIZ_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Wiz needs the permission service, which keeps the integration's client ID and secret and decides what each "
+        "agent may read; turn Access on first")
+    # The permission service is on and the room names only the gateway it had first.
+    bab = FakeBab(integrations=[], catalogue=WIZ_CATALOGUE)
+    client, headers = _access_client(tmp_path / "first", fake_storage, bab=bab)
+    r = client.post("/api/admin/integrations", json=WIZ_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == admin_integrations.WIZ_NEEDS_CARRIER and "\u2014" not in r.text
+    assert bab.wiz_probes == [] and bab.integrations("x") == []
+    # A permission service from before it knew Wiz.
+    older = FakeBab(integrations=[])
+    client, headers, _ = _wiz_room(tmp_path / "old", fake_storage, older)
+    r = client.post("/api/admin/integrations", json=WIZ_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "this room's permission service does not keep a Wiz connection yet; it needs a newer version first")
+    assert older.wiz_probes == [] and older.credentials == {}
+    # A key pair row from an earlier version, in a room that still names the first gateway too.
+    bab = FakeBab(integrations=[], catalogue=WIZ_CATALOGUE)
+    client, headers, _ = _wiz_room(tmp_path / "pair", fake_storage, bab)
+    pair = {"vendor": "wiz", "name": "Wiz", "base_access": "read", "auth": "api_keys",
+            "secrets": {"CLIENT_ID": "w-1", "CLIENT_SECRET": "w-2"}}
+    assert client.post("/api/admin/integrations", json=pair, headers=headers).status_code == 201
+    r = client.post("/api/admin/integrations", json=WIZ_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Wiz is connected here the way an earlier version did it; remove that connection first, then add Wiz again")
+    (kept,) = client.get("/api/admin/integrations", headers=headers).json()["integrations"]
+    assert (kept["id"], kept["spec"]["auth"]) == ("wiz", "api_keys") and bab.wiz_probes == [] and bab.credentials == {}
+
+
 def test_a_connection_that_is_good_and_reaches_nothing_says_so_on_its_row(tmp_path, fake_storage):
     """Gate (authorization): the permission service's probe can pass with a warning (an
     Amplitude service account that can see no project). The connect goes through, the row

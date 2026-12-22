@@ -429,7 +429,7 @@ each key stands alone.
   agentgateway (below); until then they stay where they are, so no agent loses a tool on the
   way. The first gateway keeps its own handlers, and the connections only it holds the
   credential for: a vendor the room has no kind of its own for, connected with a plain
-  token, a key pair (Wiz) and Azure. Each agent's grant is written to both, and each agent's bundle names
+  token, a key pair and Azure. Each agent's grant is written to both, and each agent's bundle names
   both.
   An agent that runs its team's own code is not waited for, and reaches a moved server only
   once its own bundle names agentgateway.
@@ -501,7 +501,14 @@ each key stands alone.
   service, which serves Fastly from tools of its own (`fastly` in that service's
   `BAB_TOOLS`, permission service 0.4.51 or later), so it is offered in any room with the
   permission service on. A Fastly row an earlier version made with a plain token is
-  removed first, and Fastly is then added again from its tile. A connection's
+  removed first, and Fastly is then added again from its tile. Wiz is not one of them
+  either: the permission service keeps the client ID and secret of a Wiz MCP integration
+  and signs each call it carries to Wiz's own MCP server in with them (permission service
+  0.4.52 or later). Only that service can make a Wiz call, so Wiz connects in a room that
+  names `agentgateway_url`, alone or beside the first gateway, and is refused in a sentence
+  before Wiz is asked anything in a room that names only the first gateway. A Wiz row an
+  earlier version made as a key pair is removed first, and Wiz is then added again from
+  its tile. A connection's
   detail says nothing of `gateway_namespace` in such a room, since only the first gateway
   reads a credential synced there.
 - *An agent's token for the gateway.* An agent signs in to agentgateway with its pod's own

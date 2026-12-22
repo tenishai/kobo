@@ -93,6 +93,7 @@ class BabClient(Protocol):
     def probe_datadog(self, service_account_id: str, actor: str) -> dict: ...
     def probe_github(self, installation_id: str, actor: str) -> dict: ...
     def probe_amplitude(self, client_id: str, client_secret: str, region: str, actor: str) -> dict: ...
+    def probe_wiz(self, client_id: str, client_secret: str, data_center: str, toolset: str, actor: str) -> dict: ...
     def mcp_identity(self, actor: str) -> dict: ...
     def probe_mcp(self, token_url: str, resource: str, sign_in: str, actor: str, client_id: str | None = None,
                   client_secret: str | None = None) -> dict: ...
@@ -309,6 +310,17 @@ class HttpxBabClient:
         return self._call("POST", "/probe/amplitude", actor,
                           json={"client_id": client_id, "client_secret": client_secret, "region": region},
                           what=f"the Amplitude service account {client_id}")
+
+    def probe_wiz(self, client_id: str, client_secret: str, data_center: str, toolset: str, actor: str) -> dict:
+        """`POST /probe/wiz` (bab 0.4.52): the service tries a Wiz MCP integration's client
+        ID and secret at Wiz's token address once, before anything is kept, then asks Wiz's
+        MCP server to open for them; a server that does not open comes back as a sentence
+        under `warnings`, not as a refusal. The secret rides only in the body, and the
+        service scrubs it from a refusal."""
+        return self._call("POST", "/probe/wiz", actor,
+                          json={"client_id": client_id, "client_secret": client_secret,
+                                "data_center": data_center, "toolset": toolset},
+                          what=f"the Wiz client ID {client_id}")
 
     def mcp_identity(self, actor: str) -> dict:
         """`GET /identity/mcp` (tenishai/bab#120): the signed identity the service shows an

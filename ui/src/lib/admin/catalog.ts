@@ -3,7 +3,7 @@
 // 2026-10-25): AWS is a role the gateway assumes, Google Cloud is the room's
 // identity granted once on an organization, or on one project (kobo#390, kobo#405),
 // either naming the Vertex AI project, Azure is a federated app registration,
-// Wiz is a service-account key pair, the rest are API tokens. Datadog, with the
+// the rest are API tokens. Datadog, with the
 // permission service on, is a service account the service mints a scoped
 // application key per agent from (kobo#322); with it off, a key pair served
 // through the gateway (`DATADOG_GATEWAY`).
@@ -26,8 +26,11 @@
 // signed identity or a client id and secret, or every agent shares one fixed token. Amplitude (2026-12-02) is a
 // service account, read-only, one connection per data region (kobo#610). Both need the permission service, which keeps the credential
 // and leases it, so neither is offered with the service off.
+// Wiz (2026-12-22) is the client ID and secret of a "Wiz MCP" integration and the tenant's
+// data center. The permission service keeps the pair and signs each call to Wiz's own MCP
+// server in with it, read only, so it is not offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
-export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
+export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account" | "wiz_service_account";
 
 export type CatalogField = {
   key: string;
@@ -116,7 +119,9 @@ export const AMPLITUDE_AUTH = "amplitude_service_account";
 export const GWORKSPACE_AUTH = "google_workspace";
 /** Fastly: one API token, kept by the permission service and used by its own tools. */
 export const FASTLY_AUTH = "fastly_token";
-export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH]);
+/** Wiz: a Wiz MCP integration's client ID and secret, kept by the permission service. */
+export const WIZ_AUTH = "wiz_service_account";
+export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH, WIZ_AUTH]);
 
 export const CATALOG: CatalogEntry[] = [
   {
@@ -181,11 +186,13 @@ export const CATALOG: CatalogEntry[] = [
     note: "No client secret. The app registration carries a federated credential for the gateway's identity.",
   },
   {
-    id: "wiz", name: "Wiz", summary: "Security findings and issues.", auth: "api_keys",
+    id: "wiz", name: "Wiz", summary: "Security issues, vulnerabilities, inventory and cost.", auth: "wiz_service_account",
     fields: [
-      { key: "CLIENT_ID", label: "Service account client ID", secret: true },
-      { key: "CLIENT_SECRET", label: "Service account client secret", secret: true },
+      { key: "client_id", label: "Client ID", secret: false },
+      { key: "CLIENT_SECRET", label: "Client secret", secret: true },
+      { key: "data_center", label: "Data center", secret: false, placeholder: "us17" },
     ],
+    note: "Four steps in Wiz. 1. Turn on Settings, Tenant, AI Features, Remote MCP Server. 2. Add an integration of the type Wiz MCP: keep its default permissions, leave \"create penetration test findings\" unticked, and limit it to Projects if agents should see only some. 3. Copy its client ID and client secret here, and the data center shown under Tenant Info. 4. If the tenant restricts IP addresses, allow the room's outbound address. The integration only reads, and every agent shares it: Wiz's log shows the integration, the room's audit shows which agent asked. Secret findings, sensitive-data findings, users and roles are never opened to an agent.",
   },
   {
     id: "fastly", name: "Fastly", summary: "Services, TLS, traffic and purges by surrogate key.", auth: "fastly_token",
@@ -252,7 +259,7 @@ export const DATADOG_GATEWAY: CatalogEntry = {
 /** A kind whose credential only a tool gateway holds itself: a vendor's plain token, a key
  * pair, an Azure app registration. Atlassian's token is not one: the permission service
  * keeps a service account's key as it keeps a user's email and token. Nor is a vendor with
- * a kind of its own that the permission service serves (Okta, Fastly). */
+ * a kind of its own that the permission service serves or carries (Okta, Fastly, Wiz). */
 export function gatewayHolds(c: CatalogEntry): boolean {
   return c.auth === "api_keys" || c.auth === "azure_federated" || (c.auth === "token" && c.id !== "atlassian");
 }
