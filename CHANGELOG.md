@@ -6,6 +6,66 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+Needs the permission service at 0.4.54 or later for write access requested this way. In
+front of an older one the room works as before and offers no such change.
+
+### Added
+
+- **Write access is requested for exactly what it is for, through an assistant.** At a
+  vendor that takes it, nobody ticks a write permission. A person asks their own
+  assistant, connected to the room, what an agent must change. The room's operations
+  steer the conversation to the narrowest request that does the job, one request is
+  filed, a reviewer approves it on Admin, Review, and it shows on the agent's Access tab
+  as one plain line. The first change offered is on Google Workspace: **Change cells in a
+  Sheet**, for the spreadsheets and ranges a request names.
+  - Six operations, each a route under `/api/agents/{name}/access/write`:
+    `kobo_list_write_options` (what a connection can be asked to allow),
+    `kobo_get_write_option` (one option whole: what narrows it, what it never opens, how
+    long it lasts), `kobo_list_write_scope_values` (the real values to pick from, with
+    search), `kobo_check_write_request` (what a request would open, what stops it, and
+    how it could be narrower; it writes nothing), `kobo_request_write_access` (files it)
+    and `kobo_get_write_request` (where it stands). The first two and the last are for
+    anyone who sees the agent. Values, the check and the request are for the agent's
+    owner, a person who manages it or a room operator, and never for the agent's own
+    account.
+  - The check guides. It refuses only what is not a real request: a change the
+    connection does not offer, a value that is not there, no reason, days outside 1 to
+    365. A request that is wider than suggested can still be filed, with why it is
+    wide, and its reviewer sees it marked.
+  - An approved change has no end date unless the request or the reviewer sets one,
+    from 1 to 365 days.
+  - **Admin, Review** lists a write request above the permission requests and decides
+    it by itself: the change in plain words with the agent and the connection, who
+    asked, the term and what is wider than suggested; opened, **Opens**, **Does not
+    open** and **Why** in the requester's assistant's words, as plain text. A reviewer
+    approves as filed, or first unticks a value, names values for what was left open,
+    sets or clears the days. `POST /api/admin/access/decide` takes `scope` and `days`
+    for the approval of one such request, and the audit row says what was changed.
+    Approving stays a person's press and is not an operation.
+  - **An agent's Access tab** has **Approved changes** under a vendor that takes them:
+    each change in plain words, who approved it and when, when it ends, and **Revoke
+    now**; a request still with the reviewers reads **Waiting for review**. One line
+    says changes are requested through an assistant and links to **Connect your
+    assistant**. `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it,
+    carries `approved_changes` and `pending_changes` on every connected account.
+  - What an agent is told about its own access says an approved change in the same
+    plain words.
+  - The server tells a connected assistant how write access is asked for when it
+    connects.
+
+### Changed
+
+- **Google Workspace's Change shared files is no longer a permission to tick.** The
+  permission service no longer offers it. An agent that holds it keeps it until it ends,
+  listed under Approved changes as **Approved before scoped changes: Change shared
+  files**, with **Revoke now**. Every other vendor's write permissions are unchanged.
+- `kobo_request_access` refuses a change that is requested with a scope, in a sentence
+  that names `kobo_list_write_options`.
+- There is no operation that takes a waiting write request back: a reviewer's denial
+  ends it.
+- `tools/list` is 18,558 characters, from 18,038: the two access tools say where write
+  access is asked for. The six new operations are run by name and add nothing to it.
+
 ## [0.3.131] - 2026-12-22
 
 ### Changed
