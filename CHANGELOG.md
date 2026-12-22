@@ -41,7 +41,8 @@ All notable changes to kobo are documented here. The format follows
   the fields of its body, its checks are the route's and its answer is the route's body.
   Eight operations that were each one route are declared this way now, with the answers they
   gave before. `AGENTS.md` says how to offer a new route.
-
+- **The bundle schema the room checks its bundles against is daedalus 0.18.0's.** It adds
+  `model.cache` and the engines' `env` lists. The room writes neither, so no bundle changes.
 - **The room's MCP read tools answer with what the page's route returns.** `kobo_whoami`,
   `kobo_list_agents` and `kobo_feed` call the routes the pages call, and `kobo_get_agent`,
   `kobo_list_skills` and `kobo_list_learnings` pass on every field of theirs. `kobo_whoami`
