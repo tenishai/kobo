@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.122] - 2026-12-22
+
 ### Added
 
 - **An agent that runs its team's own code reaches the tool gateway with its own token.** In
