@@ -175,10 +175,10 @@ def _in_use(session: Session) -> dict[str, int]:
 
 
 def _following(session: Session) -> int:
-    """How many agents follow the room's default: every agent the room
-    writes a helper for whose owner has not picked."""
+    """How many agents use the room's default: every agent that has a helper
+    to choose (`off_for`) and whose owner has not picked."""
     agents = session.query(Agent).filter(Agent.helper_model_custom.is_(False)).all()
-    return sum(1 for agent in agents if writes_bundle(agent))
+    return sum(1 for agent in agents if off_for(agent) is None)
 
 
 # --- the admin's half ----------------------------------------------------------

@@ -97,19 +97,30 @@
     });
   }
 
-  // Helper models: which offered models an owner may give an agent for its
-  // small side tasks, and the room's default among them. A tick or a pick of
-  // the default saves at once, like the ticks above; the whole list goes
-  // each time. Unticking a model agents use changes nothing for them: each
-  // keeps it until its owner picks another, and the last column counts them.
+  // Helper models: which offered models an agent may use for its small side
+  // tasks, and the room's default among them, which every agent uses until
+  // its owner picks another. A tick or a pick of the default saves at once,
+  // like the ticks above; the whole list goes each time. The room has a
+  // default while any model is ticked: the first tick is it, and unticking
+  // it leaves the room to pick another. A new default restarts the agents
+  // that follow it, once each, and the save says which. Unticking a model
+  // an agent has as its own value changes nothing for it: it keeps it until
+  // its owner picks another, and the last column counts them.
   const helpers = createQuery(() => adminHelperModelsQuery());
   const putHelpers = createMutation(() => putAdminHelperModelsMutation(queryClient));
   const helperRows = $derived(helpers.data?.models ?? []);
   const helperCount = $derived(helperRows.filter((m) => m.helper).length);
 
+  /** Who restarts with a save: up to three names, else how many. */
+  function restartLine(names: string[]): string | undefined {
+    if (names.length === 0) return undefined;
+    const who = names.length > 3 ? `${names.length} agents` : names.join(", ");
+    return `${who} ${names.length === 1 ? "restarts" : "restart"} once with it in the next few minutes.`;
+  }
+
   function saveHelpers(allowed: string[], fallback: string | null, done: string): void {
     putHelpers.mutate({ allowed, default: fallback }, {
-      onSuccess: () => toast.success(done),
+      onSuccess: (out) => toast.success(done, restartLine(out.restarting ?? [])),
       onError: (err: unknown) => toast.error("Could not save the helper models", errorMessage(err, "Try again in a moment.")),
     });
   }
@@ -124,9 +135,9 @@
     );
   }
 
-  function pickDefault(model: AdminHelperModel | null): void {
+  function pickDefault(model: AdminHelperModel): void {
     const allowed = helperRows.filter((m) => m.helper).map((m) => m.id);
-    saveHelpers(allowed, model?.id ?? null, model ? `${model.label} is the default helper model` : "No default helper model");
+    saveHelpers(allowed, model.id, `${model.label} is the default helper model`);
   }
 
   /** The line under a model's name: the cloud's own id, or the name two clouds share. */
@@ -167,7 +178,7 @@
     <section class="models" aria-labelledby="models-helper">
       <h3 id="models-helper" class="panel__subheading">Helper models <span class="models__count">{helperCount}</span></h3>
       <p class="models__lead">
-        Owners pick one of these for an agent's small side tasks. {helpers.data?.recommendation}
+        Agents use one of these for their small side tasks. {helpers.data?.recommendation}
       </p>
       <div class="table-card">
         <table class="panel__table">
@@ -216,26 +227,14 @@
                 <td class="col-count">{m.agents}</td>
               </tr>
             {/each}
-            {#if helperCount > 0}
-              <tr>
-                <td>No default</td>
-                <td class="col-tick"></td>
-                <td class="col-tick">
-                  <input
-                    type="radio"
-                    name="helper-default"
-                    aria-label="No default helper model"
-                    checked={!helpers.data?.default}
-                    disabled={putHelpers.isPending}
-                    onchange={() => pickDefault(null)}
-                  />
-                </td>
-                <td class="col-count"></td>
-              </tr>
-            {/if}
           </tbody>
         </table>
       </div>
+      {#if helperCount > 0}
+        <p class="models__note">
+          Agents without their own choice use the default ({helpers.data?.following ?? 0} now). Each restarts once when it changes.
+        </p>
+      {/if}
     </section>
   {/if}
 {/snippet}
@@ -406,6 +405,13 @@
   .helper__tag--pick {
     background: var(--accent-soft);
     color: var(--ink);
+  }
+
+  /* A description, so in ink. */
+  .models__note {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.85rem;
   }
 
   .models__error {

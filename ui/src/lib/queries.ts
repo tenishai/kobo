@@ -200,6 +200,7 @@ import {
   putAgentHelperModel,
   putAdminHelperModels,
   type AgentHelperModel,
+  type HelperModelChange,
   type AdminHelperModels,
   putAgentContextUse,
   type ContextUseChange,
@@ -1212,7 +1213,7 @@ export function agentHelperModelQuery(name: string) {
 
 export function putAgentHelperModelMutation(queryClient: QueryClient, name: string) {
   return {
-    mutationFn: (model: string | null) => putAgentHelperModel(name, model),
+    mutationFn: (change: HelperModelChange) => putAgentHelperModel(name, change),
     onSuccess: (out: AgentHelperModel) => {
       queryClient.setQueryData(["agents", name, "helper-model"], out);
       queryClient.invalidateQueries({ queryKey: ["admin", "helper-models"] });
@@ -1243,6 +1244,8 @@ export function putAdminHelperModelsMutation(queryClient: QueryClient) {
     onSuccess: (out: AdminHelperModels) => {
       queryClient.setQueryData(["admin", "helper-models"], out);
       queryClient.invalidateQueries({ queryKey: ["catalog", "helper-models"] });
+      // The agents that follow the default move with it.
+      queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] === "agents" && query.queryKey[2] === "helper-model" });
     },
   };
 }

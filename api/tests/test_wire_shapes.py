@@ -6703,7 +6703,7 @@ def test_an_agent_follows_the_rooms_default_helper_until_its_owner_picks(tmp_pat
 
     # The first tick is the default. Nothing is written: an older runtime, its own code, no key.
     saved = room([HAIKU])
-    assert (saved["default"], saved["following"], saved["restarting"]) == (HAIKU, 2, ["nokey"])
+    assert (saved["default"], saved["following"], saved["restarting"]) == (HAIKU, 1, ["nokey"])
     assert (github.kept, cloned(), key()) == (0, [], ["claude-sonnet-4-5"])
     assert rows() == {"clio": (None, False), "nokey": (None, False), "own": (OPUS, True), "team-code": (None, False)}
 
