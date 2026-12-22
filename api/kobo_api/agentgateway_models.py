@@ -378,6 +378,18 @@ class AgentGatewayModels:
             state["keys"][key_id]["max_budget"] = max_budget
             self._file.write(state)
 
+    def allow_key_model(self, alias: str, model: str) -> bool:
+        with self._file.lock:
+            state = self._file.state()
+            key = state["keys"].get(alias)
+            if key is None:
+                return False
+            models = list(key.get("models") or [])
+            if model not in models:
+                key["models"] = sorted([*models, model])
+                self._file.write(state)
+        return True
+
     # ---- what was metered -----------------------------------------------------
 
     def daily_activity(self, start_date: str, end_date: str) -> list[dict]:

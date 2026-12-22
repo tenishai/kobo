@@ -6,8 +6,45 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An agent can have a helper model.** A second, smaller model for the agent's small side
+  tasks, today deciding what is worth remembering after each reply. An owner picks it on
+  the **Helper model** row under **Model** in **Harness, Model and runtime**: a radio list
+  of the models the room allows as helpers, a first option for none (the agent uses its
+  own model), and one **Save** that is live only when the choice differs and restarts the
+  agent once. New agent offers the same choice under the model, on the room's default
+  when there is one. The room writes the choice into the agent's bundle as
+  `memory.filter_model`, named as the agent's own model is named, for an agent built on
+  runtime 0.17.0 or later; an older agent reads that its runtime must be updated first and
+  nothing is written. In a room with the model gateway the helper is added to what the
+  agent's key may call before the bundle names it, without a new key, and a gateway that
+  does not take it refuses the change with nothing written. A later **Change model** keeps
+  the helper in the bundle and on the new key. Without the gateway a helper has to be
+  served where the agent's own model is. Operations: `kobo_list_helper_models`,
+  `kobo_get_helper_model`, `kobo_set_helper_model`. Routes: `GET
+  /api/catalog/helper-models`, `GET` and `PUT /api/agents/{name}/helper-model`. A create
+  that says nothing about a helper takes the room's default.
+- **Admin, Models has a Helper models table.** Each offered model has a **Helper** tick
+  (owners may use it as a helper), a **Default** mark on one of the ticked models, and
+  **Agents using it**. One line recommends a fast, lower-cost model, and the page marks
+  **Recommended** on a model the org list grades `fast` or whose own name carries a small
+  family member's word (Haiku, Flash, Lite, Mini, Nano, Small); the room holds no price
+  list. A tick saves at once, as the ticks above it do. Unticking a helper changes nothing
+  for the agents that use it: each keeps it until its owner picks another. Hiding or
+  renaming a model that an agent uses as its helper is refused in a room with the model
+  gateway, as it already was for a model agents run on. Routes: `GET` and `PUT
+  /api/admin/models/helper`. New column `agents.helper_model` and setting `models.helper`.
+
 ### Changed
 
+- **Model lists show names, not grades.** New agent, **Change model** and an agent's
+  header no longer print "Best (most expensive)", "Balanced" or "Fast (cheapest)". A model
+  is shown by the label the room holds for it, and where that label is only a grade, by
+  the model's own name read off its id (`vertex_ai/claude-sonnet-4-5` reads "Claude Sonnet
+  4.5"). `GET /api/catalog/models` and `model_label` answer with that name. The stored
+  label, the `tier` and `family` keys and the name the model gateway serves a model under
+  are unchanged; a graded list still keeps a family's models together.
 - **An agent's Model and runtime section reads at a glance.** Each row is a name, its value
   or control, and at most one short line. **Runtime** prints the version the agent is built
   on, with its state and the one action on the same row: **Up to date**, or **The room

@@ -55,8 +55,10 @@ from kobo_api import (
     gateway_prs,
     github_access,
     group_book,
+    helper_model,
     kept_json,
     mcp_vendors,
+    model_names,
     model_providers,
     model_spend,
     room_credentials,
@@ -547,6 +549,10 @@ class CreateAgentRequest(BaseModel):
     team: str = "shared"
     skills: list[SkillPick] = []
     model: str | None = None
+    # The agent's helper model (`kobo_api.helper_model`): one of the ids
+    # `GET /api/catalog/helper-models` lists, or null for none. Left out, a
+    # new agent takes the room's default helper where it has one.
+    helper_model: str | None = None
     # purpose_tags (persona-metadata plan, Task 2): normalized/capped
     # server-side by `clean_tags` (kobo_api.purpose_tags) in the route,
     # never at the pydantic layer — de-dupe can bring an over-cap raw list
@@ -1382,15 +1388,16 @@ def _model_label(entries: list[ModelChoice], model_id: str) -> str:
     by number, and the name outlives the id (five agents on
     claude-sonnet-4-5 read as raw ids beside one on sonnet-5, 2026-10-01).
     The raw id, which the hover still shows, is the answer only when
-    nothing in the catalog is kin to it."""
+    nothing in the catalog is kin to it. A label that is only a grade
+    ("Balanced") reads as the model's own name (`model_names.shown`)."""
     for model in entries:
         if model.id == model_id:
-            return model.label
+            return model_names.shown(model)
     family, size = _model_family_size(model_id)
     if family and size:
         for model in entries:
             if _model_family_size(model.id) == (family, size):
-                return model.label
+                return model_names.shown(model)
     return model_id
 
 
@@ -2010,6 +2017,23 @@ class SetModelBody(BaseModel):
     /api/catalog/models`)."""
 
     model: str
+
+
+class SetHelperModelBody(BaseModel):
+    """`PUT /api/agents/{name}/helper-model`: one of the agent's helper
+    `options`, or null for none (the agent uses its own model)."""
+
+    model_config = ConfigDict(extra="forbid")
+    model: str | None = Field(default=None, max_length=300)
+
+
+class AdminHelperModels(BaseModel):
+    """`PUT /api/admin/models/helper`: the whole helper list, and the room's
+    default among it (null for none)."""
+
+    model_config = ConfigDict(extra="forbid")
+    allowed: list[str] = Field(default_factory=list, max_length=500)
+    default: str | None = Field(default=None, max_length=300)
 
 
 class SetPersonaBody(BaseModel):
@@ -4545,10 +4569,38 @@ def create_app(
             return view
         return {
             "models": [
-                {"id": m.id, "label": m.label, "family": m.family, "tier": m.tier}
+                {"id": m.id, "label": model_names.shown(m), "family": m.family, "tier": m.tier}
                 for m in cfg.models
             ],
             "default": cfg.models[0].id if cfg.models else None,
+        }
+
+    @app.get("/api/catalog/helper-models")
+    @offered(
+        "kobo_list_helper_models",
+        "The models an agent can use as its helper model.",
+        area="room",
+        gate=Gate.ANYONE,
+        guide="the-harness",
+        description="""
+        List the models this room lets an agent use as its helper model: a
+        smaller model for small side tasks such as deciding what to remember.
+        `models` are the ids `kobo_set_helper_model` accepts, each with its
+        label, and `default` is the one a new agent takes (null when the
+        room has none). `on` false means the room's runtime is older than
+        `min_runtime`, so a new agent takes no helper yet.
+        """,
+    )
+    def catalog_helper_models(session: Session = Depends(get_session)) -> dict:  # noqa: B008
+        cfg: Config = app.state.config
+        models = helper_model.choices(session, cfg, app.state.clients)
+        default = helper_model.default_id(session)
+        session.commit()  # the first read seeds the table
+        return {
+            "models": models,
+            "default": default if default in {m["id"] for m in models} else None,
+            "on": helper_model.on_for_new_agents(cfg),
+            "min_runtime": helper_model.MIN_RUNTIME_LABEL,
         }
 
     @app.get("/api/catalog/observability")
@@ -6564,6 +6616,40 @@ def create_app(
         session.commit()
         return JSONResponse(result)
 
+    @app.get("/api/admin/models/helper")
+    def admin_helper_models(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The Models page's helper table (`kobo_api.helper_model`): each
+        offered model with whether agents may use it as their helper model,
+        whether the room recommends it, and how many agents use it."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        out = helper_model.view(session, app.state.config, app.state.clients)
+        session.commit()  # the first read seeds the table
+        return JSONResponse(out)
+
+    @app.put("/api/admin/models/helper")
+    def admin_put_helper_models(
+        payload: AdminHelperModels, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Save which offered models may be helper models, and the room's
+        default among them. An agent that uses a model taken off the list
+        keeps it until its owner picks another."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            helper_model.set_room(
+                session, app.state.config, app.state.clients, allowed=payload.allowed, default=payload.default,
+                actor=actor, request=request,
+            )
+        except helper_model.BadChoice as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        session.commit()
+        return JSONResponse(helper_model.view(session, app.state.config, app.state.clients))
+
     @app.post("/api/admin/integrations", status_code=201)
     def admin_connect_integration(
         payload: AdminConnectIntegration, request: Request, session: Session = Depends(get_session)  # noqa: B008
@@ -8269,6 +8355,20 @@ def create_app(
             return JSONResponse(
                 {"error": "This room has no model yet. A room admin chooses one on the Agents page."}, status_code=409
             )
+        # The helper model (`kobo_api.helper_model`): the one asked for, or
+        # the room's default when the caller said nothing. A team guide
+        # takes none, like its model.
+        helper_id: str | None = None
+        if payload.archetype is None:
+            try:
+                helper_id = helper_model.for_a_new_agent(
+                    session, cfg, app.state.clients, payload.helper_model,
+                    said="helper_model" in payload.model_fields_set,
+                )
+            except helper_model.BadChoice as exc:
+                return JSONResponse({"error": str(exc)}, status_code=422)
+            except helper_model.Refused as exc:
+                return JSONResponse({"error": str(exc)}, status_code=409)
 
         # Checked last (a DB round-trip) rather than first: a malformed request
         # is a 422 regardless of whether the name happens to collide too.
@@ -8312,6 +8412,7 @@ def create_app(
             team=payload.team,
             purpose_tags=encode_tags(cleaned_tags),
             model_id=model_id,
+            helper_model=helper_id,
             cloud_identity=cloud_identity.for_a_new_agent(cfg),
             # No `runtime_image` here, deliberately: every agent builds on
             # the org default, and a NULL column keeps following that pin
@@ -14260,8 +14361,12 @@ def create_app(
                 )
                 if plan.off not in (context_use.OFF_UNREAD, context_use.OFF_OWN_CODE):
                     bounds = (plan.limits,)
+                # The key is made again here, so it has to name the agent's
+                # helper model too, and the bundle names the helper as this
+                # room's gateway calls it (`kobo_api.helper_model`).
                 issued = model_providers.deliver_models_key(
-                    clients, cfg, agent, models=model_providers.key_models(entries, rows, known, model_id),
+                    clients, cfg, agent,
+                    models=model_providers.key_models(entries, rows, known, model_id, agent.helper_model),
                     acting_email=getattr(request.state, "iap_email", None) or agent.created_by,
                     spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(session)),
                 )
@@ -14270,6 +14375,7 @@ def create_app(
                     agent_name=agent.name, config=cfg,
                     gateway_model=model_providers.gateway_model_for(known, model_id),
                     kubectl=clients.kubectl, issued=issued, context=bounds,
+                    helper=helper_model.bundle_id(cfg, known, agent.helper_model) if agent.helper_model else None,
                 )
             except ClientError as exc:
                 return _lane_failed("model change", agent, exc, AGENT_FILES_UNREACHABLE)
@@ -14279,6 +14385,13 @@ def create_app(
             if choice is None:
                 return JSONResponse(
                     {"error": f"there is no model {model_id!r} in the room's list"}, status_code=422
+                )
+            choice = ModelChoice(id=choice.id, label=model_names.shown(choice))
+            if not helper_model.keeps_after_model_change(cfg, agent, model_id):
+                return JSONResponse(
+                    {"error": "This agent's helper model is not served where that model is. "
+                              "Set its helper model to none first, then change the model."},
+                    status_code=409,
                 )
             location = vertex_location_for(cfg, model_id)
 
@@ -14327,6 +14440,92 @@ def create_app(
                 "previous_model": previous,
                 "wiring": result.how,
             }
+        )
+
+    @app.get("/api/agents/{name}/helper-model")
+    @offered(
+        "kobo_get_helper_model",
+        "An agent's helper model, and the ones it can take.",
+        area="agents",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The Harness tab's Helper model row for `agent`: `helper` is the
+        smaller model it uses for small side tasks such as deciding what to
+        remember (null means it uses its own model), `options` are the ones
+        its owner can pick, and `default` is the room's. `off` says why the
+        agent has none to choose: `runtime` (it must be updated to
+        `min_runtime` first) or `own_code`. An option marked `withdrawn` is
+        one the agent still uses that the room no longer offers as a helper.
+        """,
+    )
+    def agent_helper_model(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """The agent page's Helper model row: the helper it uses, what its
+        owner picks from, and why it has none to choose."""
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return agent
+        out = helper_model.agent_view(session, app.state.config, app.state.clients, agent)
+        session.commit()  # the first read seeds the table
+        return JSONResponse(out)
+
+    @app.put("/api/agents/{name}/helper-model")
+    @offered(
+        "kobo_set_helper_model",
+        "Set an agent's helper model, or none.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        idempotent=True,
+        description="""
+        Give `agent` a helper model: `model` is one of the `options` in
+        `kobo_get_helper_model`, or null for none, which puts its small side
+        tasks back on its own model. The agent restarts once to take the
+        change (`restarting`). `agent` must be READY, built by the room, and
+        on a runtime at or past `min_runtime`. Answers what
+        `kobo_get_helper_model` answers, with `restarting`.
+        """,
+    )
+    def set_agent_helper_model(
+        name: str, payload: SetHelperModelBody, request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Give this agent a helper model, or none. Same gates as Change
+        model: owner or operator, READY, an agent whose files the room
+        writes. In a room with the model gateway the helper is added to the
+        agent's key before its files name it; where that cannot be done the
+        change is refused and nothing is written."""
+        agent = _ready_agent_or_error(
+            session, request, name, not_ready_message="agent is not ready for this change yet"
+        )
+        if isinstance(agent, JSONResponse):
+            return agent
+        gate = _owner_or_operator_or_403(agent, request)
+        if gate is not None:
+            return gate
+        blocked = _room_edits_this_agent_or_409(agent) or _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
+        cfg: Config = app.state.config
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            restarting = helper_model.set_agent(
+                session, cfg, app.state.clients, agent, payload.model, actor=actor, request=request,
+            )
+        except helper_model.BadChoice as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except helper_model.Refused as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        except ClientError as exc:
+            session.rollback()
+            return _lane_failed("helper model change", agent, exc, AGENT_FILES_UNREACHABLE)
+        session.commit()
+        return JSONResponse(
+            {**helper_model.agent_view(session, cfg, app.state.clients, agent), "restarting": restarting}
         )
 
     @app.post("/api/agents/{name}/restart")

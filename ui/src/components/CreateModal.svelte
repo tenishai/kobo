@@ -82,6 +82,7 @@
   import {
     createAgentMutation,
     groupsQuery,
+    helperModelsQuery,
     modelsQuery,
     orgStatusQuery,
     personasSearchQuery,
@@ -95,6 +96,9 @@
 
   const queryClient = useQueryClient();
   const models = createQuery(() => (modelsQuery()));
+  // The helper models an admin allows, offered under the model. The row is
+  // left out while there are none, or the room's runtime is too old for one.
+  const helpers = createQuery(() => (helperModelsQuery()));
   const groups = createQuery(() => (groupsQuery()));
   const orgStatus = createQuery(() => (orgStatusQuery()));
   // Only to link the no-model sentence for a room admin; never a gate.
@@ -112,6 +116,10 @@
 
   const selectedPersona = $derived(personaOverride ?? "");
   const selectedModel = $derived(modelOverride ?? models.data?.default ?? "");
+  // `null` is no choice yet: the room's default helper, or none. "" is none.
+  let helperOverride = $state<string | null>(null);
+  const helperOffered = $derived(helpers.data?.on === true && helpers.data.models.length > 0);
+  const selectedHelper = $derived(helperOverride ?? helpers.data?.default ?? "");
 
   // --- Name: client-side check, only rendered once there's something to
   // say about it (an empty field isn't "invalid", it's just empty) --------
@@ -535,6 +543,7 @@
       name = "";
       personaOverride = null;
       modelOverride = null;
+      helperOverride = null;
       submitError = null;
       personaQ = "";
       personaSearchTerm = "";
@@ -611,6 +620,8 @@
         // dialog no longer picks them.
         skills: [],
         model: selectedModel,
+        // Sent only when the form offered the choice; "" is none.
+        helper_model: helperOffered ? selectedHelper || null : undefined,
         group_name: groupOptionsAvailable ? groupValue : undefined,
       },
       {
@@ -1000,6 +1011,22 @@
         {/if}
       </div>
 
+      <!-- 5. Helper model, under the model it helps. -->
+      {#if helperOffered && helpers.data}
+        <div class="field">
+          <span class="field__label" id="create-helper-label">Helper model</span>
+          <ModelPicker
+            models={helpers.data.models}
+            value={selectedHelper}
+            name="create-helper-model"
+            label="Helper model"
+            none="None. It uses its own model."
+            onchange={(id) => (helperOverride = id)}
+          />
+          <p class="field__help create-helper__help">Used for small side tasks such as deciding what to remember.</p>
+        </div>
+      {/if}
+
       {#if submitError}
         <p class="field__status field__status--error" role="alert">
           {submitError}
@@ -1012,6 +1039,11 @@
 </Modal>
 
 <style>
+  /* A description, so in ink. */
+  .create-helper__help {
+    color: var(--ink);
+  }
+
   /* The group select is the one native control left in this form; the
      room's shared control look dresses it, this only gives it the width
      the fields beside it have. */

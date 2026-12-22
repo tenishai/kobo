@@ -56,6 +56,7 @@ Look around:
 - **list agent secrets**: secret names only, never values, plus plain variables.
 - **list agent owners**, **list groups**: who an agent is shared with under **Owners**, and the room's groups with the ones you are in.
 - **agent spend**, **get long task limit**: the Harness tab's **Model use** panel and **Auto compact** row.
+- **list helper models**, **get helper model**: the models the room allows as helper models, and the Harness tab's **Helper model** row for one agent.
 - **get build log**: the end of the latest build's log, as the **Build log** button shows it, with keys and tokens cut out. It answers the last 100 lines unless you ask for more.
 - **list knowledge**, **list memory files**, **list agent tools**: what the agent knows from the start, the files it was given to learn from, and the tool files it carries. **list knowledge** names the files; ask for one by name to read its text.
 - **list colleagues**, **list requestable agents**: the agents it may talk to now, and the ones in other groups it could ask for.
@@ -70,6 +71,7 @@ Create and shape an agent:
 - **remove agent tool**: take a tool file off the agent.
 - **set long task limit**: give the agent its own share on the **Auto compact** row, or put it back on the room's.
 - **set agent model**: move a running agent onto another model from the room's list. The agent restarts on it.
+- **set helper model**: give the agent a helper model for its small side tasks, or none. The agent restarts once.
 - **set colleague mode**: `default`, `roster-only` or `none`, the **Asks other agents** choice under **Harness, Agent to agent**.
 - **set agent memory**: the Harness tab's **Memory** switch, on or off. **get agent** shows where it stands.
 - **set agent skills** adds every skill you name as one update and one restart of the agent, the way the page does, and says which it left out because the agent already has them. It also refreshes an attached catalog skill to the version the catalog serves now, in one commit. Give it a vendor skill as **list vendor skills** names it and it adds that too, in the same update, copied from its publisher's own repository at the version the room read.

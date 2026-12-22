@@ -3,7 +3,7 @@
 // cloud it is owed a list from on its own; the offered models are first, one row
 // per model with a tick under each cloud that has it; a tick is one PUT with that
 // change and asks no cloud again.
-import { fireEvent, screen, within } from "@testing-library/svelte";
+import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ModelsPane from "./ModelsPane.svelte";
@@ -43,11 +43,30 @@ function json(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
+// The helper table: two offered models, the small one recommended, and one agent on it.
+const HELPERS = {
+  models: [
+    { id: "vertex_ai/claude-sonnet-4-5", label: "Claude Affordable Sonnet", provider_tag: "GCP", helper: false, recommended: false, agents: 0, offered: true },
+    { id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", provider_tag: "GCP", helper: true, recommended: true, agents: 1, offered: true },
+  ],
+  default: null as string | null,
+  recommendation: "Choose a fast, lower-cost model.",
+  min_runtime: "0.17.0",
+};
+
 function stub(): void {
+  let helpers = HELPERS;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === "/api/admin/models/helper") {
+        if (init?.method === "PUT") {
+          const sent = JSON.parse(String(init.body)) as { allowed: string[]; default: string | null };
+          helpers = { ...HELPERS, default: sent.default, models: HELPERS.models.map((m) => ({ ...m, helper: sent.allowed.includes(m.id) })) };
+        }
+        return json(helpers);
+      }
       if (url === "/api/admin/models" && init?.method === "PUT") {
         return json({ ...REST, providers: [GCP, AWS_LISTED], changed: ["vertex_ai/gemini-2.5-pro"], gateway_result: "1 added, 0 removed, 1 kept" });
       }
@@ -77,7 +96,8 @@ describe("ModelsPane", () => {
     expect((fromAws as HTMLInputElement).checked).toBe(false);
     expect(within(row).getByText("as Claude Affordable Sonnet")).not.toBeNull();
     expect(within(offered).queryByText("Gemini 2.5 Pro")).toBeNull();
-    expect(asked()).toEqual(["GET /api/admin/models?listing=held", "GET /api/admin/models?source=aws-example"]);
+    expect(asked().filter((a) => a.includes("/api/admin/models?"))).toEqual([
+      "GET /api/admin/models?listing=held", "GET /api/admin/models?source=aws-example"]);
 
     // Everything the clouds list is under it, by publisher.
     const all = screen.getByRole("region", { name: /All models/ });
@@ -90,6 +110,35 @@ describe("ModelsPane", () => {
     await within(offered).findByText("Gemini 2.5 Pro");
     const put = vi.mocked(fetch).mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PUT");
     expect(JSON.parse(String((put![1] as RequestInit).body))).toEqual({ changes: [{ id: "vertex_ai/gemini-2.5-pro", enabled: true }] });
-    expect(asked().filter((a) => a.startsWith("GET /api/admin/models"))).toHaveLength(2);
+    expect(asked().filter((a) => a.startsWith("GET /api/admin/models?"))).toHaveLength(2);
+  });
+
+  it("ticks helper models and marks a default, each a save of the whole list, with the recommended one marked", async () => {
+    stub();
+    renderWithClient(ModelsPane);
+    const sent = (): unknown[] =>
+      vi.mocked(fetch).mock.calls
+        .filter(([input, init]) => String(input) === "/api/admin/models/helper" && (init as RequestInit | undefined)?.method === "PUT")
+        .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+
+    const section = await screen.findByRole("region", { name: /Helper models/ });
+    expect(within(section).getByText(/Choose a fast, lower-cost model\./)).not.toBeNull();
+    const haiku = within(section).getByRole("checkbox", { name: "Allow Claude Haiku 4.5 as a helper model" }) as HTMLInputElement;
+    const row = haiku.closest("tr")!;
+    expect(haiku.checked).toBe(true);
+    expect(within(row).getByText("Recommended")).not.toBeNull();
+    expect(row.querySelector(".col-count")?.textContent).toBe("1");
+    expect(within(section).getAllByText("Recommended")).toHaveLength(1);
+    // Only a ticked model can be the default.
+    expect(within(section).queryByRole("radio", { name: "Make Claude Affordable Sonnet the default helper model" })).toBeNull();
+
+    await fireEvent.click(within(section).getByRole("radio", { name: "Make Claude Haiku 4.5 the default helper model" }));
+    await waitFor(() => expect(sent()).toEqual([{ allowed: ["vertex_ai/claude-haiku-4-5"], default: "vertex_ai/claude-haiku-4-5" }]));
+    await waitFor(() =>
+      expect((within(section).getByRole("radio", { name: "Make Claude Haiku 4.5 the default helper model" }) as HTMLInputElement).checked).toBe(true));
+
+    // Unticking the default takes the default with it.
+    await fireEvent.click(within(section).getByRole("checkbox", { name: "Allow Claude Haiku 4.5 as a helper model" }));
+    await waitFor(() => expect(sent()[1]).toEqual({ allowed: [], default: null }));
   });
 });

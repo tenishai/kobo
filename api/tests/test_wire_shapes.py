@@ -29,7 +29,7 @@ from mcp.shared.context import RequestContext
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from kobo_api import admin_store, bootstrap, model_providers, room_models
+from kobo_api import admin_store, bootstrap, helper_model, model_providers, room_models
 from kobo_api import audit as room_audit
 from kobo_api.bootstrap import render_org_yaml
 from kobo_api.bundle_publish import bundle_reference
@@ -6407,6 +6407,209 @@ def test_set_model_through_the_gateway_rewrites_the_model_block_and_delivers_a_k
     kubectl = client.app.state.clients.kubectl
     assert kubectl.secrets[("clio", "clio-models")] == {"MODELS_GATEWAY_KEY": minted["key"]}
     assert minted["key"] not in response.text and minted["key"] not in github.agent_yaml
+
+
+# --- the helper model (`kobo_api.helper_model`) --------------------------------
+
+HAIKU, OPUS, SONNET = "vertex_ai/claude-haiku-4-5", "vertex_ai/claude-opus-4-5", "vertex_ai/claude-sonnet-4-5"
+THREE_MODELS = [
+    ModelChoice(id=SONNET, label="Claude Sonnet 4.5"),
+    ModelChoice(id=OPUS, label="Claude Opus 4.5"),
+    ModelChoice(id=HAIKU, label="Claude Haiku 4.5"),
+]
+RUNTIME = "registry.example/agents/daedalus-runtime"
+
+
+class _KeptBundleGitHub(FakeGitHub):
+    """A repository that keeps what was pushed: the next clone reads it, and
+    a push that changes nothing pushes nothing, as git does."""
+
+    def __init__(self, files: dict[str, str]):
+        super().__init__()
+        self.files = dict(files)
+        self.kept = 0
+
+    def clone(self, repo: str, dest: Path) -> None:
+        super().clone(repo, dest)
+        for rel, content in self.files.items():
+            (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+            (dest / rel).write_text(content)
+
+    def commit_push(self, workdir: Path, message: str) -> bool:
+        now = {rel: (workdir / rel).read_text() for rel in self.files}
+        if now == self.files:
+            return False
+        self.files, self.kept = now, self.kept + 1
+        return super().commit_push(workdir, message)
+
+    @property
+    def bundle(self) -> dict:
+        return yaml.safe_load(self.files["bundle/agent.yaml"])
+
+
+def _helper_room(tmp_path, *, runtime="0.17.0"):
+    """A room with the model gateway that offers three models, and `clio` on
+    Sonnet through the gateway with a key that may call Sonnet alone."""
+    github = _KeptBundleGitHub({
+        "bundle/agent.yaml": (
+            "name: clio\n"
+            f"model: {{id: openai/claude-sonnet-4-5, max_tokens: 8192, api_base: '{MODELS_GATEWAY_URL}/v1', api_key_env: MODELS_GATEWAY_KEY}}\n"
+            "transports: []\ntools: {allow: []}\n"
+            "memory: {personal: techne, home: /techne, revision: operator}\n"
+        ),
+        "gojira.yaml": "app: clio\nsecrets_from: [clio-models]\n",
+    })
+    gateway, gojira = FakeModelsGateway(), FakeGojira()
+    client, headers, session_factory = _models_room(tmp_path, gateway=gateway, github=github, gojira=gojira, models=THREE_MODELS)
+    app_id = gojira.create_app(name="clio", repo_full_name="acme/agent-clio", cluster="dev", namespace="clio")
+    gateway.mint_key("clio", ["claude-sonnet-4-5"], alias="agent:clio")
+    with session_factory() as session:
+        _vertex_provider(session)
+        session.add(Agent(name="clio", persona="helpful-generalist", model_id=SONNET, status=AgentStatus.READY,
+                          repo_full_name="acme/agent-clio", gojira_app_id=app_id, created_by="ops@example.com",
+                          built_runtime_image=f"{RUNTIME}:{runtime}"))
+        session.commit()
+    return client, headers, session_factory, github, gateway
+
+
+def test_an_admin_ticks_helper_models_and_marks_a_default(tmp_path):
+    """Wire shape: Admin, Models lists each offered model with whether it may be a helper,
+    whether the room recommends it (a family's small member, by its own name), and how many
+    agents use it. One save holds the whole list and the default; the default is one of the
+    ticked models, and what an owner picks from is exactly the ticked ones."""
+    client, headers, session_factory, _, _ = _helper_room(tmp_path)
+
+    first = client.get("/api/admin/models/helper", headers=headers).json()
+    assert [(m["label"], m["helper"], m["recommended"], m["agents"]) for m in first["models"]] == [
+        ("Claude Sonnet 4.5", False, False, 0), ("Claude Opus 4.5", False, False, 0), ("Claude Haiku 4.5", False, True, 0)]
+    assert (first["default"], first["recommendation"]) == (None, "Choose a fast, lower-cost model.")
+
+    saved = client.put("/api/admin/models/helper", json={"allowed": [HAIKU, SONNET], "default": HAIKU}, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert [m["id"] for m in saved.json()["models"] if m["helper"]] == [SONNET, HAIKU]
+    assert saved.json()["default"] == HAIKU
+    offered = client.get("/api/catalog/helper-models", headers=headers).json()
+    assert ([m["id"] for m in offered["models"]], offered["default"], offered["min_runtime"]) == ([SONNET, HAIKU], HAIKU, "0.17.0")
+    with session_factory() as session:
+        said = session.query(AuditLog).filter_by(action="helper_model.set").one().summary
+    assert said == ("Allowed Claude Haiku 4.5 as a helper model, allowed Claude Sonnet 4.5 as a helper model, "
+                    "made Claude Haiku 4.5 the default helper model")
+
+    for body in ({"allowed": [SONNET], "default": HAIKU}, {"allowed": ["vertex_ai/nothing"], "default": None}):
+        assert client.put("/api/admin/models/helper", json=body, headers=headers).status_code == 422
+    assert client.get("/api/admin/models/helper", headers=headers).json()["default"] == HAIKU
+
+
+def test_an_owner_picks_a_helper_model_and_the_room_writes_it_onto_the_key_and_into_the_bundle(tmp_path):
+    """Wire shape: a helper model is `memory.filter_model` in the agent's bundle, named as its
+    own model is (`openai/<the gateway's name>`), and it is on the agent's key before the bundle
+    names it. An older runtime and a gateway that refuses the key each refuse the change with
+    nothing written. A save that changes nothing pushes nothing. A later Change model keeps the
+    helper in the bundle and on the new key. A helper in use cannot be hidden, taking it off the
+    helper list leaves the agent on it, and choosing none takes the key out of the bundle."""
+    client, headers, session_factory, github, gateway = _helper_room(tmp_path, runtime="0.16.1")
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": None}, headers=headers)
+    put = lambda model: client.put("/api/agents/clio/helper-model", json={"model": model}, headers=headers)
+    key = lambda: gateway.keys["agent:clio"][-1]["models"]
+
+    row = client.get("/api/agents/clio/helper-model", headers=headers).json()
+    assert (row["helper"], [o["id"] for o in row["options"]], row["off"]) == (None, [HAIKU], "runtime")
+    old = put(HAIKU)
+    assert (old.status_code, old.json()["error"]) == (409, "Update this agent's runtime to 0.17.0 or later first.")
+    with session_factory() as session:
+        session.query(Agent).filter_by(name="clio").one().built_runtime_image = f"{RUNTIME}:0.17.0"
+        session.commit()
+    assert put(OPUS).status_code == 422  # not on the helper list
+
+    gateway.fails = True
+    refused = put(HAIKU)
+    assert refused.status_code == 409 and "did not add the helper model to this agent's key" in refused.json()["error"]
+    gateway.fails = False
+    assert (github.kept, key(), "filter_model" in github.bundle["memory"]) == (0, ["claude-sonnet-4-5"], False)
+
+    done = put(HAIKU)
+    assert done.status_code == 200, done.text
+    assert (done.json()["helper"], done.json()["helper_label"], done.json()["restarting"]) == (HAIKU, "Claude Haiku 4.5", True)
+    assert key() == ["claude-sonnet-4-5", "claude-haiku-4-5"]
+    assert github.bundle["memory"] == {"personal": "techne", "home": "/techne", "revision": "operator",
+                                       "filter_model": "openai/claude-haiku-4-5"}
+    assert (put(HAIKU).json()["restarting"], github.kept) == (False, 1)
+    with session_factory() as session:
+        assert [e.summary for e in session.query(AuditLog).filter_by(agent_name="clio", action="helper_model.set")] == [
+            "Set clio's helper model to Claude Haiku 4.5"]
+
+    assert client.patch("/api/agents/clio/model", json={"model": OPUS}, headers=headers).status_code == 200
+    assert github.bundle["model"]["id"] == "openai/claude-opus-4-5"
+    assert github.bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+    assert "claude-haiku-4-5" in key() and "claude-opus-4-5" in key()
+
+    hidden = client.put("/api/admin/models", json={"changes": [{"id": HAIKU, "enabled": False}]}, headers=headers)
+    assert hidden.status_code == 409 and "1 agent uses it as a model or a helper model (clio)" in hidden.json()["error"]
+    client.put("/api/admin/models/helper", json={"allowed": [], "default": None}, headers=headers)
+    kept = client.get("/api/agents/clio/helper-model", headers=headers).json()
+    assert (kept["helper"], kept["options"]) == (HAIKU, [{"id": HAIKU, "label": "Claude Haiku 4.5", "withdrawn": True}])
+    table = {m["id"]: (m["helper"], m["agents"]) for m in client.get("/api/admin/models/helper", headers=headers).json()["models"]}
+    assert table[HAIKU] == (False, 1)
+
+    cleared = put(None)
+    assert (cleared.status_code, cleared.json()["helper"], cleared.json()["restarting"]) == (200, None, True)
+    assert "filter_model" not in github.bundle["memory"]
+    with session_factory() as session:
+        assert session.query(Agent).filter_by(name="clio").one().helper_model is None
+
+
+def test_a_new_agent_takes_the_rooms_default_helper_unless_its_maker_says_otherwise(tmp_path):
+    """Wire shape: a create that says nothing about a helper takes the room's default, one that
+    says none takes none, and one that names a model off the helper list is refused. The first
+    bundle names it as the agent's own model is named, and only on a runtime new enough."""
+    client, headers, session_factory, _, _ = _helper_room(tmp_path)
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": HAIKU}, headers=headers)
+    unread, clients = client.app.state.config, client.app.state.clients
+    config = unread.model_copy(update={"runtime_image": f"{RUNTIME}:0.17.0"})
+
+    with session_factory() as session:
+        assert helper_model.for_a_new_agent(session, config, clients, None, said=False) == HAIKU
+        assert helper_model.for_a_new_agent(session, config, clients, None, said=True) is None
+        with pytest.raises(helper_model.BadChoice):
+            helper_model.for_a_new_agent(session, config, clients, OPUS, said=True)
+        assert helper_model.for_a_new_agent(session, unread, clients, None, said=False) is None
+        with pytest.raises(helper_model.Refused):
+            helper_model.for_a_new_agent(session, unread, clients, HAIKU, said=True)
+        born = Agent(name="neo", persona="helpful-generalist", model_id=SONNET, helper_model=HAIKU)
+        assert helper_model.born_with(session, config, born, config.runtime_image) == "openai/claude-haiku-4-5"
+        assert helper_model.born_with(session, config, born, f"{RUNTIME}:0.16.1") is None
+        assert model_providers.key_models([], [], room_models.all_entries(session), SONNET, HAIKU) == [
+            "claude-sonnet-4-5", "claude-haiku-4-5"]
+
+
+def test_a_model_the_room_only_grades_reads_as_its_own_name_and_a_helper_is_named_by_its_id_without_the_gateway(tmp_path):
+    """Wire shape: where the room holds only a grade for a model, a person reads the model's
+    own name, on the list and on the agent. Straight to a provider, the helper is written as
+    the catalogue id itself, and one that is served somewhere else than the agent's own model
+    is refused."""
+    github = _KeptBundleGitHub({
+        "bundle/agent.yaml": "name: clio\nmodel: {id: '${AGENT_MODEL:-vertex_ai/claude-sonnet-4-5}', max_tokens: 8192}\n"
+                             "transports: []\ntools: {allow: []}\nmemory: {personal: techne, home: /techne}\n",
+    })
+    client, headers, session_factory = _models_room(tmp_path, gateway=None, models_gateway_url="", github=github, models=[
+        ModelChoice(id=SONNET, label="Balanced", family="Claude", tier="balanced"),
+        ModelChoice(id=HAIKU, label="Fast (cheapest)", family="Claude", tier="fast"),
+        ModelChoice(id="vertex_ai/gemini-2.5-flash", label="Gemini Fast Flash", family="Gemini", tier="fast", location="elsewhere-1"),
+    ])
+    with session_factory() as session:
+        session.add(Agent(name="clio", persona="helpful-generalist", model_id=SONNET, status=AgentStatus.READY,
+                          repo_full_name="acme/agent-clio", created_by="ops@example.com", built_runtime_image=f"{RUNTIME}:0.18.0"))
+        session.commit()
+
+    assert [m["label"] for m in client.get("/api/catalog/models", headers=headers).json()["models"]] == [
+        "Claude Sonnet 4.5", "Claude Haiku 4.5", "Gemini Fast Flash"]
+    assert client.get("/api/agents/clio", headers=headers).json()["model_label"] == "Claude Sonnet 4.5"
+
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU, "vertex_ai/gemini-2.5-flash"], "default": None}, headers=headers)
+    elsewhere = client.put("/api/agents/clio/helper-model", json={"model": "vertex_ai/gemini-2.5-flash"}, headers=headers)
+    assert elsewhere.status_code == 409 and "not served where this agent's own model is" in elsewhere.json()["error"]
+    assert client.put("/api/agents/clio/helper-model", json={"model": HAIKU}, headers=headers).status_code == 200
+    assert github.bundle["memory"]["filter_model"] == HAIKU
 
 
 def _metered(spend, calls, tokens_in=0, tokens_out=0, failed=0):

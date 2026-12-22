@@ -63,7 +63,7 @@ from typing import Any
 import yaml
 from sqlalchemy.orm import Session
 
-from kobo_api import admin_store, delivery, self_hosted, spend_limits
+from kobo_api import admin_store, delivery, model_names, self_hosted, spend_limits
 from kobo_api.clients import (
     ClientError,
     Clients,
@@ -75,6 +75,7 @@ from kobo_api.composer import (
     MODELS_GATEWAY_KEY_ENV,
     gateway_model_block,
     update_agent_yaml_context,
+    update_agent_yaml_helper,
     update_agent_yaml_model,
 )
 from kobo_api.config import Config, ModelChoice
@@ -425,7 +426,7 @@ def catalogue(entries: list[ModelChoice], rows: list[AdminIntegration], gateway:
     (`room_models.enabled_entries`), each saying which cloud serves it
     (`provider_label`, and the short `provider_tag` the picker shows), what
     the gateway calls it, and whether it can be picked right now (and why
-    not). A self-hosted entry is offered only while its row is connected and
+    not). `label` is the name a person reads (`model_names.shown`). A self-hosted entry is offered only while its row is connected and
     its probe found the model answering; a model the probe marked failed
     stays on the Integrations row."""
     providers = providers_from_rows(rows)
@@ -444,7 +445,7 @@ def catalogue(entries: list[ModelChoice], rows: list[AdminIntegration], gateway:
                 continue
             own = self_hosted.split_catalogue_id(entry.id)
             models.append({
-                "id": entry.id, "label": entry.label, "family": None, "tier": None,
+                "id": entry.id, "label": model_names.shown(entry), "family": None, "tier": None,
                 "provider": self_hosted.VENDOR, "provider_label": provider.name, "provider_tag": PROVIDER_TAGS[self_hosted.VENDOR],
                 "gateway_model": self_hosted.gateway_model_name(*own) if own else gateway_model_name(entry),
                 "available": ready, "reason": None if ready else REASON_GATEWAY_DOWN,
@@ -452,7 +453,7 @@ def catalogue(entries: list[ModelChoice], rows: list[AdminIntegration], gateway:
             continue
         reason = _reason(entry, providers, ready)
         models.append({
-            "id": entry.id, "label": entry.label, "family": entry.family, "tier": entry.tier,
+            "id": entry.id, "label": model_names.shown(entry), "family": entry.family, "tier": entry.tier,
             "provider": kind, "provider_label": _provider_label(kind, providers), "provider_tag": PROVIDER_TAGS.get(kind, kind),
             "gateway_model": gateway_model_name(entry),
             "available": reason is None, "reason": reason,
@@ -496,16 +497,22 @@ def available_gateway_models(entries: list[ModelChoice], rows: list[AdminIntegra
     return names
 
 
-def key_models(entries: list[ModelChoice], rows: list[AdminIntegration], known: list[ModelChoice], model_id: str | None) -> list[str]:
+def key_models(
+    entries: list[ModelChoice], rows: list[AdminIntegration], known: list[ModelChoice], model_id: str | None,
+    helper: str | None = None,
+) -> list[str]:
     """What an agent's key may call: everything the room offers
     (`available_gateway_models`) and, always, the model the agent itself is
     on, named as its bundle names it (`gateway_model_for` over `known`, every
     row the room has). An agent whose key leaves out its own model is refused
-    on every turn, and nothing in the room says why (2026-12-01)."""
+    on every turn, and nothing in the room says why (2026-12-01). The same
+    holds for its `helper` model (`kobo_api.helper_model`), so a key made
+    again never drops it."""
     names = available_gateway_models(entries, rows)
-    own = gateway_model_for(known, model_id) if model_id else None
-    if own and own not in names:
-        names.append(own)
+    for held in (model_id, helper):
+        own = gateway_model_for(known, held) if held else None
+        if own and own not in names:
+            names.append(own)
     return names
 
 
@@ -601,6 +608,7 @@ def commit_gateway_model(
     agent_name: str, config: Config, gateway_model: str,
     kubectl=None, issued: Mapping[str, Mapping[str, str]] | None = None,
     context: tuple[tuple[int, int] | None] | None = None,
+    helper: str | None = None,
 ) -> str:
     """Change model with the gateway on, for a composed agent: one commit
     that rewrites `bundle/agent.yaml`'s model stanza to the gateway block,
@@ -612,8 +620,12 @@ def commit_gateway_model(
     it without waiting on a build. `context`, when given, is a one-tuple of
     the bounds on a long task the new model comes to, or of None for a model
     whose limit nobody knows (`kobo_api.context_use`): the same commit writes
-    them or takes the old model's out. Returns how it went: `committed` or
-    `unchanged`. Raises `ClientError` on any refusal."""
+    them or takes the old model's out. `helper` is the agent's helper model
+    as its bundle names it (`kobo_api.helper_model.bundle_id`), for an agent
+    that has one: the same commit writes it again, so an agent that moves
+    onto the gateway with this change keeps a helper its new key can call.
+    Returns how it went: `committed` or `unchanged`. Raises `ClientError` on
+    any refusal."""
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
@@ -622,6 +634,8 @@ def commit_gateway_model(
         )
         if context is not None:
             changed = update_agent_yaml_context(workdir / "bundle", limits=context[0]) or changed
+        if helper is not None:
+            changed = update_agent_yaml_helper(workdir / "bundle", model=helper) or changed
         gojira_yaml = workdir / "gojira.yaml"
         if gojira_yaml.exists():
             data = yaml.safe_load(gojira_yaml.read_text()) or {}

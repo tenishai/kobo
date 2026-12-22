@@ -346,8 +346,14 @@ class ModelInUse(ValueError):
     """A change that would take a model away from agents that run on it."""
 
 
-def _agents_on(session: Session, model_id: str) -> list[str]:
-    return sorted(session.scalars(select(Agent.name).where(Agent.model_id == model_id)))
+def _agents_on(session: Session, model_id: str) -> tuple[list[str], list[str]]:
+    """The agents that call `model_id`: those that run on it, and those that
+    only use it as their helper model (`kobo_api.helper_model`)."""
+    runs = sorted(session.scalars(select(Agent.name).where(Agent.model_id == model_id)))
+    helps = sorted(session.scalars(
+        select(Agent.name).where(Agent.helper_model == model_id, Agent.model_id != model_id)
+    ))
+    return runs, helps
 
 
 def _refuse_in_use(session: Session, config: Config, row: RoomModel, *, enabled: bool, label: str | None) -> None:
@@ -355,22 +361,30 @@ def _refuse_in_use(session: Session, config: Config, row: RoomModel, *, enabled:
     label is a new name there, and an agent's bundle keeps asking for the old
     one: every turn of every agent on it is refused from then on, with nothing
     in the room saying why (2026-12-01). So neither is done to a model agents
-    run on; they are moved first (Change model), then the model is free."""
+    run on or use as their helper model; they are moved first (Change model,
+    or the Helper model row), then the model is free."""
     if not gateway_on(config):
         return
     hiding = row.enabled and not enabled
     renaming = label is not None and gateway_model_name(ModelChoice(id=row.id, label=label)) != gateway_model_name(as_entry(row))
     if not (hiding or renaming):
         return
-    names = _agents_on(session, row.id)
+    runs, helps = _agents_on(session, row.id)
+    names = [*runs, *helps]
     if not names:
         return
     shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
-    count = "1 agent runs" if len(names) == 1 else f"{len(names)} agents run"
     what = "hidden" if hiding else "renamed"
+    if not helps:
+        count = "1 agent runs" if len(names) == 1 else f"{len(names)} agents run"
+        raise ModelInUse(
+            f"{row.label} cannot be {what}: {count} on it ({shown}). "
+            "Change the model on each agent's page first."
+        )
+    count = "1 agent uses" if len(names) == 1 else f"{len(names)} agents use"
     raise ModelInUse(
-        f"{row.label} cannot be {what}: {count} on it ({shown}). "
-        "Change the model on each agent's page first."
+        f"{row.label} cannot be {what}: {count} it as a model or a helper model ({shown}). "
+        "Change it on each agent's page first."
     )
 
 

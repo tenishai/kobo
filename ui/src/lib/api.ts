@@ -668,6 +668,9 @@ export async function createAgent(body: {
   team?: string;
   skills: { id: string; team: string }[];
   model: string | null;
+  /** The helper model, one of `GET /api/catalog/helper-models`, or null for
+   * none. Left out, the agent takes the room's default helper. */
+  helper_model?: string | null;
   /** Purpose chips (persona-metadata plan) — normalized/capped (8)
    * server-side; an over-cap list (after de-dupe) 422s with "Eight tags at
    * most." */
@@ -2490,6 +2493,78 @@ export async function putAgentContextUse(
     body: JSON.stringify(change),
   });
   return parse<AgentContextUse & { restarting: boolean }>(res);
+}
+
+/** A helper model an owner can pick: the model list's own shape, and
+ * `withdrawn` for one the agent still uses that the room no longer offers
+ * as a helper. */
+export type HelperOption = CatalogModel & { withdrawn?: boolean };
+
+/** `GET /api/agents/{name}/helper-model`: the agent page's Helper model row.
+ * `helper` null means the agent uses its own model for its small side tasks.
+ * `off` says why it has none to choose. */
+export type AgentHelperModel = {
+  helper: string | null;
+  helper_label: string | null;
+  options: HelperOption[];
+  default: string | null;
+  off: "own_code" | "runtime" | null;
+  min_runtime: string;
+};
+
+export async function fetchAgentHelperModel(name: string): Promise<AgentHelperModel> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/helper-model`);
+  return parse<AgentHelperModel>(res);
+}
+
+/** `model: null` is none. `restarting` is whether the agent restarts with the change. */
+export async function putAgentHelperModel(
+  name: string,
+  model: string | null,
+): Promise<AgentHelperModel & { restarting: boolean }> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/helper-model`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  });
+  return parse<AgentHelperModel & { restarting: boolean }>(res);
+}
+
+/** `GET /api/catalog/helper-models`: what New agent offers under the model.
+ * `on` false means the room's runtime is older than `min_runtime`. */
+export type HelperModelsCatalog = { models: CatalogModel[]; default: string | null; on: boolean; min_runtime: string };
+
+export async function fetchHelperModels(): Promise<HelperModelsCatalog> {
+  const res = await fetch("/api/catalog/helper-models");
+  return parse<HelperModelsCatalog>(res);
+}
+
+/** One row of the admin Models page's helper table. `offered` false is a
+ * model the room no longer offers that an agent still uses as its helper. */
+export type AdminHelperModel = {
+  id: string;
+  label: string;
+  provider_tag: string | null;
+  helper: boolean;
+  recommended: boolean;
+  agents: number;
+  offered: boolean;
+};
+
+export type AdminHelperModels = { models: AdminHelperModel[]; default: string | null; recommendation: string; min_runtime: string };
+
+export async function fetchAdminHelperModels(): Promise<AdminHelperModels> {
+  const res = await fetch("/api/admin/models/helper");
+  return parse<AdminHelperModels>(res);
+}
+
+export async function putAdminHelperModels(change: { allowed: string[]; default: string | null }): Promise<AdminHelperModels> {
+  const res = await fetch("/api/admin/models/helper", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  });
+  return parse<AdminHelperModels>(res);
 }
 
 /** The version half of an image ref: the tag when the ref has one, also
