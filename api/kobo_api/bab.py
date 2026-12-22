@@ -477,6 +477,9 @@ def topology_agent(agent) -> dict:
     return {
         "name": agent.name, "team": agent.group_name or "shared",
         "namespace": agent.name, "service_account": f"agent-{agent.name}",
+        # Whether the agent runs its team's own code: the permission service
+        # serves a toolset kept to such agents to no other.
+        "own_code": getattr(agent, "kind", None) == KIND_CONNECTED,
     }
 
 

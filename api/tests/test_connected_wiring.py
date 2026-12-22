@@ -353,6 +353,102 @@ def test_the_access_tab_is_told_where_the_wiring_stands(session_factory, gateway
     assert state(FakeGitHub(repo_files={"gojira.yaml": SAMPLE}), config) is None
 
 
+TOOLS = "http://tools.internal/mcp"
+TOKEN_FILE = "/var/run/secrets/tool-gateway/token"
+TOKEN_MOUNT = {"audience": "agentgateway", "path": "/var/run/secrets/tool-gateway"}
+
+
+def test_a_room_with_the_tool_gateway_gives_its_address_and_the_agents_own_token_file(session_factory, gateway_config):
+    """Wire shape: in a room that names the tool gateway, the request a connect opens asks
+    for the agent's own token as a file and names the gateway and the file. The address of
+    the gateway the room had first is written only while the room names that one too; the
+    pass and the switchboard stay either way. The permission service is told which agents
+    run their own code."""
+    from kobo_api.bab import topology_agent
+
+    both = _room(session_factory, gateway_config.model_copy(update={"agentgateway_url": TOOLS}))
+    ConnectedWireStep().run(both.ctx)
+    data = _proposed(both.github)
+    assert data["token_mounts"] == [TOKEN_MOUNT]
+    assert {k: v for k, v in data["env"].items() if k.startswith("KOBO_") and "MODELS" not in k} == {
+        "KOBO_DATA_DIR": "/data",
+        "KOBO_TOOLS_URL": TOOLS,
+        "KOBO_TOOLS_TOKEN_FILE": TOKEN_FILE,
+        "KOBO_SWITCHBOARD_URL": "http://switchboard.internal",
+        "KOBO_GATEWAY_URL": "http://gateway.internal/mcp",
+    }
+    body = both.github.open_pr_calls[0]["body"]
+    assert "KOBO_TOOLS_URL" in body and "KOBO_TOOLS_TOKEN_FILE" in body and "KOBO_GATEWAY_URL" in body
+    assert topology_agent(both.agent)["own_code"] is True
+    assert topology_agent(SimpleNamespace(name="built", group_name=None, kind="agent"))["own_code"] is False
+    both.session.delete(both.agent)
+    both.session.commit()
+
+    alone = _room(session_factory, gateway_config.model_copy(update={"agentgateway_url": TOOLS, "liminal_url": ""}))
+    ConnectedWireStep().run(alone.ctx)
+    data = _proposed(alone.github)
+    assert data["token_mounts"] == [TOKEN_MOUNT] and f"{NAME}-cabal" in data["secrets_from"]
+    assert "KOBO_GATEWAY_URL" not in data["env"] and data["env"]["KOBO_SWITCHBOARD_URL"] == "http://switchboard.internal"
+    assert "KOBO_GATEWAY_URL" not in alone.github.open_pr_calls[0]["body"]
+
+
+def test_an_agent_wired_before_the_tool_gateway_is_offered_it_and_keeps_its_pass(session_factory, gateway_config):
+    """Gate: an agent wired for the gateway the room had first is owed the tool gateway once
+    the room names it. The offer adds the token file and the two names to what the file has,
+    and the pass the agent already holds is not replaced: nothing a running agent uses is
+    taken back by a request that only adds."""
+    config = gateway_config.model_copy(update={"agentgateway_url": TOOLS})
+    before = yaml.safe_dump({
+        "app": NAME, "class": "agent", "service_account": f"agent-{NAME}",
+        "data_mount": {"pvc": f"agent-{NAME}-data", "path": "/data", "fs_group": 10001},
+        "secrets_from": [f"{NAME}-cabal", f"{NAME}-models"],
+        "env": {"KOBO_DATA_DIR": "/data", "KOBO_SWITCHBOARD_URL": "http://switchboard.internal",
+                "KOBO_GATEWAY_URL": "http://gateway.internal/mcp", "KOBO_MODELS_URL": "http://models.internal/v1",
+                "TEAM_SETTING": "kept"},
+    })
+    github = FakeGitHub(pr_url=PR_URL, repo_files={"gojira.yaml": before}, clone_tree={
+        "gojira.yaml": before, "k8s/base/kustomization.yaml": "resources: [kobo-storage.yaml]\n"})
+    room = _room(session_factory, config, github=github, status=AgentStatus.READY, bab=_holding())
+    room.clients.kubectl.secrets[(NAME, f"{NAME}-cabal")] = {"CABAL_COLLEAGUE_TOKEN": "held"}
+    room.clients.kubectl.secrets[(NAME, f"{NAME}-models")] = {"MODELS_GATEWAY_KEY": "held"}
+    assert connected_wiring.state(github, room.agent, config) == {"state": "owed", "pull_request": None}
+    assert connected_wiring.state(github, room.agent, gateway_config) == {"state": "wired", "pull_request": None}
+
+    connected_wiring.keep(room.app)
+
+    data = _proposed(github)
+    assert data["token_mounts"] == [TOKEN_MOUNT]
+    assert (data["env"]["KOBO_TOOLS_URL"], data["env"]["KOBO_TOOLS_TOKEN_FILE"]) == (TOOLS, TOKEN_FILE)
+    assert data["env"]["KOBO_GATEWAY_URL"] == "http://gateway.internal/mcp" and data["env"]["TEAM_SETTING"] == "kept"
+    assert github.merge_pr_calls == [(REPO, PR_URL)]
+    assert room.clients.cabal.mint_colleague_calls == []
+    assert room.clients.kubectl.secrets[(NAME, f"{NAME}-cabal")] == {"CABAL_COLLEAGUE_TOKEN": "held"}
+    assert connected_wiring.identity_wired(data, NAME, config)
+
+
+def test_the_example_reads_the_tool_gateway_token_from_its_file_each_time(tmp_path, monkeypatch):
+    """Wire shape: the file a team copies sends what the token file holds now, so a token the
+    room's platform renewed is the one the next connection carries; an empty file is an error."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "docs" / "examples" / "gateway_token.py"
+    spec = importlib.util.spec_from_file_location("tools_token_example", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    held = tmp_path / "token"
+    held.write_text("first\n")
+    monkeypatch.setenv("KOBO_TOOLS_TOKEN_FILE", str(held))
+
+    token = module.ToolsToken()
+    assert token.headers() == {"Authorization": "Bearer first"}
+    held.write_text("renewed\n")
+    assert token.headers() == {"Authorization": "Bearer renewed"}
+    held.write_text("")
+    with pytest.raises(RuntimeError):
+        token.get()
+
+
 def test_the_example_client_trades_the_pass_and_keeps_the_token_fresh(monkeypatch):
     """Wire shape: the file a team copies sends the pass to the switchboard only, as a bearer
     on a bodiless POST to /auth/liminal-token, reuses the token until a minute before it runs

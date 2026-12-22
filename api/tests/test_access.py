@@ -5654,7 +5654,8 @@ def test_ask_review_hold_revoke_and_the_topology_push(tmp_path, fake_storage):
     assert sync["agents"] == 1
     actor, agents = bab.topologies[-1]
     assert actor == "ops@example.com"
-    assert agents == [{"name": "ledger", "team": "shared", "namespace": "ledger", "service_account": "agent-ledger"}]
+    assert agents == [{"name": "ledger", "team": "shared", "namespace": "ledger", "service_account": "agent-ledger",
+                       "own_code": False}]
 
 
 def test_a_permission_is_removed_by_whoever_may_ask_and_only_from_their_own_agent(tmp_path, fake_storage):
