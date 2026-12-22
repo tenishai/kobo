@@ -1,14 +1,16 @@
-// Searching the skills catalogue in the page. The Skills tab holds the whole
-// catalogue (`GET /api/skills/catalog`, one answer the browser keeps), so a
-// search is a pass over a list here: nothing is asked of the room while a
-// person types, and nothing is cut at a server's row limit.
+// Searching skills in the page. The Skills tab holds its two lists whole:
+// the room's own catalogue (`GET /api/skills/catalog`) and the skills of
+// the publishers an admin offers (`GET /api/skills/vendor`), each one answer
+// the browser keeps. So a search is a pass over a list here: nothing is
+// asked of the room while a person types, and nothing is cut at a server's
+// row limit.
 //
-// A skill matches when every word typed is somewhere in its id, name, team,
-// tags or description. The order is the one a person expects from a name
-// box: the skill called exactly that first, then names that start with it,
-// then names that hold every word, then a match on team or tag, then a match
-// only the description gives. Ties go by name.
-import type { CatalogEntry } from "./api";
+// A skill matches when every word typed is somewhere in its id, name, team
+// or publisher, tags or description. The order is the one a person expects
+// from a name box: the skill called exactly that first, then names that
+// start with it, then names that hold every word, then a match on team,
+// publisher or tag, then a match only the description gives. Ties go by name.
+import type { CatalogEntry, VendorSkill } from "./api";
 
 /** One skill with the text it is searched by, lowercased once. */
 export type IndexedSkill = {
@@ -30,7 +32,7 @@ export function indexSkills(entries: CatalogEntry[]): IndexedSkill[] {
 }
 
 /** How well `skill` answers the search, 0 best, or null when it does not. */
-function rank(skill: IndexedSkill, phrase: string, words: string[]): number | null {
+function rank(skill: { named: string[]; labelled: string; all: string }, phrase: string, words: string[]): number | null {
   if (!words.every((w) => skill.all.includes(w))) {
     return null;
   }
@@ -80,16 +82,48 @@ export function skillTeams(entries: CatalogEntry[]): string[] {
   return [...new Set(entries.map((e) => e.team).filter((t) => t !== ""))].sort((a, b) => a.localeCompare(b));
 }
 
-/** The skills for the vendors a room, or an agent, is connected to, out of
- * `entries` and in their order: first the ones a connected vendor publishes
- * itself, then the ones named for one. The room says both of each skill
- * (`publisher`, `about`), from a whole word of its id or name and never its
- * description, so this is a pass over the list. */
-export function forConnections(entries: CatalogEntry[], connected: string[]): CatalogEntry[] {
-  const vendors = new Set(connected);
-  const published = entries.filter((e) => e.publisher !== undefined && vendors.has(e.publisher));
-  const named = entries.filter(
-    (e) => !(e.publisher !== undefined && vendors.has(e.publisher)) && (e.about ?? []).some((v) => vendors.has(v)),
+/** One offered skill with the text it is searched by, lowercased once. */
+export type IndexedVendorSkill = {
+  skill: VendorSkill;
+  /** Its id and its name. */
+  named: string[];
+  /** Id, name, publisher and repository. */
+  labelled: string;
+  /** All of that and the description. */
+  all: string;
+};
+
+/** `names` is each offered publisher's name, by id. */
+export function indexVendorSkills(skills: VendorSkill[], names: Record<string, string>): IndexedVendorSkill[] {
+  return skills.map((skill) => {
+    const named = [skill.id.toLowerCase(), skill.name.toLowerCase()];
+    const labelled = [...named, (names[skill.publisher] ?? skill.publisher).toLowerCase(), skill.repo.toLowerCase()].join(" ");
+    return { skill, named, labelled, all: `${labelled} ${skill.description.toLowerCase()}` };
+  });
+}
+
+/** The offered skills that answer `q`, best first. `publisher` keeps the
+ * list to one offered publisher; "" is all of them. `held` is the vendors
+ * behind the connections one agent holds: among skills that answer equally
+ * well, and before anything is typed, theirs come first. Then by name. */
+export function searchVendorSkills(index: IndexedVendorSkill[], q: string, publisher = "", held: string[] = []): VendorSkill[] {
+  const pool = publisher === "" ? index : index.filter((s) => s.skill.publisher === publisher);
+  const phrase = q.trim().toLowerCase().replace(/\s+/g, " ");
+  const words = phrase === "" ? [] : phrase.split(" ");
+  const mine = new Set(held);
+  const hits: { skill: VendorSkill; rank: number }[] = [];
+  for (const one of pool) {
+    const r = phrase === "" ? 0 : rank(one, phrase, words);
+    if (r !== null) {
+      hits.push({ skill: one.skill, rank: r });
+    }
+  }
+  hits.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      Number(!mine.has(a.skill.vendor)) - Number(!mine.has(b.skill.vendor)) ||
+      a.skill.name.localeCompare(b.skill.name, undefined, { sensitivity: "base" }) ||
+      a.skill.publisher.localeCompare(b.skill.publisher),
   );
-  return [...published, ...named];
+  return hits.map((h) => h.skill);
 }

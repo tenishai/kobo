@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { CatalogEntry } from "./api";
-import { forConnections, indexSkills, searchSkills, skillTeams } from "./skillSearch";
+import type { CatalogEntry, VendorSkill } from "./api";
+import { indexSkills, indexVendorSkills, searchSkills, searchVendorSkills, skillTeams } from "./skillSearch";
 
 function skill(id: string, name: string, description: string, team = "sre", tags: string[] = []): CatalogEntry {
   return { id, name, description, team, tags };
@@ -37,15 +37,20 @@ describe("searching the skills catalogue in the page", () => {
     expect(skillTeams(CATALOGUE)).toEqual(["finops", "sre"]);
   });
 
-  it("keeps to the room's connections: a connected vendor's own skills first, then the ones named for one", () => {
-    const listed: CatalogEntry[] = [
-      { ...skill("aws-costs", "AWS costs", "Reads the bill."), about: ["aws"] },
-      { ...skill("dd-monitors", "Monitors", "Manage monitors."), publisher: "datadog" },
-      { ...skill("jira-sync", "Jira sync", "Mentions Datadog and AWS."), publisher: "stripe", about: ["atlassian"] },
-      skill("standup", "Standup", "Posts to Datadog."),
-    ];
-    expect(ids(forConnections(listed, ["aws", "datadog"]))).toEqual(["dd-monitors", "aws-costs"]);
-    expect(ids(forConnections(listed, ["atlassian"]))).toEqual(["jira-sync"]);
-    expect(forConnections(listed, [])).toEqual([]);
+  it("searches the offered vendors' skills: this agent's connections first, then by name, one vendor on request", () => {
+    const offered = (id: string, name: string, publisher: string, description = "What it is for."): VendorSkill => ({
+      id, name, description, source: `src-${publisher}`, path: `skills/${id}`, publisher, vendor: publisher, verified: true,
+      repo: `${publisher}/skills`, license: "MIT", terms: "copy", files: 1, scripts: 0, commit: "0123456", page: "", about: [],
+    });
+    const index = indexVendorSkills(
+      [offered("alerts", "Alerts", "stripe"), offered("monitors", "Monitors", "datadog"), offered("dashboards", "Dashboards", "datadog", "Charts for Stripe payments.")],
+      { datadog: "Datadog", stripe: "Stripe" },
+    );
+    const found = (q: string, publisher = "", held: string[] = []): string[] => searchVendorSkills(index, q, publisher, held).map((s) => s.id);
+    expect(found("")).toEqual(["alerts", "dashboards", "monitors"]);
+    expect(found("", "", ["datadog"])).toEqual(["dashboards", "monitors", "alerts"]);
+    // A publisher's name finds its skills; a description match comes after.
+    expect(found("stripe")).toEqual(["alerts", "dashboards"]);
+    expect(found("", "datadog")).toEqual(["dashboards", "monitors"]);
   });
 });

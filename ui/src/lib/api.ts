@@ -1107,22 +1107,68 @@ export async function fetchSkillsCatalogue(): Promise<SkillsCatalogue> {
   return { skills: data.skills ?? [], connected: data.connected ?? [], publishers: data.publishers ?? {} };
 }
 
-/** The skills catalogue with what the picker's "For this room's connections"
- * goes by: the vendors the room holds a connection to (`connected`, by id)
- * and the name of every vendor the answer mentions (`publishers`). */
+/** The room's own skills catalogue, the picker's Company skills, with the
+ * vendors the room holds a connection to (`connected`, by id) and the name
+ * of every vendor the answer mentions (`publishers`). */
 export type SkillsCatalogue = {
   skills: CatalogEntry[];
   connected: string[];
   publishers: Record<string, string>;
 };
 
-/** A catalog skill suggested for an agent: the vendor it is suggested for
- * and why, `publisher` (that vendor publishes it) or `name` (it is named
- * for that vendor). */
-export type SuggestedSkill = CatalogEntry & { for: string; by: "publisher" | "name" };
+/** One skill of a publisher the room offers (`GET /api/skills/vendor`): where
+ * the room read it (`source`, the id of the source, and `path`, the skill's
+ * folder there), who publishes it (`publisher`, the id of the offered row,
+ * and `vendor`), whether that is its publisher's own repository (`verified`),
+ * its licence and what a person may do with it (`terms`: `link` cannot be
+ * added), and the commit the room read it at with the page that shows it. */
+export type VendorSkill = {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  path: string;
+  publisher: string;
+  vendor: string;
+  verified: boolean;
+  repo: string;
+  license: string;
+  terms: SkillTerms;
+  files: number;
+  scripts: number;
+  commit: string;
+  page: string;
+  about: string[];
+};
+/** A publisher an admin offers, as the picker's Vendor skills names it. */
+export type OfferedPublisher = { id: string; name: string; vendor: string; verified: boolean; count: number };
+/** The picker's Vendor skills: the publishers an admin offers and every
+ * skill they hold. Both empty until an admin offers one. */
+export type VendorSkills = { publishers: OfferedPublisher[]; skills: VendorSkill[] };
+
+export async function fetchVendorSkills(): Promise<VendorSkills> {
+  const res = await fetch("/api/skills/vendor");
+  const data = await parse<Partial<VendorSkills>>(res);
+  return { publishers: data.publishers ?? [], skills: data.skills ?? [] };
+}
+
+/** One offered skill's instructions and file names, from the room's own copy. */
+export async function fetchVendorSkillPreview(source: string, path: string): Promise<CommunitySkillPreview> {
+  const q = new URLSearchParams({ source, path });
+  const res = await fetch(`/api/skills/vendor/preview?${q.toString()}`);
+  return parse<CommunitySkillPreview>(res);
+}
+
+/** A skill suggested for an agent: the vendor it is suggested for and why,
+ * `publisher` (that vendor publishes it) or `name` (it is named for that
+ * vendor). `lane` says which of the picker's two lists it is from. */
+export type SuggestedSkill = { for: string; by: "publisher" | "name" } & (
+  | (CatalogEntry & { lane: "company" })
+  | (VendorSkill & { lane: "vendor" })
+);
 /** `GET /api/agents/{name}/skills/suggested`: the vendors behind the
- * connections the agent holds something on, and the catalog skills for them
- * the agent does not carry yet, the vendors' own first. */
+ * connections the agent holds something on, and the skills for them the
+ * agent does not carry yet, the vendors' own first. */
 export type SuggestedSkills = { connections: { id: string; name: string }[]; skills: SuggestedSkill[] };
 
 export async function fetchSuggestedSkills(name: string): Promise<SuggestedSkills> {
@@ -1739,8 +1785,8 @@ export type SkillSource = {
   terms: SkillTerms;
   /** A line a person reads beside the source, or "". */
   note: string;
-  /** Its skills are listed only when the page is kept to the room's connections. */
-  when_connected: boolean;
+  /** The id of the row it is offered under (`SkillOffer.id`). */
+  offer: string;
   commit: string;
   count: number;
   revision: number;
@@ -1751,11 +1797,43 @@ export type SkillSource = {
 };
 /** Where a community skill in the room's catalog came from, and at which version. */
 export type AddedSkill = { source: string; path: string; commit: string; vendor?: string };
+/** One row of the admin Skills page: a publisher, with the one switch that
+ * offers its skills to the room's agents. */
+export type SkillOffer = {
+  id: string;
+  name: string;
+  /** The publisher's vendor id, "" for a repository an admin added. */
+  vendor: string;
+  /** Read from its publisher's own repository, on the room's list. */
+  verified: boolean;
+  /** A large set kept apart from its publisher's other skills: only its own switch turns it on. */
+  apart: boolean;
+  /** The room holds a connection to this vendor. */
+  connected: boolean;
+  offered: boolean;
+  /** How many skills it holds, and how many of them are listed with a link only. */
+  count: number;
+  link_only: number;
+  /** The licence most of its skills state, in a word, or "". */
+  licence: string;
+  /** The ids of the sources it is read from. */
+  sources: string[];
+  read_at: string | null;
+  reading: boolean;
+  error: string | null;
+  note: string;
+};
 export type SkillSources = {
   sources: SkillSource[];
+  /** The page's rows, one per publisher, the vendors the room is connected to first. */
+  offers: SkillOffer[];
+  /** Every skill the rows hold: the one count the page shows. */
+  total: number;
+  /** The rows an admin offers, by id. */
+  offered: string[];
   /** Whether the room's catalog is the room's to add to; null until the room has looked. */
   writable: boolean | null;
-  /** The community skills the room's catalog holds, by skill id. */
+  /** The skills the room's own catalog holds from an earlier copy, by skill id. */
   added: Record<string, AddedSkill>;
   /** The vendors this room holds a connection to, by id. */
   connected: string[];
@@ -1802,18 +1880,21 @@ export async function fetchCommunitySkillPreview(source: string, path: string): 
   return parse<CommunitySkillPreview>(res);
 }
 
-export async function addCommunitySkill(source: string, path: string): Promise<{ id: string; name: string }> {
-  const res = await fetch("/api/admin/skills/community", {
-    method: "POST",
+/** One switch: offer a publisher's skills to the room's agents, or stop.
+ * Answers every row that is on afterwards. */
+export async function setSkillsOffered(id: string, offered: boolean): Promise<{ id: string; offered: string[] }> {
+  const res = await fetch(`/api/admin/skills/offered/${encodeURIComponent(id)}`, {
+    method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source, path }),
+    body: JSON.stringify({ offered }),
   });
-  return parse<{ id: string; name: string }>(res);
+  return parse<{ id: string; offered: string[] }>(res);
 }
 
-export async function removeCommunitySkill(id: string): Promise<{ id: string; removed: boolean }> {
-  const res = await fetch(`/api/admin/skills/community/${encodeURIComponent(id)}`, { method: "DELETE" });
-  return parse<{ id: string; removed: boolean }>(res);
+/** Offer every verified publisher the room holds a connection to. */
+export async function offerConnectedSkills(): Promise<{ turned_on: string[]; offered: string[] }> {
+  const res = await fetch("/api/admin/skills/offered/connected", { method: "POST" });
+  return parse<{ turned_on: string[]; offered: string[] }>(res);
 }
 
 /** The vendors the Add an integration list offers by name. */
@@ -3175,19 +3256,24 @@ export async function decideLearningsBulk(
   await parse(res);
 }
 
-/** One entry of `GET /api/agents/{name}/skills` — a catalog pick or a
- * locally-authored guardrail skill, both served by the same shape. `team`
- * and `sha` are set for a catalog pick (the catalog team it came from, and
- * the catalog's current pin for it); both are `null` for a local skill,
- * which carries no catalog provenance at all. `editable` is `true` exactly
- * when `source === "local"` — a catalog pick's content lives in the
- * catalog, not something this room edits in place. */
+/** One entry of `GET /api/agents/{name}/skills`: a catalog pick, a skill
+ * from a publisher the room offers, or a locally-authored guardrail skill,
+ * all served by the same shape. `team` and `sha` are set for a catalog pick
+ * (the catalog team it came from, and the catalog's current pin for it);
+ * both are `null` for a local skill, which carries no catalog provenance at
+ * all. A `vendor` skill has no team: `sha` is the commit the room read it
+ * at, and it says its `publisher` by name with the `repo` and `path` it
+ * came from. `editable` is `true` exactly when `source === "local"`: any
+ * other skill's content is not something this room edits in place. */
 export type AgentSkill = {
   name: string;
   team: string | null;
-  source: "catalog" | "local";
+  source: "catalog" | "local" | "vendor";
   sha: string | null;
   editable: boolean;
+  publisher?: string | null;
+  repo?: string | null;
+  path?: string | null;
 };
 
 /** `GET /api/agents/{name}/skills`: what the room has on record for the
@@ -3243,18 +3329,22 @@ export type SkillBatchChange = SkillChange & {
   refused: { name: string; reason: string }[];
 };
 
-/** Picks several skills from the org catalog for this agent in one change
- * (one push, one rebuild). 1 to 20 picks. */
+/** Picks several skills for this agent in one change (one push, one
+ * rebuild): from the room's own catalog (`picks`), from the publishers the
+ * room offers (`vendor`, each the id of its source and its folder there),
+ * or both. Up to 20 of each. A vendor pick the agent already carries from
+ * the same place is brought to the commit the room read. */
 export async function addCatalogSkills(
   name: string,
   picks: { name: string; team: string }[],
+  vendor: { source: string; path: string }[] = [],
 ): Promise<SkillBatchChange> {
   const res = await fetch(
     `/api/agents/${encodeURIComponent(name)}/skills/catalog/batch`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ skills: picks }),
+      body: JSON.stringify(vendor.length > 0 ? { skills: picks, vendor } : { skills: picks }),
     },
   );
   return parse<SkillBatchChange>(res);

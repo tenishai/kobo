@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -812,13 +812,30 @@ class CatalogSkillRef(BaseModel):
     team: str
 
 
-class CatalogSkillBatchPayload(BaseModel):
-    """POST .../skills/catalog/batch body (issue #266): several catalog
-    picks that land in ONE commit and one rebuild. The ceiling is the
-    picker's, not a repo limit: twenty is already more than a person
-    ticks in one sitting."""
+class VendorSkillRef(BaseModel):
+    """One skill of a publisher the room offers: the id of the source the
+    room read it from and the skill's folder there, as
+    `GET /api/skills/vendor` lists it."""
 
-    skills: list[CatalogSkillRef] = Field(min_length=1, max_length=20)
+    source: str = Field(min_length=1, max_length=300)
+    path: str = Field(min_length=1, max_length=community_skills.MAX_PATH_CHARS)
+
+
+class CatalogSkillBatchPayload(BaseModel):
+    """POST .../skills/catalog/batch body (issue #266): several picks that
+    land in ONE commit and one rebuild, from the room's own catalog
+    (`skills`), from the publishers the room offers (`vendor`), or both.
+    The ceiling is the picker's, not a repo limit: twenty is already more
+    than a person ticks in one sitting."""
+
+    skills: list[CatalogSkillRef] = Field(default_factory=list, max_length=20)
+    vendor: list[VendorSkillRef] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _something_picked(self) -> CatalogSkillBatchPayload:
+        if not self.skills and not self.vendor:
+            raise ValueError("pick at least one skill")
+        return self
 
 
 class IntakeUploadPayload(BaseModel):
@@ -1054,6 +1071,14 @@ class SkillSources(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     sources: list[str] = Field(default_factory=list, max_length=community_skills.MAX_SOURCES)
+
+
+class SkillsOffered(BaseModel):
+    """One switch on the admin Skills page: whether a publisher's skills
+    are offered to the room's agents."""
+
+    model_config = ConfigDict(extra="forbid")
+    offered: bool
 
 
 class CommunitySkillPick(BaseModel):
@@ -5979,15 +6004,22 @@ def create_app(
 
     @app.get("/api/admin/skills/sources")
     def admin_skill_sources(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
-        """The Skills page's first answer: each public source the room reads
-        with where the room's copy of it stands (`count`, `commit`,
-        `revision`, `read_at`, `tried_at`, `reading`, and `error` when the
-        last read failed) and what it is (`verified`, `vendor`, `terms`,
-        `note`, `when_connected`), the vendors the room is connected to
-        (`connected`), the community skills the room's catalog already
-        has (`added`, by skill id) and whether the catalog is the room's to
-        write (`writable`, null until the room has looked). Small, read from
-        the database alone, and checked by its ETag."""
+        """The Skills page's first answer. `offers` is the page's rows, one
+        per publisher: its `name`, whether it is `verified`, `connected`
+        and `offered`, how many skills it holds (`count`, `link_only` of
+        them listed with a link only), its `licence` in a word, when the
+        room last read it and the `sources` it is read from. `total` is
+        every skill the rows hold: the one count the page shows, the same
+        whatever a person ticks. `offered` is the rows an admin has turned
+        on. `sources` is each public repository the room reads, with where
+        the room's copy of it stands (`count`, `commit`, `revision`,
+        `read_at`, `tried_at`, `reading`, and `error` when the last read
+        failed), what it is (`verified`, `vendor`, `terms`, `note`) and
+        the row it is offered under (`offer`). Beside them: the vendors
+        the room is connected to (`connected`), and the skills the room's
+        own catalog holds from an earlier copy (`added`, by skill id) with
+        whether that catalog is the room's to write (`writable`). Small,
+        read from the database alone, and checked by its ETag."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6041,6 +6073,42 @@ def create_app(
             return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
         asked_at = rfc3339(datetime.now(UTC))
         return JSONResponse({"started": reader.start(), "asked_at": asked_at}, status_code=202)
+
+    @app.put("/api/admin/skills/offered/{offer_id}")
+    def admin_offer_skills(
+        offer_id: str, payload: SkillsOffered, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """One switch on the Skills page: offer a publisher's skills to the
+        room's agents, or stop. Answers `offered`, every row that is on
+        afterwards. Offering copies nothing: an agent's owner sees the
+        publisher's skills under Vendor skills from then on, and adds the
+        ones they want. Turning a publisher off takes its skills out of
+        that list; an agent that carries one keeps it. Each change is in
+        the audit log."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            on = community_skills.set_offered(session, app.state.config, offer_id, payload.offered, actor=actor)
+        except community_skills.CommunityRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=404)
+        session.commit()
+        return JSONResponse({"id": offer_id, "offered": on})
+
+    @app.post("/api/admin/skills/offered/connected")
+    def admin_offer_connected_skills(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
+        """Offer every verified publisher this room holds a connection to,
+        in one press. Answers `turned_on`, the rows this press turned on,
+        and `offered`, every row that is on afterwards. A set a publisher's
+        row keeps apart is left to its own switch."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        turned_on = community_skills.offer_connected(session, app.state.config, actor=actor)
+        session.commit()
+        return JSONResponse({"turned_on": turned_on, "offered": community_skills.offered(session)})
 
     @app.put("/api/admin/skills/community/sources")
     def admin_put_skill_sources(
@@ -6806,8 +6874,8 @@ def create_app(
         A skill the room copied from its publisher's own repository carries
         `publisher`, and one named for a vendor carries `about`; `connected`
         is the vendors this room holds a connection to and `publishers` the
-        name of each vendor mentioned, which is all the picker's "For this
-        room's connections" needs.
+        name of each vendor mentioned. This is the picker's Company skills;
+        the publishers an admin offers are `GET /api/skills/vendor`.
         The Skills tab's picker keeps it and searches it in the page, so
         typing asks the room nothing and no list is cut short. Held in
         memory (`_skills_catalogue`), sent gzipped, and checked by its ETag:
@@ -6816,6 +6884,33 @@ def create_app(
         engine = session.get_bind()
         _maybe_refresh_catalogs(app, engine)
         return kept_json.answer(request, _skills_catalogue(app, engine).kept, cache_control=kept_json.CHECKED)
+
+    @app.get("/api/skills/vendor")
+    def vendor_skills(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
+        """The skills of the publishers an admin offers, for the picker's
+        Vendor skills: `publishers` (each offered row's `id`, `name`,
+        `vendor`, whether it is `verified`, and its `count`) and `skills`,
+        each with where the room read it (`source`, `path`, `repo`, the
+        `commit` and the `page` that shows it there), its `publisher`,
+        `license`, `terms` (`link` cannot be added) and `files`. Empty
+        until an admin offers a publisher. Read from the room's own copy
+        of each listing, sent gzipped and checked by its ETag; a skill's
+        files are fetched only when an owner adds it."""
+        return kept_json.answer(
+            request, kept_json.keep(community_skills.vendor_skills(session, app.state.config)),
+            cache_control=kept_json.CHECKED,
+        )
+
+    @app.get("/api/skills/vendor/preview")
+    def vendor_skill_preview(
+        source: str, path: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """One offered skill's instructions and file names, read before it
+        is added, from the room's own copy of its source."""
+        try:
+            return JSONResponse(community_skills.vendor_preview(session, app.state.config, source, path))
+        except community_skills.CommunityRefused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
 
     # Recommendation keyword extraction (create-flow polish, 2026-08-28):
     # small and deliberately dumb -- lowercase words of 3+ letters, minus a
@@ -9755,8 +9850,11 @@ def create_app(
     # agent carries — each entry a `{"name", "team", "sha"}` dict for a
     # catalog pick (an assembly-era entry carries no "source" key at all;
     # every route below treats that the same as `"source": "catalog"`, never
-    # a third state) or a `{"name", "source": "local"}` dict for a
-    # guardrail-authored one. Every mutation below reassigns `agent.skills`
+    # a third state), a `{"name", "source": "local"}` dict for a
+    # guardrail-authored one, or a `{"name", "source": "vendor", "sha",
+    # "publisher", "publisher_name", "repo", "path", ...}` dict for a skill
+    # that came from a publisher the room offers, at the commit the room
+    # read (`community_skills.VendorSkill.record`). Every mutation below reassigns `agent.skills`
     # to a fresh list rather than editing an entry dict in place — same
     # reasoning as `_stage_skills`'s own sha-drift correction: SQLAlchemy's
     # JSON column change tracking only notices a new list object, not a
@@ -9816,6 +9914,13 @@ def create_app(
                     "source": source,
                     "sha": entry.get("sha"),
                     "editable": source == "local",
+                    # A skill from a publisher the room offers also says who
+                    # publishes it and the repository and folder it is from.
+                    **(
+                        {"publisher": entry.get("publisher_name"), "repo": entry.get("repo"), "path": entry.get("path")}
+                        if source == "vendor"
+                        else {}
+                    ),
                 }
             )
         return JSONResponse(
@@ -9829,13 +9934,16 @@ def create_app(
     def suggested_skills(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """Catalog skills for the connections this agent holds something
-        on: `connections` (each vendor's `id` and `name`) and `skills`, the
-        catalog entries the agent does not carry yet, each with `for` (the
-        vendor) and `by`: `publisher` for a skill that vendor publishes
-        itself, then `name` for one named for it. A skill's description is
-        never matched. A room with no permission service has no
-        connections to go by and answers with none."""
+        """Skills for the connections this agent holds something on:
+        `connections` (each vendor's `id` and `name`) and `skills`, the
+        ones the agent does not carry yet, each with `for` (the vendor)
+        and `by`: `publisher` for a skill that vendor publishes itself,
+        then `name` for one named for it. They are drawn from the room's
+        own catalog (`lane` is `company`) and from the publishers an admin
+        offers (`lane` is `vendor`, shaped as `GET /api/skills/vendor`
+        lists it; one listed with a link only is left out). A skill's
+        description is never matched. A room with no permission service
+        has no connections to go by and answers with none."""
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
@@ -9855,15 +9963,28 @@ def create_app(
         _maybe_refresh_catalogs(app, engine)
         carried = {entry["name"] for entry in agent.skills}
         published, named = [], []
-        for skill in _skills_catalogue(app, engine).skills if vendors else ():
-            if skill["id"] in carried:
-                continue
-            if skill.get("publisher") in vendors:
-                published.append({**skill, "for": skill["publisher"], "by": "publisher"})
-                continue
+        seen: set[str] = set()
+
+        def consider(skill: dict, lane: str, publisher: str) -> None:
+            # One suggestion a name: the room's own copy of a skill comes
+            # before the publisher's.
+            if skill["id"] in carried or skill["id"] in seen:
+                return
+            if publisher in vendors:
+                seen.add(skill["id"])
+                published.append({**skill, "lane": lane, "for": publisher, "by": "publisher"})
+                return
             vendor = next((v for v in skill.get("about", ()) if v in vendors), None)
             if vendor is not None:
-                named.append({**skill, "for": vendor, "by": "name"})
+                seen.add(skill["id"])
+                named.append({**skill, "lane": lane, "for": vendor, "by": "name"})
+
+        if vendors:
+            for skill in _skills_catalogue(app, engine).skills:
+                consider(skill, "company", skill.get("publisher", ""))
+            for skill in community_skills.vendor_skills(session, app.state.config)["skills"]:
+                if skill["terms"] != skill_publishers.LINK:
+                    consider(skill, "vendor", skill["vendor"])
         return JSONResponse({
             "connections": [{"id": v, "name": skill_publishers.name_of(v)} for v in vendors],
             "skills": (published + named)[:_SUGGESTED_MOST],
@@ -9905,6 +10026,12 @@ def create_app(
             if carried is None:
                 return JSONResponse(
                     {"error": f"the agent does not carry a skill named {payload.name!r}; add it instead"},
+                    status_code=409,
+                )
+            if carried.get("source") == "vendor":
+                return JSONResponse(
+                    {"error": f"{payload.name!r} came from its publisher's repository, not the catalog; "
+                              "add it again from Vendor skills to bring it up to date"},
                     status_code=409,
                 )
             if carried.get("source") != "catalog":
@@ -9978,12 +10105,22 @@ def create_app(
         request: Request,
         session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
-        """Several catalog picks in one commit, one push, one rebuild
-        (issue #266). Same gates as the single route. A pick the agent
-        already carries, or one the catalog no longer serves, is refused
-        on its own and listed under `refused`; the rest still land. When
-        nothing can land the answer is the single route's for that
-        refusal: 409 already carried, 404 gone, 422 bad id."""
+        """Several picks in one commit, one push, one rebuild (issue #266):
+        from the room's own catalog (`skills`), from the publishers the
+        room offers (`vendor`), or both. Same gates as the single route. A
+        pick the agent already carries, or one the catalog no longer
+        serves, is refused on its own and listed under `refused`; the rest
+        still land. When nothing can land the answer is the single
+        route's for that refusal: 409 already carried, 404 gone, 422 bad id.
+
+        A vendor pick is copied from its publisher's repository at the
+        commit the room read (`community_skills.take`: the skill's folder
+        under the room's limits, the publisher's licence and notice files,
+        and `SOURCE.json`), and the agent's record says the publisher, the
+        repository and that commit. One the agent already carries from the
+        same place is brought to that commit. One its publisher allows a
+        link to only, and one from a publisher the room does not offer,
+        are refused with the reason."""
         agent = _ready_agent_or_error(session, request, name)
         if isinstance(agent, JSONResponse):
             return agent
@@ -9994,7 +10131,7 @@ def create_app(
         if gate is not None:
             return gate
 
-        carried_names = {entry["name"] for entry in agent.skills}
+        carried = {entry["name"]: entry for entry in agent.skills}
         refused: list[dict] = []
         picks: list[tuple[str, str]] = []
         seen: set[str] = set()
@@ -10002,7 +10139,7 @@ def create_app(
             if pick.name in seen:
                 continue
             seen.add(pick.name)
-            if pick.name in carried_names:
+            if pick.name in carried:
                 refused.append(
                     {
                         "name": pick.name,
@@ -10011,23 +10148,56 @@ def create_app(
                 )
                 continue
             picks.append((pick.name, pick.team))
-        if not picks:
-            return _skill_conflict(refused[0]["name"])
+
+        # Vendor picks, each looked up in the room's own copy of its
+        # publisher's listing before anything is fetched.
+        wanted: list[community_skills.VendorSkill] = []
+        for ref in payload.vendor:
+            try:
+                skill = community_skills.offered_skill(session, app.state.config, ref.source, ref.path)
+            except community_skills.CommunityRefused as exc:
+                refused.append({"name": PurePosixPath(ref.path).name, "reason": str(exc)})
+                continue
+            if skill.id in seen:
+                continue
+            seen.add(skill.id)
+            there = carried.get(skill.id)
+            # The same skill from the same place is brought to the commit
+            # the room read; any other skill of that name is in the way.
+            same = there is not None and there.get("source") == "vendor" and (
+                there.get("repo"), there.get("path")) == (skill.source.repo, skill.path)
+            if there is not None and not same:
+                refused.append({"name": skill.id, "reason": f"the agent already carries a skill named {skill.id!r}"})
+                continue
+            wanted.append(skill)
+        if not picks and not wanted:
+            return JSONResponse({"error": refused[0]["reason"]}, status_code=409)
+
+        github, repo = app.state.clients.github, agent.repo_full_name
+        held: dict[str, list[tuple[str, bytes]]] = {}
+        if wanted:
+            # Nothing is held open while a publisher's host is asked.
+            session.rollback()
+            held, not_taken = community_skills.take(wanted, now=rfc3339(datetime.now(UTC)))
+            refused.extend({"name": skill_id, "reason": reason} for skill_id, reason in not_taken)
+            if not picks and not held:
+                return JSONResponse({"error": refused[0]["reason"]}, status_code=409)
 
         try:
             commit_sha, landed, skipped = add_catalog_skills(
-                app.state.clients.github,
+                github,
                 app.state.clients.storage,
                 app.state.config,
-                agent.repo_full_name,
+                repo,
                 picks,
+                held=held,
             )
         except SkillsError as exc:
             if refused:
                 # Some picks were already carried and the rest could not
                 # land: the carried ones decide the status, as they would
                 # one at a time.
-                return _skill_conflict(refused[0]["name"])
+                return JSONResponse({"error": refused[0]["reason"]}, status_code=409)
             return _skills_error_response(exc)
         except ClientError as exc:
             log.warning("skills route failed: %s", exc)
@@ -10037,13 +10207,18 @@ def create_app(
         refused.extend({"name": skill_id, "reason": reason} for skill_id, reason in skipped)
 
         teams = {skill_id: team for skill_id, team in picks}
+        from_vendor = {skill.id: skill for skill in wanted if skill.id in landed and skill.id in held}
         agent.skills = [entry for entry in agent.skills if entry["name"] not in landed] + [
-            {"name": skill_id, "team": teams[skill_id], "sha": source_sha, "source": "catalog"}
+            from_vendor[skill_id].record() if skill_id in from_vendor
+            else {"name": skill_id, "team": teams[skill_id], "sha": source_sha, "source": "catalog"}
             for skill_id, source_sha in landed.items()
         ]
         audit.record(
             session, request=request, action="skills.add", target_kind="agent", target_id=agent.name,
-            agent_name=agent.name, detail={"added": list(landed), "refused": refused},
+            agent_name=agent.name,
+            detail={"added": list(landed), "refused": refused,
+                    **({"vendor": [{"name": s.id, "publisher": s.offer.name, "repo": s.source.repo, "commit": s.commit}
+                                   for s in from_vendor.values()]} if from_vendor else {})},
             summary=f"{audit.who(request)} added {len(landed)} skill{'s' if len(landed) != 1 else ''} to agent {agent.name}: {', '.join(landed)}",
         )
         session.commit()
@@ -10162,7 +10337,7 @@ def create_app(
         # this same route is the ordinary edit path (save_local_skill's
         # overwrite semantics), never a collision.
         entry = next((e for e in agent.skills if e["name"] == skill_id), None)
-        if entry is not None and _skill_source(entry) == "catalog":
+        if entry is not None and _skill_source(entry) != "local":
             return _skill_conflict(skill_id)
 
         try:

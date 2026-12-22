@@ -1,14 +1,16 @@
-"""Community skills: skills other people publish, brought into the room's own catalog.
+"""Community skills: skills other people publish, offered to the room's agents a publisher at a time.
 
 A skill is a folder with a `SKILL.md` in it. Plenty are published in the
 open: collections anyone may read, in public git repositories. This module
-lets a room admin look through such collections and add a skill to the
-room's catalog, where an agent's owner attaches it the way they attach any
-catalog skill (`kobo_api.skills`). Nothing reaches an agent from outside
-without an admin choosing it, and what was chosen does not change under an
-agent: the room copies the skill's files at one exact commit and records
-which (`SOURCE.json` beside them, `sha` on the index entry). A newer version
-is a second deliberate Add.
+reads such collections, and a room admin offers one publisher's skills to
+the room's agents with one switch (`offers`, `set_offered`,
+`offer_connected`). An agent's owner then adds a skill of an offered
+publisher to their agent (`vendor_skills`, `take`). Nothing reaches an agent
+from outside without an admin offering its publisher, and what an owner
+adds does not change under the agent: the room copies the skill's files at
+the exact commit it read and records which (`SOURCE.json` beside them, the
+commit on the agent's own record). A newer version is a second deliberate
+add.
 
 **Sources** are public repositories, named `owner/repo` (GitHub) or
 `gitlab.com/group/project` (GitLab), each with an optional `@ref` and an
@@ -61,13 +63,19 @@ that are scripts are copied like the rest; an agent reads a skill's
 instructions (`skills.load`), and runs something from it only if it holds a
 tool that can.
 
-The room writes its catalog's `index.json` here, so this is for a room that
-keeps its own catalog. A catalog published from a repository by its own
-pipeline is not written to: its skills are added in that repository. Which
-community skills the catalog holds, and whether it is the room's to write, is
-kept in the database too (`admin_store`, key `skills.added`), written by Add
-and Remove and set again from the catalog on every read, so the page asks
-storage for neither.
+**Offering writes nothing to the room's catalog.** Which publishers are
+offered is one setting (`admin_store`, key `skills.offered`), empty until an
+admin turns one on, and an offered publisher's skills are served from the
+room's own copy of its listing. So it is the same in a room that keeps its
+own catalog and in one whose catalog is published from a repository.
+
+`add` and `remove` copy one skill into the room's own catalog and take it
+off again, for a room that keeps its own catalog (a catalog published from a
+repository by its own pipeline is not written to). No page calls them now;
+a skill a room copied that way stays in its catalog as a company skill.
+Which such skills the catalog holds, and whether it is the room's to write,
+is kept in the database too (`admin_store`, key `skills.added`), written by
+`add` and `remove` and set again from the catalog on every read.
 """
 
 from __future__ import annotations
@@ -80,6 +88,7 @@ import re
 import tarfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -113,6 +122,8 @@ SETTING = "skills.sources"
 # Which community skills the room's catalog holds and whether the catalog is
 # the room's to write: `{"writable": bool, "added": {id: {source, path, commit}}}`.
 ADDED = "skills.added"
+# Which publishers an admin offers to the room's agents: `{"publishers": [offer id, ...]}`.
+OFFERED = "skills.offered"
 TAG = "community"
 # What a skill from a verified source is tagged in the room's catalog, beside its publisher's id.
 VERIFIED_TAG = "verified"
@@ -822,8 +833,11 @@ def state(session: Session, config: Config) -> dict[str, Any]:
 
     A source says what it is: the repository (`repo`) and folder (`under`)
     it reads, whether it is verified and for which vendor, its `terms`, a
-    `note` a person reads beside it, and `when_connected` for one whose
-    skills are listed only when the page is kept to the room's connections.
+    `note` a person reads beside it, and the row it is offered under
+    (`offer`). `offers` is the page's rows, one per publisher, each with
+    its one switch (`offered`), in the order the page lists them: the
+    vendors the room is connected to first. `total` is every skill the rows
+    hold, the one count the page shows; nothing a person ticks changes it.
     `connected` is the vendors this room holds a connection to, `publishers`
     the name of every vendor the answer mentions, and `verified` the
     verified sources the room could read, as its settings write them."""
@@ -842,7 +856,7 @@ def state(session: Session, config: Config) -> dict[str, Any]:
             "id": source.id, "spec": source.spec, "page": source.page, "repo": source.repo, "under": source.under,
             "verified": source.verified, "vendor": source.vendor, "terms": source.terms,
             "note": seed.note if seed is not None else "",
-            "when_connected": seed.when_connected if seed is not None else False,
+            "offer": offer_of(source)[0],
             "commit": row.commit if read else "",
             "count": row.count if read else 0,
             "revision": row.revision if read else 0,
@@ -852,7 +866,29 @@ def state(session: Session, config: Config) -> dict[str, Any]:
             "error": f"{source.spec} could not be read: {row.last_error}" if row is not None and row.last_error else None,
         })
     connected = skill_publishers.connected(session)
-    return {"sources": out, **kept_catalog(session), "connected": connected,
+    on = set(offered(session))
+    by_source = {s["id"]: s for s in out}
+    listed = []
+    for offer in _offers(wanted):
+        held = _skills_of(offer, rows)
+        members = [by_source[source.id] for source in offer.sources]
+        read = [m["read_at"] for m in members]
+        listed.append({
+            "id": offer.id, "name": offer.name, "vendor": offer.vendor, "verified": offer.verified, "apart": offer.apart,
+            "connected": offer.vendor in connected, "offered": offer.id in on,
+            "count": len(held), "link_only": sum(1 for _, _, skill in held if skill.get("terms") == LINK),
+            "licence": _licence_word([skill for _, _, skill in held]),
+            "sources": [m["id"] for m in members],
+            # When the room last held all of it: its oldest read, or never.
+            "read_at": min(read) if all(read) else None,
+            "reading": any(m["reading"] for m in members),
+            "error": next((m["error"] for m in members if m["error"]), None),
+            "note": next((m["note"] for m in members if m["note"]), ""),
+        })
+    listed.sort(key=lambda o: (not o["connected"], not o["verified"], o["name"].lower()))
+    return {"sources": out, "offers": listed, "total": sum(o["count"] for o in listed),
+            "offered": [o["id"] for o in listed if o["offered"]],
+            **kept_catalog(session), "connected": connected,
             "publishers": skill_publishers.names([*connected, *(p.id for p in skill_publishers.PUBLISHERS)]),
             "verified": skill_publishers.seed_specs()}
 
@@ -907,10 +943,9 @@ def _files(archive: bytes, spec: str, path: str) -> list[tuple[str, bytes]]:
     return out + [(name, data) for name, data in notices if name.upper()[:5] not in has]
 
 
-def fetch_skill(source: Source, commit: str, path: str) -> list[tuple[str, bytes]]:
-    """One skill's files from its source at `commit`, the commit the room's
-    listing was read at, so what was previewed is what is copied. The
-    archive is read for this one folder and let go."""
+def _archive_at(source: Source, commit: str) -> bytes:
+    """A source's repository at `commit`, the commit the room's listing was
+    read at, so what was previewed is what is copied."""
     try:
         fetched = download(source.archive_at(commit) if commit else source.archive_url)
     except httpx.HTTPError as exc:
@@ -924,7 +959,13 @@ def fetch_skill(source: Source, commit: str, path: str) -> list[tuple[str, bytes
     if commit and there and there != commit:
         raise CommunityRefused(f"{source.spec} sent a different version than the one the room listed; "
                                "refresh the sources and try again")
-    return _files(fetched.archive, source.spec, path)
+    return fetched.archive
+
+
+def fetch_skill(source: Source, commit: str, path: str) -> list[tuple[str, bytes]]:
+    """One skill's files from its source at `commit`. The archive is read
+    for this one folder and let go."""
+    return _files(_archive_at(source, commit), source.spec, path)
 
 
 def preview(session: Session, config: Config, source_id: str, path: str) -> dict[str, Any]:
@@ -1019,3 +1060,282 @@ def remove(session: Session, storage: StorageClient, config: Config, *, skill_id
                        before=there["community"], after=None, landed=admin_store.LANDED_APPLIED,
                        landed_detail="taken off the room's catalog")
     return {"id": skill_id, "removed": True}
+
+
+# --- Offering -----------------------------------------------------------------
+#
+# An admin offers skills a publisher at a time. What can be offered is one
+# row per publisher: every verified source of one vendor together, a set its
+# publisher's row keeps apart (`Seed.apart`) by itself, and each repository
+# an admin added by itself. Which rows are offered is one setting
+# (`OFFERED`), empty until an admin turns one on. An offered publisher's
+# skills are served to an agent's owner from the room's own copy of its
+# listing, at the commit the room read, and reach an agent's repository
+# from the publisher's repository at that commit. The room's catalog is not
+# written to.
+
+
+@dataclass(frozen=True)
+class Offer:
+    """What one switch on the admin Skills page turns on: one publisher's
+    sources, read together. `apart` is a large set that only its own switch
+    turns on."""
+
+    id: str
+    name: str
+    vendor: str
+    verified: bool
+    apart: bool
+    sources: tuple[Source, ...]
+
+
+def offer_of(source: Source) -> tuple[str, str]:
+    """The id and the name of the row a source is offered under: its
+    publisher's, or its own for a repository an admin added."""
+    seed = source.seed
+    if seed is not None:
+        return seed.offer, seed.offer_name
+    return f"repo:{source.id}", source.spec
+
+
+def _offers(wanted: list[Source]) -> list[Offer]:
+    members: dict[str, list[Source]] = {}
+    names: dict[str, str] = {}
+    for source in wanted:
+        offer_id, name = offer_of(source)
+        members.setdefault(offer_id, []).append(source)
+        names[offer_id] = name
+    return [
+        Offer(id=offer_id, name=names[offer_id], vendor=held[0].vendor, verified=held[0].verified,
+              apart=held[0].seed is not None and bool(held[0].seed.apart), sources=tuple(held))
+        for offer_id, held in members.items()
+    ]
+
+
+def offers(session: Session, config: Config) -> list[Offer]:
+    """Every publisher this room reads skills from, one row each."""
+    return _offers(sources(session, config))
+
+
+def offered(session: Session) -> list[str]:
+    """The publishers an admin offers to the room's agents, by row id.
+    None until an admin turns one on."""
+    kept = (admin_store.get_setting(session, OFFERED) or {}).get("publishers")
+    return [str(offer_id) for offer_id in kept] if isinstance(kept, list) else []
+
+
+def _skills_of(offer: Offer, rows: dict[str, SkillSourceListing]) -> list[tuple[Source, SkillSourceListing, dict[str, Any]]]:
+    """A publisher's skills as the room holds them, each id once. A skill
+    the publisher ships in two of its repositories is listed where it can
+    be copied, then where its source comes first."""
+    found = [
+        (skill.get("terms") == LINK, at, source, row, skill)
+        for at, source in enumerate(offer.sources)
+        if (row := rows.get(source.id)) is not None and row.read_at is not None
+        for skill in row.entries
+    ]
+    found.sort(key=lambda hit: (hit[0], hit[1]))
+    seen: set[str] = set()
+    out = []
+    for _, _, source, row, skill in found:
+        if skill["id"] not in seen:
+            seen.add(skill["id"])
+            out.append((source, row, skill))
+    return out
+
+
+# How a licence is named in a word, whatever a skill's own line calls it.
+_LICENCE_WORDS = tuple((re.compile(pattern), name) for pattern, name in (
+    (r"\bapache\b", "Apache-2.0"), (r"\bmit\b", "MIT"), (r"\bbsd[- ]3", "BSD-3-Clause"), (r"\bbsd[- ]2", "BSD-2-Clause"),
+    (r"\bmpl\b|\bmozilla\b", "MPL-2.0"), (r"\bisc\b", "ISC"), (r"\bgpl\b|\bgnu general\b", "GPL"),
+    (r"\bcreative commons\b|\bcc[- ]by\b", "Creative Commons"),
+))
+
+
+def _licence_word(skills: list[dict[str, Any]]) -> str:
+    """The licence most of a publisher's skills state, by its short name,
+    or "" when they state none the room knows by name."""
+    named = Counter(
+        name for skill in skills
+        if (name := next((n for found, n in _LICENCE_WORDS if found.search(str(skill.get("license", "")).lower())), ""))
+    )
+    return named.most_common(1)[0][0] if named else ""
+
+
+def _switch(session: Session, turn: list[Offer], on: bool, *, actor: str) -> list[str]:
+    """Turn these rows on or off and record each one that changed. Answers
+    the ids that changed."""
+    before = offered(session)
+    ids = [offer.id for offer in turn]
+    now = [*before, *(i for i in ids if i not in before)] if on else [i for i in before if i not in ids]
+    changed = [offer for offer in turn if (offer.id in before) != on]
+    if not changed:
+        return []
+    # Each switch is its own event, in its own words.
+    admin_store.put_setting(session, OFFERED, {"publishers": now}, actor=actor, recorded=False)
+    for offer in changed:
+        admin_store.record(
+            session, actor=actor, action="skills.offer" if on else "skills.withdraw", object_type="skill_publisher",
+            object_id=offer.id, before={"offered": not on}, after={"offered": on, "name": offer.name},
+            landed=admin_store.LANDED_APPLIED, landed_detail="stored",
+        )
+    return [offer.id for offer in changed]
+
+
+def set_offered(session: Session, config: Config, offer_id: str, on: bool, *, actor: str) -> list[str]:
+    """One switch: offer a publisher's skills to the room's agents, or stop.
+    Answers every publisher offered afterwards. A skill an agent already
+    carries stays on that agent either way."""
+    offer = next((o for o in offers(session, config) if o.id == offer_id), None)
+    if offer is None:
+        raise CommunityRefused("that is not a publisher this room reads skills from")
+    _switch(session, [offer], on, actor=actor)
+    return offered(session)
+
+
+def offer_connected(session: Session, config: Config, *, actor: str) -> list[str]:
+    """Offer every verified publisher the room holds a connection to, in
+    one press. A set kept apart is left to its own switch. Answers the
+    publishers this turned on."""
+    connected = set(skill_publishers.connected(session))
+    turn = [o for o in offers(session, config) if o.verified and not o.apart and o.vendor in connected]
+    return _switch(session, turn, True, actor=actor)
+
+
+def vendor_skills(session: Session, config: Config) -> dict[str, Any]:
+    """What an agent's owner picks from under Vendor skills: `publishers`,
+    the rows an admin offers, and `skills`, every skill they hold. Each
+    skill says where it is (`source`, `path`), who publishes it
+    (`publisher`, the row's id, and `vendor`), whether that is verified,
+    its licence and `terms`, how many files it has, and the commit the
+    room read it at with the page that shows it there. Read from the
+    room's own copy alone."""
+    on = set(offered(session))
+    wanted = [offer for offer in offers(session, config) if offer.id in on]
+    rows = {row.source_id: row for row in session.query(SkillSourceListing).all()} if wanted else {}
+    publishers, skills = [], []
+    for offer in sorted(wanted, key=lambda o: o.name.lower()):
+        held = _skills_of(offer, rows)
+        publishers.append({"id": offer.id, "name": offer.name, "vendor": offer.vendor, "verified": offer.verified,
+                           "count": len(held)})
+        skills.extend(_lane_entry(offer, source, row.commit, skill) for source, row, skill in held)
+    return {"publishers": publishers, "skills": skills}
+
+
+def _lane_entry(offer: Offer, source: Source, commit: str, skill: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": skill["id"], "name": skill["name"], "description": skill["description"],
+        "source": source.id, "path": skill["path"], "publisher": offer.id, "vendor": source.vendor,
+        "verified": source.verified, "repo": source.repo, "license": skill.get("license", ""),
+        "terms": skill.get("terms", source.terms), "files": skill.get("files", 0), "scripts": skill.get("scripts", 0),
+        "commit": commit, "page": source.page_of(commit, skill["path"]), "about": list(skill.get("about") or ()),
+    }
+
+
+@dataclass(frozen=True)
+class VendorSkill:
+    """One skill of a publisher the room offers, as the room's copy of its
+    listing holds it."""
+
+    offer: Offer
+    source: Source
+    commit: str
+    skill: dict[str, Any]
+
+    @property
+    def id(self) -> str:
+        return self.skill["id"]
+
+    @property
+    def path(self) -> str:
+        return self.skill["path"]
+
+    @property
+    def link_only(self) -> bool:
+        # The source's own terms are asked too: an entry kept by an older
+        # reader says nothing of its own.
+        return LINK in (self.skill.get("terms"), self.source.terms)
+
+    @property
+    def page(self) -> str:
+        return self.source.page_of(self.commit, self.path)
+
+    def origin(self) -> dict[str, Any]:
+        """Where it came from, as written beside its files."""
+        return {"source": self.source.repo, "path": self.path, "commit": self.commit,
+                "license": self.skill.get("license", ""), "page": self.source.page,
+                **({"vendor": self.source.vendor, "verified": True} if self.source.verified else {})}
+
+    def record(self) -> dict[str, Any]:
+        """What the room keeps on an agent that carries it."""
+        return {"name": self.id, "source": "vendor", "sha": self.commit, "publisher": self.offer.id,
+                "publisher_name": self.offer.name, "repo": self.source.repo, "path": self.path,
+                "verified": self.source.verified, "description": self.skill.get("description", "")}
+
+
+def offered_skill(session: Session, config: Config, source_id: str, path: str) -> VendorSkill:
+    """One skill of a publisher the room offers, or why it is not one."""
+    on = set(offered(session))
+    for offer in offers(session, config):
+        source = next((s for s in offer.sources if s.id == source_id), None)
+        if source is None:
+            continue
+        if offer.id not in on:
+            raise CommunityRefused(f"skills from {offer.name} are not offered in this room; an admin offers them under "
+                                   "Admin, Skills")
+        row = session.get(SkillSourceListing, source.id)
+        skill = next((dict(s) for s in row.entries if s["path"] == path), None) if row is not None and row.read_at else None
+        if skill is None:
+            raise CommunityRefused(f"the room holds no skill at {path} from {source.spec}")
+        return VendorSkill(offer=offer, source=source, commit=row.commit, skill=skill)
+    raise CommunityRefused("that is not one of the room's skill sources")
+
+
+def vendor_preview(session: Session, config: Config, source_id: str, path: str) -> dict[str, Any]:
+    """A skill's instructions and file names for an agent's owner, from the
+    room's own copy. Only for a publisher the room offers."""
+    offered_skill(session, config, source_id, path)
+    return preview(session, config, source_id, path)
+
+
+def take(skills: list[VendorSkill], *, now: str) -> tuple[dict[str, list[tuple[str, bytes]]], list[tuple[str, str]]]:
+    """The files of these skills, each from its publisher's repository at
+    the commit the room read, ready to go into an agent's repository: the
+    skill's own folder under the room's limits (`_files`), the publisher's
+    licence and notice files, and `SOURCE.json` saying where it came from.
+    A repository is downloaded once for all its skills. Answers the files
+    by skill id, and `(id, reason)` for each skill that could not be taken:
+    one its publisher allows a link to only, one the room's rules for a
+    skill refuse, one whose host did not send it. Opens no session."""
+    files: dict[str, list[tuple[str, bytes]]] = {}
+    refused: list[tuple[str, str]] = []
+    archives: dict[str, bytes | CommunityRefused] = {}
+    for skill in skills:
+        name = skill.skill["name"]
+        if skill.link_only:
+            reason = f"{name} is listed with a link only: its publisher's terms do not allow a copy. Read it at {skill.page}"
+            refused.append((skill.id, reason))
+            continue
+        url = skill.source.archive_at(skill.commit) if skill.commit else skill.source.archive_url
+        if url not in archives:
+            try:
+                archives[url] = _archive_at(skill.source, skill.commit)
+            except CommunityRefused as exc:
+                archives[url] = exc
+        archive = archives[url]
+        try:
+            if isinstance(archive, CommunityRefused):
+                raise archive
+            got = _files(archive, skill.source.spec, skill.path)
+            text = next(data for path, data in got if path == "SKILL.md").decode("utf-8", "replace")
+            _validate_content(text)
+            _validate_frontmatter(text)
+        except CommunityRefused as exc:
+            refused.append((skill.id, str(exc)))
+            continue
+        except SkillsError as exc:
+            refused.append((skill.id, f"{name} does not meet the room's rules for a skill: {exc}"))
+            continue
+        source_json = json.dumps({**skill.origin(), "added_at": now}, indent=2).encode()
+        files[skill.id] = [(path, data) for path, data in got if path != "SOURCE.json"] + [("SOURCE.json", source_json)]
+    return files, refused

@@ -140,6 +140,8 @@ NOT_YET: dict[Route, str] = {
     # Skills and tooling the agent carries.
     ("GET", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_get_agent_skill: the text of a skill the agent keeps itself",
     ("PUT", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_edit_agent_skill: rewrite a skill the agent keeps itself",
+    ("GET", "/api/skills/vendor"): "kobo_list_vendor_skills: the skills of the publishers an admin offers",
+    ("GET", "/api/skills/vendor/preview"): "kobo_get_vendor_skill: one offered skill's instructions before it is added",
     ("GET", "/api/agents/{name}/tooling"): "kobo_list_agent_tools: the tool files the agent carries",
     ("DELETE", "/api/agents/{name}/tooling/{filename}"): "kobo_remove_agent_tool",
     ("POST", "/api/agents/{name}/tooling/import"): "kobo_add_agent_tool, from a file in another repository (no page offers this either)",
@@ -215,6 +217,8 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/admin/skills/community/preview"): Reason.ADMIN,
     ("PUT", "/api/admin/skills/community/sources"): Reason.ADMIN,
     ("DELETE", "/api/admin/skills/community/{skill_id}"): Reason.ADMIN,
+    ("PUT", "/api/admin/skills/offered/{offer_id}"): Reason.ADMIN,
+    ("POST", "/api/admin/skills/offered/connected"): Reason.ADMIN,
     ("GET", "/api/admin/skills/sources"): Reason.ADMIN,
     ("GET", "/api/admin/skills/sources/{source_id}/entries"): Reason.ADMIN,
     ("GET", "/api/admin/spend"): Reason.ADMIN,

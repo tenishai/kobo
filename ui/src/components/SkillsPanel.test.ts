@@ -63,16 +63,41 @@ async function openSuggestions(): Promise<void> {
   await fireEvent.click(await screen.findByRole("button", { name: "Suggestions" }));
 }
 
-/** Open the "Browse the catalog" disclosure and put focus in its search
- * box. The list opens on `focusin` (a bubbling event the combobox's wrapper
- * listens for); jsdom's plain `focus` does not bubble the way a browser's
- * paired focusin does, so it is fired here. */
+/** Open the "Browse the catalog" picker, which starts on Company skills,
+ * and answer its one search box. */
 async function openCatalog(): Promise<HTMLElement> {
   await fireEvent.click(await screen.findByRole("button", { name: "Browse the catalog" }));
-  const input = await screen.findByLabelText("Search skills catalog");
-  await fireEvent.focusIn(input);
-  return input;
+  return screen.findByLabelText("Search skills");
 }
+
+/** The names the open lane lists, top to bottom. */
+function listed(): (string | null)[] {
+  return Array.from(document.querySelectorAll(".catalog-row__name")).map((n) => n.textContent);
+}
+
+/** One skill of a publisher the room offers, as `GET /api/skills/vendor` lists it. */
+function offered(id: string, name: string, publisher: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id, name, description: `What ${name} is for.`, source: `src-${publisher}`, path: `skills/${id}`, publisher,
+    vendor: publisher, verified: true, repo: `${publisher}/skills`, license: "Apache-2.0", terms: "copy", files: 3,
+    scripts: 0, commit: "0123456789abcdef", page: `https://github.com/${publisher}/skills/tree/0123456789abcdef/skills/${id}`,
+    about: [], ...over,
+  };
+}
+
+const OFFERED = {
+  publishers: [
+    { id: "atlassian", name: "Atlassian", vendor: "atlassian", verified: true, count: 1 },
+    { id: "datadog", name: "Datadog", vendor: "datadog", verified: true, count: 2 },
+    { id: "stripe", name: "Stripe", vendor: "stripe", verified: true, count: 1 },
+  ],
+  skills: [
+    offered("alerts", "Alerts", "stripe"),
+    offered("dashboards", "Dashboards", "datadog"),
+    offered("monitors", "Monitors", "datadog"),
+    offered("twg-plan", "Plan", "atlassian", { terms: "link", license: "" }),
+  ],
+};
 
 describe("SkillsPanel", () => {
   beforeEach(() => {
@@ -91,7 +116,7 @@ describe("SkillsPanel", () => {
     const suggestions = screen.getByRole("button", { name: "Suggestions" });
     expect(catalog.getAttribute("aria-expanded")).toBe("false");
     expect(suggestions.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByLabelText("Search skills catalog")).toBeNull();
+    expect(screen.queryByLabelText("Search skills")).toBeNull();
   });
 
   it("asks the room nothing until the Skills section is shown", async () => {
@@ -196,21 +221,19 @@ describe("SkillsPanel", () => {
     expect(screen.getByText("cost-report", { selector: "code" })).not.toBeNull();
   });
 
-  it("suggests skills for the connections the agent holds, and keeps the picker to the room's connections on request", async () => {
+  it("suggests skills for the connections the agent holds, from the catalog and from the vendors the room offers", async () => {
     const monitors = { id: "dd-monitors", name: "Monitors", description: "Manage monitors.", team: "shared", tags: ["verified", "datadog"], publisher: "datadog" };
-    const awsNotes = { id: "aws-notes", name: "AWS notes", description: "Notes.", team: "sre", tags: [], about: ["aws"] };
     stubFetch({
       "/api/agents/warden/skills/suggested": {
         connections: [{ id: "datadog", name: "Datadog" }],
-        skills: [{ ...monitors, for: "datadog", by: "publisher" }],
+        skills: [
+          { ...monitors, lane: "company", for: "datadog", by: "publisher" },
+          { ...offered("dashboards", "Dashboards", "datadog"), lane: "vendor", for: "datadog", by: "publisher" },
+        ],
       },
       "/api/agents/warden/skills": NO_SKILLS,
       "/api/skills/recommended": NO_RECOMMENDED,
-      "/api/skills/catalog": {
-        skills: [awsNotes, COST_REPORT, monitors],
-        connected: ["aws", "datadog"],
-        publishers: { aws: "AWS", datadog: "Datadog" },
-      },
+      "/api/skills/catalog": { skills: [COST_REPORT, monitors], connected: ["datadog"], publishers: { datadog: "Datadog" } },
       "/api/": {},
     });
     renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
@@ -219,19 +242,109 @@ describe("SkillsPanel", () => {
 
     await openSuggestions();
     expect(await screen.findByText(/This agent is connected to Datadog/)).not.toBeNull();
-    expect(screen.getByLabelText("Select Monitors")).not.toBeNull();
+    expect(listed()).toEqual(["Monitors", "Dashboards"]);
     expect(screen.getByText("Verified · Datadog")).not.toBeNull();
-    await fireEvent.click(screen.getByRole("button", { name: "Suggestions" }));
+    expect(screen.getByRole("button", { name: "Preview Dashboards" })).not.toBeNull();
+  });
 
-    // The picker: the whole catalogue, then only what is for the room's
-    // connections, the publisher's own first. The room is asked nothing more.
-    await openCatalog();
-    expect(await screen.findByText("3 skills")).not.toBeNull();
+  it("picks from two lanes with one search box, and adds from both in one change", async () => {
+    stubFetch({
+      "/api/agents/warden/skills/catalog/batch": { ...BATCH_OK, added: ["cost-report", "monitors"] },
+      "/api/agents/warden/skills/suggested": { connections: [{ id: "datadog", name: "Datadog" }], skills: [] },
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/vendor/preview": { source: "datadog/skills", path: "skills/monitors", commit: "0123456789abcdef", text: "How to manage monitors.", files: ["SKILL.md", "LICENSE"] },
+      "/api/skills/vendor": OFFERED,
+      "/api/skills/catalog": { skills: [COST_REPORT], connected: ["datadog"], publishers: { datadog: "Datadog" } },
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+
+    // The picker opens on the room's own catalog. No box narrows it to the room's connections.
+    const input = await openCatalog();
+    const company = screen.getByRole("tab", { name: /Company skills/ });
+    const vendors = screen.getByRole("tab", { name: /Vendor skills/ });
+    expect(company.getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByText("Cost report")).not.toBeNull();
+    expect(screen.queryByText(/For this room's connections/)).toBeNull();
+    await fireEvent.click(screen.getByLabelText("Select Cost report"));
+
+    // The other lane: the vendors an admin offers, this agent's connections first, then by name.
+    await fireEvent.click(vendors);
+    expect(await screen.findByText(/Skills for this agent's connections \(Datadog\) are listed first/)).not.toBeNull();
+    expect(listed()).toEqual(["Dashboards", "Monitors", "Alerts", "Plan"]);
+    const filter = screen.getByLabelText("Filter by vendor") as HTMLSelectElement;
+    expect(Array.from(filter.options).map((o) => o.textContent)).toEqual(["All vendors", "Atlassian (1)", "Datadog (2)", "Stripe (1)"]);
+    // Each says its publisher, that it is verified, its licence and its files.
+    const row = screen.getByText("Monitors").closest("li") as HTMLElement;
+    expect(row.textContent).toContain("Datadog");
+    expect(row.textContent).toContain("Verified");
+    expect(row.textContent).toMatch(/Apache-2.0 · 3 files/);
+    // One its publisher allows a link to only is listed with the link and the reason, and cannot be selected.
+    expect(screen.queryByLabelText("Select Plan")).toBeNull();
+    expect(screen.getByText(/allow a link only, so it cannot be added/)).not.toBeNull();
+    expect(screen.getByRole("link", { name: "Read it at Atlassian" }).getAttribute("href")).toContain("/skills/twg-plan");
+
+    // The same search box works here, and typing asks the room nothing.
     const before = asked().length;
-    await fireEvent.click(screen.getByLabelText(/For this room's connections/));
-    const listed = Array.from(document.querySelectorAll(".catalog-row__name")).map((n) => n.textContent);
-    expect(listed).toEqual(["Monitors", "AWS notes"]);
+    await fireEvent.input(input, { target: { value: "monitors" } });
+    expect(listed()).toEqual(["Monitors"]);
     expect(asked().length).toBe(before);
+
+    // Preview shows what the agent would read before anything is added.
+    await fireEvent.click(screen.getByRole("button", { name: "Preview Monitors" }));
+    expect(await screen.findByText("How to manage monitors.")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Add to warden" })).not.toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Ticks from both lanes go out as one change.
+    await fireEvent.click(screen.getByLabelText("Select Monitors"));
+    await fireEvent.click(screen.getByRole("button", { name: "Add 2 skills" }));
+    expect(await batchBody()).toEqual({
+      skills: [{ name: "cost-report", team: "sre" }],
+      vendor: [{ source: "src-datadog", path: "skills/monitors" }],
+    });
+    // Both are in the table at once, the vendor's with its publisher and repository.
+    expect(screen.getByText("monitors", { selector: "code" })).not.toBeNull();
+    expect(screen.getByText(/Datadog · datadog\/skills/)).not.toBeNull();
+  });
+
+  it("adds a vendor skill straight from its preview", async () => {
+    stubFetch({
+      "/api/agents/warden/skills/catalog/batch": { ...BATCH_OK, added: ["monitors"] },
+      "/api/agents/warden/skills/suggested": { connections: [], skills: [] },
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/vendor/preview": { source: "datadog/skills", path: "skills/monitors", commit: "0123456789abcdef", text: "How to manage monitors.", files: ["SKILL.md"] },
+      "/api/skills/vendor": OFFERED,
+      "/api/skills/catalog": { skills: [COST_REPORT] },
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+
+    await openCatalog();
+    await fireEvent.click(screen.getByRole("tab", { name: /Vendor skills/ }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Preview Monitors" }));
+    await screen.findByText("How to manage monitors.");
+    await fireEvent.click(screen.getByRole("button", { name: "Add to warden" }));
+
+    expect(await batchBody()).toEqual({ skills: [], vendor: [{ source: "src-datadog", path: "skills/monitors" }] });
+    expect(screen.queryByText("How to manage monitors.")).toBeNull();
+    expect(screen.getByText("monitors", { selector: "code" })).not.toBeNull();
+  });
+
+  it("says where a vendor is offered when the room offers none", async () => {
+    stubFetch({
+      "/api/agents/warden/skills/suggested": { connections: [], skills: [] },
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/vendor": { publishers: [], skills: [] },
+      "/api/skills/catalog": { skills: [COST_REPORT] },
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+
+    await openCatalog();
+    await fireEvent.click(screen.getByRole("tab", { name: /Vendor skills/ }));
+    expect(await screen.findByText("No vendor is offered in this room yet. A room admin offers one under Admin, Skills.")).not.toBeNull();
+    expect(listed()).toEqual([]);
   });
 
   it("searches the catalogue in the page: typing asks the room nothing, a name match comes first", async () => {
