@@ -76,6 +76,24 @@ of the handler's card and the lane a permission earns is the same lane. No
 name is listed here for it: which side serves the tools is decided where the
 grant is written (`gateway_pair.GatewayPair.grant`).
 
+A change that was approved for one scope (a scoped grant) is not a permission
+of its vendor: nobody holds it whole. It earns what the handler cards say of
+its name, and nothing from the room's own target tables, so a change in a
+Jira project never brings Atlassian's read lane with it. Where the change is
+held on a vendor's own MCP server, the permission service carries each call
+and holds its tool and its arguments to the scope, and the grant names the
+tools it opens (`opens`). Such a change earns the reach to those tools:
+the target that fronts them (`ChangeTarget`: GitHub's write target, the
+Atlassian target, a connected server's own), behind its `required_scope` and
+the scope each opened tool sits behind. Only on a target the permission
+service carries in this room (`admin_integrations.change_targets`): on any
+other, the scope would open the tool with nothing holding its arguments. A
+tool behind a scope no permission earns stays closed (`Lanes.closed_tools`),
+and a change none of whose tools open earns no reach. The scope on the
+gateway is reach, never the control: the carrier holds every call. Such a
+grant rides the passes every grant rides: `follow` on approve and on revoke,
+`heal` when it runs out.
+
 Import-light on purpose: it takes the clients bag and the permission-service
 client it is handed, and never imports the app.
 """
@@ -117,6 +135,48 @@ class Lane(NamedTuple):
     scopes: tuple[str, ...]
     handlers: tuple[str, ...]
     allow: tuple[str, ...]
+
+
+# What a scoped grant says in place of a tool's name when its scope leaves the tools open:
+# every tool of the server.
+EVERY_TOOL = "*"
+# What marks a grant as one made for a scope, in the permission service's listing.
+SCOPED_KIND = "scoped"
+
+
+class Change(NamedTuple):
+    """A change approved for one scope, as the lanes read it: a scoped grant of
+    the write shape `permission`. `vendor` is the name a whole grant on the
+    same connection is held under (`connection_vendor`), which is how the
+    handler cards know it. `connection` is the room's connection it is on: an
+    agent's own repository set counts as the connection it sits under. `tools`
+    are the tools of a carried MCP server its scope opens, as the permission
+    service lists them (`opens`), `EVERY_TOOL` for a scope that names none;
+    empty for a change held anywhere else (the service's own tools, a cloud's
+    own policy), which needs no reach of its own."""
+
+    vendor: str
+    permission: str
+    connection: str
+    tools: tuple[str, ...] = ()
+
+
+class ChangeTarget(NamedTuple):
+    """Where a change on one connection is made: the gateway target that
+    fronts the vendor's writing tools and reaches them through the permission
+    service, which holds each call to its scope. `scope` is the target's
+    `required_scope`, `tool_scopes` the scope each tool it names sits behind,
+    as `(tool, scope)` pairs. Built by `admin_integrations.change_targets`,
+    for the targets the service carries in this room and no others."""
+
+    connection: str
+    target: str
+    scope: str | None
+    tool_scopes: tuple[tuple[str, str], ...] = ()
+
+    def behind(self, tool: str) -> str | None:
+        """The scope a grant must hold to call `tool` on the target."""
+        return dict(self.tool_scopes).get(tool, self.scope)
 
 
 # Amplitude keeps an organization's data in one region and serves each region from its own
@@ -429,7 +489,11 @@ class Lanes:
     server the room serves through that service
     (`admin_integrations.carried_vendors`): such a vendor's handler in
     `SUPERSEDED_HANDLERS` or in `REPLACED_HANDLERS` opens for no permission
-    of an agent the room writes, and is still managed."""
+    of an agent the room writes, and is still managed. `changes` is where a
+    change approved for one scope is made, for each connection whose writing
+    target the permission service carries
+    (`admin_integrations.change_targets`); a connection with none gives such
+    a change no reach."""
 
     cards: tuple[HandlerCard, ...] = ()
     known: bool = False
@@ -437,6 +501,7 @@ class Lanes:
     servers: frozenset[tuple[str, str, str]] = frozenset()
     signed: frozenset[str] = frozenset()
     carried: frozenset[str] = frozenset()
+    changes: tuple[ChangeTarget, ...] = ()
 
     def _stood_in_for(self, card: HandlerCard) -> bool:
         """Whether the vendor's own server does this handler's work in this room."""
@@ -451,12 +516,62 @@ class Lanes:
         stands in for (`_stood_in_for`), which only an agent the room writes
         gives up. None for a permission that opens nothing."""
         parts = [lane] if (lane := _target_lane(vendor, permission)) is not None else []
+        parts += self._card_lanes(vendor, permission, own_code)
+        return _merged(parts) if parts else None
+
+    def _card_lanes(self, vendor: str, permission: str, own_code: bool) -> list[Lane]:
+        """The handlers with a tool `permission` opens, each as a lane."""
+        parts: list[Lane] = []
         for card in self.cards:
             if card.vendor != vendor or (card.own_code and not own_code) or (not own_code and self._stood_in_for(card)):
                 continue
             if opened := card.opened_by(permission):
                 parts.append(Lane(scopes=tuple(sorted({t.scope for t in opened if t.scope})), handlers=(card.name,),
                                   allow=() if card.own_code else (f"{card.name}.*",)))
+        return parts
+
+    def change_target(self, connection: str) -> ChangeTarget | None:
+        """Where a change on `connection` is made, or None: the connection has
+        no writing target the permission service carries in this room, or the
+        target is not one the room manages and could never be withdrawn."""
+        target = next((t for t in self.changes if t.connection == connection), None)
+        if target is None or target.target not in self.managed_handlers or target.scope not in self.managed_scopes:
+            return None
+        return target
+
+    def closed_tools(self, connection: str, tools: Iterable[str]) -> list[str]:
+        """The tools among `tools` that stay closed to every agent on the
+        connection's change target: each sits behind a scope no permission
+        earns, so no grant ever carries it. [] for a connection with no such
+        target, where nothing of a change is reached at all."""
+        target = self.change_target(connection)
+        if target is None:
+            return []
+        return [tool for tool in dict.fromkeys(tools) if tool != EVERY_TOOL and target.behind(tool) not in self.managed_scopes]
+
+    def change_lane(self, change: Change, *, own_code: bool = False) -> Lane | None:
+        """The lane one change approved for a scope earns. What the handler
+        cards say of its name, as for any permission, and never the room's
+        own target tables: those are for a permission held whole. And, for a
+        change held on a carried MCP server, the reach to the tools its scope
+        opens: the connection's change target, its `required_scope`, and the
+        scope each opened tool sits behind when a permission earns it. A tool
+        behind any other scope stays closed, and a change with no tool left
+        open earns no reach. None for a change that opens nothing here."""
+        parts = self._card_lanes(change.vendor, change.permission, own_code)
+        target = self.change_target(change.connection) if change.tools else None
+        if target is not None:
+            wanted: set[str | None] = set()
+            for tool in change.tools:
+                if tool == EVERY_TOOL:
+                    wanted.update({target.scope, *(scope for _, scope in target.tool_scopes)})
+                else:
+                    wanted.add(target.behind(tool))
+            opened = {scope for scope in wanted if scope in self.managed_scopes}
+            if opened:
+                pattern = f"{target.target}.*"
+                parts.append(Lane(scopes=tuple(sorted({*opened, str(target.scope)})), handlers=(target.target,),
+                                  allow=(pattern,) if pattern in self.managed_allow else ()))
         return _merged(parts) if parts else None
 
     def opens_tool(self, vendor: str, permission: str) -> bool:
@@ -528,7 +643,11 @@ def tool_rules(target: dict[str, Any], vendor: str, permissions: Iterable[str], 
 
     `vendor` is the name a grant on the connection is held under
     (`connection_vendor`) and `permissions` every permission the service
-    offers there. `default` lists the permissions that earn `required_scope`:
+    offers there to be held whole. A change that is asked for with a scope
+    is left out by the caller (`bab.whole_permissions`): the service opens a
+    tool to one by its scope, never by a rule, and a rule that named it
+    would read as if holding it opened the tool whole. `default` lists the
+    permissions that earn `required_scope`:
     any one of them opens a tool the target does not name, one the server
     adds later included. `tools` lists, for each named tool, the permissions
     that earn its scope; a scope no permission earns leaves an empty list,
@@ -633,20 +752,21 @@ def current(session: Session | None, clients, *, refresh: bool = False) -> Lanes
     remembered = frozenset(part for part in kept if not part[2].startswith(SERVER_PREFIX))
     servers = frozenset((kind, value, vendor[len(SERVER_PREFIX):]) for kind, value, vendor in kept
                         if vendor.startswith(SERVER_PREFIX))
-    signed, carried = _vendors_served(session)
+    signed, carried, changes = _vendors_served(session)
     return Lanes(cards=parse_cards(raw) if raw is not None else (), known=raw is not None, remembered=remembered,
-                 servers=servers, signed=signed, carried=carried)
+                 servers=servers, signed=signed, carried=carried, changes=changes)
 
 
-def _vendors_served(session: Session | None) -> tuple[frozenset[str], frozenset[str]]:
+def _vendors_served(session: Session | None) -> tuple[frozenset[str], frozenset[str], tuple[ChangeTarget, ...]]:
     """The vendors whose writes the permission service signs in this room now,
-    and the ones whose own server the room serves through it. Imported here,
-    not at module top, to keep this module import-light."""
+    the ones whose own server the room serves through it, and where a change
+    approved for a scope is made on each connection it carries. Imported
+    here, not at module top, to keep this module import-light."""
     if session is None:
-        return frozenset(), frozenset()
-    from .admin_integrations import carried_vendors, signed_vendors
+        return frozenset(), frozenset(), ()
+    from .admin_integrations import carried_vendors, change_targets, signed_vendors
 
-    return signed_vendors(session), carried_vendors(session)
+    return signed_vendors(session), carried_vendors(session), change_targets(session)
 
 
 def remember(session: Session, clients, lanes: Lanes) -> None:
@@ -780,36 +900,74 @@ class Covered:
         return tuple(out)
 
 
-def held_permissions(bab, agent_name: str, actor: str, *, covered: Covered | None = None) -> list[tuple[str, str]]:
+Held = tuple[str, str] | Change
+"""One thing an agent holds, as the lanes read it: `(vendor, permission)` for a
+permission held whole, a `Change` for one approved for a scope."""
+
+
+def opened_tools(grant: dict) -> tuple[str, ...]:
+    """The tools of a carried MCP server a scoped grant opens, as the permission
+    service lists them under `opens` (`{tool, arguments, line}` each), each once.
+    Empty for a grant held any other way: its `opens` names no tool."""
+    opens = grant.get("opens")
+    return tuple(dict.fromkeys(str(o["tool"]) for o in opens if isinstance(o, dict) and isinstance(o.get("tool"), str)
+                               and o["tool"])) if isinstance(opens, list) else ()
+
+
+def holdings(bab, agent_name: str, actor: str, *, covered: Covered | None = None) -> tuple[list[Held], bool]:
+    """What the agent holds now (`held_permissions`), and whether the permission
+    service has any grant of its on record, in force or run out. The second is
+    how the heal pass tells an agent whose every grant ran out, which gives up
+    what those grants earned, from one that never held any, which it leaves
+    alone: a grant that ran out stays listed (`state` `expired`), one that was
+    never made is not there."""
+    rows = {i.get("integration"): i for i in bab.integrations(actor)}
+    covered = covered if covered is not None else Covered(bab, actor)
+    held: list[Held] = []
+    on_record = False
+    for g in bab.grants(agent_name, actor):
+        row = rows.get(g.get("integration"))
+        vendor = connection_vendor(row.get("vendor"), row.get("integration")) if row is not None else None
+        if not vendor:
+            continue
+        on_record = True
+        if g.get("state", "active") != "active":
+            continue
+        permission = str(g.get("permission") or "")
+        if g.get("kind") == SCOPED_KIND:
+            change = Change(str(vendor), permission, str(row.get("parent") or row.get("integration")), opened_tools(g))
+            if change not in held:
+                held.append(change)
+            continue
+        for name in (permission, *covered.by(row.get("vendor"), permission)):
+            if (str(vendor), name) not in held:
+                held.append((str(vendor), name))
+    return held, on_record
+
+
+def held_permissions(bab, agent_name: str, actor: str, *, covered: Covered | None = None) -> list[Held]:
     """(vendor, permission) for every active grant the agent holds, and for every
     permission a held level covers (`Covered`): an agent holding only a vendor's
     `all` level earns what one holding each covered permission earns. A grant on
     an integration the permission service no longer lists counts for nothing.
     A grant on an MCP server connected by its address names that connection
     (`mcp:<id>`): each has a lane of its own. So does a grant on the Amplitude
-    connection of a second region (`amplitude:<id>`). `covered` is the caller's
+    connection of a second region (`amplitude:<id>`). A grant made for a scope
+    is a `Change`, with the connection it is on and the tools it opens there:
+    it is never read as a permission held whole. `covered` is the caller's
     when it asks for many agents in one pass; without one the vendors this agent
     holds something on are read for this call."""
-    rows = {i.get("integration"): i for i in bab.integrations(actor)}
-    covered = covered if covered is not None else Covered(bab, actor)
-    held: list[tuple[str, str]] = []
-    for g in bab.grants(agent_name, actor):
-        row = rows.get(g.get("integration"))
-        vendor = connection_vendor(row.get("vendor"), row.get("integration")) if row is not None else None
-        if g.get("state", "active") != "active" or not vendor:
-            continue
-        permission = str(g.get("permission") or "")
-        for name in (permission, *covered.by(row.get("vendor"), permission)):
-            if (str(vendor), name) not in held:
-                held.append((str(vendor), name))
-    return held
+    return holdings(bab, agent_name, actor, covered=covered)[0]
 
 
-def lanes_of(held: list[tuple[str, str]], lanes: Lanes, *, own_code: bool = False) -> list[Lane]:
-    """The lanes those permissions earn, each once."""
+def lanes_of(held: list[Held], lanes: Lanes, *, own_code: bool = False) -> list[Lane]:
+    """The lanes those permissions and changes earn, each once."""
     out: list[Lane] = []
-    for vendor, permission in held:
-        lane = lanes.lane_for(vendor, permission, own_code=own_code)
+    for entry in held:
+        if isinstance(entry, Change):
+            lane = lanes.change_lane(entry, own_code=own_code)
+        else:
+            lane = lanes.lane_for(*entry, own_code=own_code)
         if lane is not None and lane not in out:
             out.append(lane)
     return out
@@ -964,8 +1122,11 @@ def heal(clients, bab, agent_names: list[str], actor: str, *, lanes: Lanes,
     `own_code` names the agents that run their team's own code, which the
     same permissions open a little more for (`OWN_CODE`). What a level covers
     is read once per vendor for the whole pass (`covered`, the caller's when it
-    goes on to use it), never once per agent. Best effort: one agent's failure
-    never stops the rest."""
+    goes on to use it), never once per agent. An agent whose every grant ran
+    out is not one holding no permission: the service still lists what it
+    held, and the pass takes back what those grants earned (`holdings`), so
+    the reach of a change that ended goes with it. Best effort: one agent's
+    failure never stops the rest."""
     admin = getattr(clients, "liminal_admin", None) if clients is not None else None
     if admin is None or bab is None:
         return []
@@ -978,18 +1139,21 @@ def heal(clients, bab, agent_names: list[str], actor: str, *, lanes: Lanes,
     healed: list[str] = []
     for name in agent_names:
         try:
-            held = held_permissions(bab, name, actor, covered=covered)
-            if not held:
+            held, on_record = holdings(bab, name, actor, covered=covered)
+            if not on_record:
                 continue
             existing = live.get(name)
             old_scopes, old_handlers, new_scopes, new_handlers = _owed_grant(
                 existing, lanes_of(held, lanes, own_code=name in own_code), lanes)
             if new_scopes == old_scopes and new_handlers == old_handlers:
                 continue
-            admin.grant(GatewayGrant(
-                issuer=ISSUER, persona=name, scopes=tuple(sorted(new_scopes)),
-                allowed_handlers=None if new_handlers is None else tuple(sorted(new_handlers)),
-            ))
+            if not new_scopes and new_handlers is not None and not new_handlers:
+                admin.revoke(ISSUER, name)  # everything it held ran out, and the room put all of it there
+            else:
+                admin.grant(GatewayGrant(
+                    issuer=ISSUER, persona=name, scopes=tuple(sorted(new_scopes)),
+                    allowed_handlers=None if new_handlers is None else tuple(sorted(new_handlers)),
+                ))
         except ClientError as exc:
             log.warning("gateway grant for %s could not be checked or set back: %s", name, exc)
             continue
@@ -1037,9 +1201,9 @@ def _heal_ready_agents(app) -> list[str]:
     owed: set[str] = (getattr(app.state, "allow_owed", None) or set()) & set(names) | set(healed)
     for name in sorted(owed):
         try:
-            held = held_permissions(bab, name, ROOM_ACTOR, covered=covered)
-            if not held:
-                owed.discard(name)  # as `heal`: an agent holding nothing is left alone
+            held, on_record = holdings(bab, name, ROOM_ACTOR, covered=covered)
+            if not on_record:
+                owed.discard(name)  # as `heal`: an agent that never held anything is left alone
                 continue
             with app.state.session_factory() as session:
                 said = sync_allow(session, clients, agent_name=name, patterns=desired_allow(lanes_of(held, lanes)),
@@ -1155,6 +1319,7 @@ __all__ = [
     "AMPLITUDE_VENDOR",
     "ANY_PERMISSION",
     "CARDS_UNREAD",
+    "EVERY_TOOL",
     "HEAL_INTERVAL_S",
     "MCP_PERMISSIONS",
     "MCP_READ",
@@ -1170,6 +1335,8 @@ __all__ = [
     "TARGET_PERMISSION_LANES",
     "TARGET_TOOLED",
     "CardTool",
+    "Change",
+    "ChangeTarget",
     "Covered",
     "HandlerCard",
     "Lane",
@@ -1184,7 +1351,9 @@ __all__ = [
     "heal_loop",
     "held_lanes",
     "held_permissions",
+    "holdings",
     "lanes_of",
+    "opened_tools",
     "parse_cards",
     "remember",
     "remember_server",

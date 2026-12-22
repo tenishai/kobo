@@ -1001,7 +1001,7 @@ def mcp_address(pasted: str, default: str = "") -> str:
     return address
 
 
-def target_spec(row: AdminIntegration) -> dict[str, Any]:
+def target_spec(row: AdminIntegration, confirmed: dict[str, Any] | None = None) -> dict[str, Any]:
     """The target for a token vendor, as the admin plane takes it (the
     `[[target]]` keys without `name`): address, trust tier, bearer token from
     the env the synced Secret feeds. Scopes are the gateway operator's call
@@ -1011,9 +1011,10 @@ def target_spec(row: AdminIntegration) -> dict[str, Any]:
     Where the permission service signs an Atlassian connection's writes
     (`signs_writes`), the two tools that write words a person reads sit behind
     the Jira writing scope, not the scope no lane grants: the service puts the
-    agent's name on each call (`sign_rules`)."""
+    agent's name on each call (`sign_rules`). `confirmed` is the record of
+    what the service signs, for a caller that has read it (`signs_writes`)."""
     out = _token_target_spec(row)
-    if signs_writes(row):
+    if signs_writes(row, confirmed):
         out["tool_scopes"].update(dict.fromkeys(ATLASSIAN_SIGNED_TOOLS, ATLASSIAN_JIRA_WRITE_SCOPE))
     return out
 
@@ -1301,7 +1302,7 @@ def github_target_spec(row: AdminIntegration) -> dict[str, Any]:
     }
 
 
-def github_write_target_spec(row: AdminIntegration) -> dict[str, Any]:
+def github_write_target_spec(row: AdminIntegration, confirmed: dict[str, Any] | None = None) -> dict[str, Any]:
     """The second target of a GitHub connection (kobo#365): `github_target_spec`
     without the read-only header, wanting `github:review` (the Review pull
     requests level), with `tool_scopes` sending the creating tools to
@@ -1313,11 +1314,12 @@ def github_write_target_spec(row: AdminIntegration) -> dict[str, Any]:
     (`signs_writes`), a comment and a review are not named, so they open with
     the target at the Review level, and a new pull request sits behind
     `github:write`: the service puts the agent's name on each (`sign_rules`).
-    Every other tool stays where it is."""
+    Every other tool stays where it is. `confirmed` is the record of what the
+    service signs, for a caller that has read it (`signs_writes`)."""
     spec = {k: v for k, v in github_target_spec(row).items() if k != "headers"}
     spec["required_scope"] = GITHUB_MCP_WRITE_SCOPE
     spec["tool_scopes"] = dict(GITHUB_WRITE_TOOL_SCOPES)
-    if signs_writes(row):
+    if signs_writes(row, confirmed):
         for tool in GITHUB_SIGNED_REVIEW_TOOLS:
             del spec["tool_scopes"][tool]
         spec["tool_scopes"][GITHUB_SIGNED_OPEN_TOOL] = GITHUB_WRITE_SCOPE
@@ -1542,6 +1544,162 @@ def _lane_vendor(row: AdminIntegration) -> str:
     return DATADOG_VENDOR if auth == DATADOG_AUTH else row.vendor
 
 
+def change_target_name(row: AdminIntegration) -> str | None:
+    """The name of the gateway target a change approved for one scope is made
+    through on this connection: GitHub's write target (its read target asks
+    the server to change nothing), Atlassian's one target, a connected MCP
+    server's own. None for every other kind: a change there is held by the
+    permission service's own tools or by the vendor itself, and needs no
+    target."""
+    spec = row.spec or {}
+    auth = spec.get("auth", "token")
+    if spec.get("room_only"):
+        return None
+    if auth == GITHUB_AUTH:
+        return mcp_write_target_name(row.id)
+    if auth == MCP_SERVER_AUTH:
+        return mcp_target_name(row.id)
+    return row.id if row.vendor == ATLASSIAN_VENDOR and auth in TOKEN_AUTHS else None
+
+
+def change_target(row: AdminIntegration, confirmed: dict[str, Any] | None = None) -> tuple[str, dict[str, Any]] | None:
+    """`change_target_name` with the target's spec as the room builds it
+    today, so with the scopes its tools sit behind now. `confirmed` is the
+    record of what the service signs, for a caller that has read it."""
+    name = change_target_name(row)
+    if name is None:
+        return None
+    auth = (row.spec or {}).get("auth", "token")
+    if auth == GITHUB_AUTH:
+        return name, github_write_target_spec(row, confirmed)
+    return name, mcp_server_target_spec(row) if auth == MCP_SERVER_AUTH else target_spec(row, confirmed)
+
+
+def change_targets(session: Session) -> tuple[gateway_lane.ChangeTarget, ...]:
+    """Where a change approved for one scope is made, for every connection
+    whose writing target goes through the permission service in this room
+    (`change_target`, `service_carries`): what `gateway_lane.current` gives
+    the lanes, so an agent that holds such a change reaches the tools it
+    opens. A target the first gateway serves is left out, always: nothing
+    there holds a call's arguments to a scope, so the scope that fronts the
+    vendor's writing tools would open them whole. Empty in a room that was
+    told nothing (`configure_signing`)."""
+    if _signing is None:
+        return ()
+    confirmed = confirmed_signs(session)
+    out: list[gateway_lane.ChangeTarget] = []
+    for row in admin_store.list_integrations(session):
+        found = change_target(row, confirmed)
+        if found is None or not service_carries(*found):
+            continue
+        name, spec = found
+        scope = spec.get("required_scope")
+        out.append(gateway_lane.ChangeTarget(row.id, name, scope if isinstance(scope, str) else None,
+                                             tuple(sorted((spec.get("tool_scopes") or {}).items()))))
+    return tuple(out)
+
+
+# What a person is told about a change in this room, on an agent's access answer
+# (`with_change_reach`) and, in fewer words, in the agent's own access note.
+CHANGE_NOT_HELD = ("This room does not send {name}'s tool calls through the permission service, which is what holds a "
+                   "change to what was approved. A change approved here opens no tool until a room admin sets that up.")
+CHANGE_UNSIGNED = ("It writes words a person reads, and the room opens it only where the permission service signs them "
+                   "with the agent's name. That is not on for {name} yet: the room turns it on by itself, and a room "
+                   "admin can see why if it stays off.")
+CHANGE_NEVER = "The room opens this tool to no agent."
+CHANGE_NO_SET = ("A change on {name} is asked for on the agent's own set of repositories, with the repositories named. "
+                 "Pick this agent's repositories first (kobo_set_agent_repositories, or on its Access tab), then "
+                 "read its access again for the id to ask on.")
+CHANGE_NO_TOOL_LIST = ("The permission service has no list of {name}'s tools, so a request cannot name one: a room admin "
+                       "connects {name} again on Integrations, which sends the list.")
+CHANGE_OWN_TOKENS = ("{name} issues its own tokens, so the room has no list of its tools: a change there is asked for "
+                     "every tool it offers.")
+# The row key that says the permission service was sent the server's tool lists (`service_spec`).
+TOOLS_SENT = "tools_sent"
+
+
+def _signed_tools(row: AdminIntegration) -> tuple[str, ...]:
+    """The vendor's own tools the room opens only where the permission service
+    signs what they write (`sign_rules`)."""
+    if (row.spec or {}).get("auth") == GITHUB_AUTH:
+        return (*GITHUB_SIGNED_REVIEW_TOOLS, GITHUB_SIGNED_OPEN_TOOL)
+    return ATLASSIAN_SIGNED_TOOLS if row.vendor == ATLASSIAN_VENDOR else ()
+
+
+def _closed(row: AdminIntegration, lanes: gateway_lane.Lanes, tools: list[str]) -> list[dict[str, str]]:
+    """The tools among `tools` the room keeps closed to every agent on this
+    connection, each with why: one that waits for the service to sign, or one
+    no agent is ever given."""
+    waits = set(_signed_tools(row))
+    return [{"tool": tool, "why": (CHANGE_UNSIGNED if tool in waits else CHANGE_NEVER).format(name=row.name)}
+            for tool in lanes.closed_tools(row.id, tools)]
+
+
+def change_reach(row: AdminIntegration, lanes: gateway_lane.Lanes, tools: list[str] | None = None) -> dict[str, Any] | None:
+    """What a change approved for one scope reaches on this connection in this
+    room, as data: `held` (its calls go through the permission service, which
+    holds each one to the scope; false means no tool of a change opens here),
+    `closed` (tools the room keeps closed to every agent, each `{tool, why}`)
+    and `notes` (sentences a person should read before asking). With `tools`,
+    the answer is for one change that opens those; without, for the
+    connection: `closed` is then the tools that wait for the service to sign.
+    None for a connection whose changes need no target
+    (`change_target_name`)."""
+    if change_target_name(row) is None:
+        return None
+    if lanes.change_target(row.id) is None:
+        return {"held": False, "closed": [], "notes": [CHANGE_NOT_HELD.format(name=row.name)]}
+    return {"held": True, "closed": _closed(row, lanes, list(_signed_tools(row)) if tools is None else tools), "notes": []}
+
+
+def with_change_reach(session: Session, vendors: list[dict], lanes: gateway_lane.Lanes, grants: list[dict],
+                      pending: list[dict]) -> list[dict]:
+    """An agent's access answer with what a change can reach in this room, on
+    every connected account of a vendor the permission service offers a
+    change for (some permission in its tree is a `shape`), and nowhere else:
+    a room in front of a service with no such change answers as it did.
+
+    The account gains `change_reach`: `ask_on` (the id a change is asked for
+    on with the write operations: the account's own, or null where none can
+    be asked for yet, which for GitHub is an agent with no named repository
+    set), and `held`, `closed` and `notes` as `change_reach` says them. Each
+    of its `approved_changes` and `pending_changes` gains `reach`, the same
+    three for the tools that one change opens, or null for a change that is
+    not held on a vendor's own MCP server. Null too for a connection whose
+    changes need no target."""
+    rows = {row.id: row for row in admin_store.list_integrations(session)}
+    opened = {("grant", g.get("id")): gateway_lane.opened_tools(g) for g in grants}
+    opened.update({("request", r.get("id")): gateway_lane.opened_tools(r) for r in pending})
+    for vendor in vendors:
+        offers = any(p.get("shape") for g in vendor.get("groups", []) for p in g.get("permissions", []))
+        for account in vendor.get("accounts", []):
+            if not account.get("connected") or not offers:
+                continue
+            # An agent's own repository set is named for its connection (`bab.child_id`).
+            row = rows.get(account["id"]) or next(
+                (r for r in rows.values() if (r.spec or {}).get("auth") == GITHUB_AUTH
+                 and account.get("has_repo_set") and str(account["id"]).startswith(f"{r.id}-")), None)
+            reach = change_reach(row, lanes) if row is not None else None
+            if reach is not None:
+                spec = row.spec or {}
+                ask_on: str | None = account["id"]
+                if spec.get("auth") == GITHUB_AUTH and not (account.get("has_repo_set") and account.get("repositories")):
+                    ask_on = None
+                    reach["notes"].insert(0, CHANGE_NO_SET.format(name=row.name))
+                elif issues_its_own_tokens(row):
+                    reach["notes"].append(CHANGE_OWN_TOKENS.format(name=row.name))
+                elif spec.get("auth") == MCP_SERVER_AUTH and not spec.get(TOOLS_SENT):
+                    reach["notes"].append(CHANGE_NO_TOOL_LIST.format(name=row.name))
+                reach = {"ask_on": ask_on, **reach}
+            account["change_reach"] = reach
+            for kind, key, changes in (("grant", "grant_id", account.get("approved_changes") or []),
+                                       ("request", "request_id", account.get("pending_changes") or [])):
+                for change in changes:
+                    tools = list(opened.get((kind, change.get(key)), ()))
+                    change["reach"] = change_reach(row, lanes, tools) if row is not None and tools else None
+    return vendors
+
+
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
     """The target for Amplitude's hosted MCP server in this connection's data
     region: every tool behind the connection's one read scope. The service
@@ -1661,7 +1819,14 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     toolset; nothing for Atlassian) plus
     `tool_rules`, read off the target the gateway gets for the same row
     (`gateway_lane.tool_rules`). `permissions` is every permission the
-    service offers the vendor. Never a credential.
+    service offers the vendor to be held whole (`bab.whole_permissions`): a
+    change that is asked for with a scope opens a tool by its scope and is
+    never named in a rule. Never a credential.
+
+    An MCP server connected with one token also carries `tools`: the tools
+    its server listed when it was connected, `read` and `write`, by name. The
+    service picks the values of a change that names tools from `write`, so
+    without it no tool can be named in a request.
 
     Where the connection's writes go through the service it also carries
     `sign` (`sign_rules`), on every put, so a save never takes away what the
@@ -1677,6 +1842,7 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     if spec.get("auth") == MCP_SERVER_AUTH:
         out, _ = bab_mod.mcp_connection(name=row.name, address=mcp_url(spec),
                                         owner=str((spec.get("identity") or {}).get("owner") or ""))
+        out["tools"] = _tools_for_service(spec)
     if spec.get("auth") == WIZ_AUTH:
         data_center, toolset = wiz_settings(row)
         out = {"name": row.name, "data_center": data_center, "toolset": toolset}
@@ -1685,6 +1851,25 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     if sign is not None:
         out[SIGN] = sign
     return out
+
+
+# What the permission service takes under `spec.tools`: this many tools a list, a name this long.
+SERVICE_TOOLS_MAX = 2000
+SERVICE_TOOL_NAME_MAX = 128
+
+
+def _tools_for_service(spec: dict[str, Any]) -> dict[str, list[str]]:
+    """`spec.tools` as the permission service takes it, from the lists the row
+    keeps (`_connect_mcp_server`): each tool by its name. A name the service
+    would refuse is left out, so the lists never fail a connect; such a tool
+    cannot be named in a request and is still held by the tool rules."""
+    listed = spec.get("tools") or {}
+
+    def names(kind: str) -> list[str]:
+        kept = sorted({str(n) for n in listed.get(kind) or [] if str(n).strip() and len(str(n)) <= SERVICE_TOOL_NAME_MAX})
+        return kept[:SERVICE_TOOLS_MAX]
+
+    return {"read": names("read"), "write": names("write")}
 
 
 def _github_service_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -1701,7 +1886,7 @@ def _spec_for_service(session: Session, clients: Clients | None, bab, row: Admin
     if not shares_one_credential(row):
         # Only a sign, which needs neither.
         return service_spec(row, [], gateway_lane.Lanes())
-    return service_spec(row, bab_mod.all_permissions(bab, row.vendor, actor), gateway_lane.current(session, clients))
+    return service_spec(row, bab_mod.whole_permissions(bab, row.vendor, actor), gateway_lane.current(session, clients))
 
 
 def _render_stanza(row: AdminIntegration, name: str, spec: dict[str, Any]) -> str:
@@ -1931,7 +2116,7 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
         permissions: list[str] = []
         if shares_one_credential(row):
             if row.vendor not in offered:
-                offered[row.vendor] = bab_mod.all_permissions(bab, row.vendor, actor)
+                offered[row.vendor] = bab_mod.whole_permissions(bab, row.vendor, actor)
             permissions = offered[row.vendor]
             if not permissions:
                 continue
@@ -3477,6 +3662,8 @@ def _connect_mcp_server(
         "identity": {"owner": owner},
         "audit_log": True,
         "tools": {"read": read, "write": write},
+        # The permission service is sent both lists with the connection (`service_spec`).
+        TOOLS_SENT: True,
         "secret_keys": [SECRET_KEY],
         **({"groups": groups} if groups else {}),
         # A vendor the page lists by name (`kobo_api.mcp_vendors`): its tile, its logo.

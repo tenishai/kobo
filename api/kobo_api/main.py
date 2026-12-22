@@ -5630,7 +5630,8 @@ def create_app(
             pending = [r for r in bab.requests("pending", agent.name, actor)]
             # Given the agent (kobo#365): GitHub shows as this agent's own repository
             # set (its child), or the connection as a placeholder; never another's.
-            vendors = bab_picker(bab, actor, agent=agent.name, lanes=gateway_lane.current(session, app.state.clients))
+            lanes = gateway_lane.current(session, app.state.clients)
+            vendors = bab_picker(bab, actor, agent=agent.name, lanes=lanes)
         except ClientError as exc:
             return _bab_refused(exc)
         # Whether the permission service knows levels, read off its whole answer before
@@ -5656,6 +5657,10 @@ def create_app(
         # here for the page and for an assistant alike (`bab.connection_access`). A
         # permission service with no levels gets none, and the page keeps its list.
         vendors = bab_with_access_blocks(vendors, grants, pending, known=levels)
+        # What a change approved for one scope reaches in this room: the id it is asked
+        # for on, whether its calls are held to the scope here, and the tools the room
+        # keeps closed, with why (`admin_integrations.with_change_reach`).
+        vendors = admin_integrations_flow.with_change_reach(session, vendors, lanes, grants, pending)
         # An agent that runs its team's own code reaches what it is granted
         # only once its repository carries the room's wiring; say where
         # that stands. Never a reason to fail the tab.
@@ -6073,7 +6078,9 @@ def create_app(
         description="""
         The changes `agent` can be asked to be allowed on one connection: the
         first step of asking for write access. `connection` is the `id` of
-        one of a vendor's `accounts` in `kobo_get_agent_access`. Each of
+        one of a vendor's `accounts` in `kobo_get_agent_access`; where the
+        account carries `change_reach`, pass its `ask_on` (on GitHub that is
+        the agent's own repository set, never the GitHub connection). Each of
         `options` has the `shape` to name from here on, a `label`, `say`
         (the line a reviewer reads, with a place for each thing it is
         narrowed by), its `dimensions` in brief (`required`, how `values`

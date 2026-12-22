@@ -7424,8 +7424,10 @@ def test_an_mcp_server_connected_with_one_token_sends_tool_rules_that_follow_its
     """Gate (authorization): an MCP server connected with a single token tells the permission
     service which permission opens which tool, beside its name, address and owner. Use its read
     tools opens the tools the server marks read-only; Use every tool opens those and every
-    other tool. A save that lists other read tools sends the rules that go with them. An app
-    that issues a token for each agent is not such a connection."""
+    other tool. A save that lists other read tools sends the rules that go with them. The same
+    put carries the server's tools by name (`tools.read`, `tools.write`): a change that names
+    tools is picked from `write`, and the row says the lists were sent. An app that issues a
+    token for each agent is not such a connection."""
     from kobo_api import admin_integrations
     from kobo_api.models import AdminIntegration
     tools = list(ACME_TOOLS)
@@ -7444,12 +7446,15 @@ def test_an_mcp_server_connected_with_one_token_sends_tool_rules_that_follow_its
         "tool_rules": {"default": ["mcp_tools_write"],
                        "tools": {"get_order": ["mcp_tools_read", "mcp_tools_write"],
                                  "search_orders": ["mcp_tools_read", "mcp_tools_write"]}},
+        "tools": {"read": ["get_order", "search_orders"], "write": ["refund_order", "tag_order"]},
     }
+    assert row["spec"]["tools_sent"] is True
     # Saved again once the server marks another tool read-only: the rules name it on that save.
     tools.append({"name": "list_refunds", "annotations": {"readOnlyHint": True}})
     client.post("/api/admin/integrations", json=_mcp_server_body(base_access="write"), headers=headers)
     (held,) = bab.integrations("x")
     assert sorted(held["spec"]["tool_rules"]["tools"]) == ["get_order", "list_refunds", "search_orders"]
+    assert held["spec"]["tools"]["read"] == ["get_order", "list_refunds", "search_orders"]
     app = AdminIntegration(id="acme-app", vendor="mcp", name="Acme App", spec={"auth": "mcp_server", "sign_in": "identity"})
     assert not admin_integrations.shares_one_credential(app)
     assert admin_integrations.service_spec(app, ["mcp_tools_read", "mcp_tools_write"], _lanes()) is None
@@ -10333,3 +10338,211 @@ def test_a_custom_change_is_marked_from_its_option_to_its_review(tmp_path, fake_
     assert c.get(f"{base}/options", params=where, headers=owner).json()["options"][0]["custom"] is True
     assert c.get(f"{base}/options/{SHEET_WRITE}", params=where, headers=owner).json()["custom"] is True
     assert [r["custom"] for r in review()] == [True]
+
+
+REVIEW_IN = "github_pulls_review_in"
+# GitHub's review change as a permission service with carried changes describes it. `rules`
+# is the fake's own: the tools of GitHub's server a scope opens.
+REVIEW_IN_SHAPE = {
+    "vendor": "github", "rules": [{"tool": "add_issue_comment"}, {"tool": "pull_request_review_write"}],
+    "shape": REVIEW_IN, "label": "Review pull requests in a repository",
+    "description": "Comment on and review pull requests in the repositories a request names",
+    "say": "Comment on and review pull requests in {repo}", "does_not_open": ["Any other repository."],
+    "dimensions": [{"name": "repo", "about": "The repositories the agent may comment and review in.", "required": True,
+                    "values": "listed", "max": 3, "wildcard": "refused", "when_absent": "every repository in the agent's set",
+                    "example": "acme/infra"}],
+    "days": {"default": None, "min": 1, "max": 365},
+}
+
+
+def test_an_approved_change_reaches_its_tools_only_where_the_service_holds_it_and_loses_them_when_it_ends(
+        tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization): a change approved for one scope on GitHub earns the gateway scope
+    that fronts the tools it opens, on the write target, and nothing more. Only where the
+    permission service carries that target: on the first gateway nothing would hold a call to
+    the scope, so the agent's grant is left as it is and its access answer says so. Where the
+    service carries the target and does not sign yet, the tools that write words a person reads
+    stay closed, and the answer names them with why. Once it signs, the worker's pass gives the
+    reach with nobody pressing anything, an approval gives it in the same request, a revoke
+    takes it back in the same request, and a change that runs out loses it on the next pass.
+    The agent's own access note says the change, and what this room keeps closed of it."""
+    import yaml as _yaml
+
+    from kobo_api import admin_integrations, gateway_lane, room_notes
+    c, h, bab, github, admin = _github_room(tmp_path, fake_storage)
+    github._extra_clone_files["bundle/agent.yaml"] = _BARE_AGENT_YAML.replace(", github.*]", "]")
+    plain = GatewayGrant(issuer="cabal-core", persona="ledger", scopes=("x:read",), allowed_handlers=("scratchpad",))
+    admin.grants[("cabal-core", "ledger")] = plain
+    bab._integrations.append({"integration": "github-ledger", "vendor": "github", "kind": "account", "parent": "github",
+                              "ceiling": [*GITHUB_LEVELS, REVIEW_IN], "spec": {"repositories": ["acme/infra"]}})
+    bab._catalogue["github"]["groups"][0]["permissions"].append(
+        {"name": REVIEW_IN, "label": REVIEW_IN_SHAPE["label"], "tier": "mutate", "shape": True, "hidden": False,
+         "description": REVIEW_IN_SHAPE["description"]})
+    bab.shape_book[REVIEW_IN] = REVIEW_IN_SHAPE
+    bab.scope_listing[(REVIEW_IN, "repo")] = [{"value": "acme/infra", "label": "acme/infra"}]
+    with c.app.state.session_factory() as s:
+        row = admin_store.put_integration(
+            s, vendor="github", name="GitHub", base_access="read", credential_ref=None, actor="ops@example.com",
+            spec={"auth": admin_integrations.GITHUB_AUTH, "identity": {"app_id": "1", "installation_id": "151256501"}})
+        admin_store.set_integration_state(s, row.id, state=admin_store.STATE_APPLIED, detail="live")
+        s.commit()
+
+    def approve(**more) -> int:
+        asked = c.post("/api/agents/ledger/access/write/requests", headers=h, json={
+            "connection": "github-ledger", "shape": REVIEW_IN, "reason": "Reviews the infra pull requests.",
+            "scope": {"repo": ["acme/infra"]}, **more})
+        assert asked.status_code == 201, asked.text
+        decided = c.post("/api/admin/access/decide", headers=h, json={"ids": [asked.json()["id"]], "verdict": "approve"})
+        assert decided.json()["results"][0]["status"] == "approved", decided.text
+        return next(g["id"] for g in bab.grants("ledger", "x") if g["request_id"] == asked.json()["id"])
+
+    def account() -> dict:
+        page = c.get("/api/agents/ledger/access", headers=h).json()
+        (found,) = [a for v in page["vendors"] if v["id"] == "github" for a in v["accounts"]]
+        return found
+
+    def grant() -> GatewayGrant | None:
+        return admin.grants.get(("cabal-core", "ledger"))
+
+    # The first gateway alone: the change is approved and reaches nothing, and the answer says why.
+    first = approve()
+    assert grant() == plain and github.pushes == []
+    here = account()
+    assert here["change_reach"] == {"ask_on": "github-ledger", "held": False, "closed": [], "notes": [
+        admin_integrations.CHANGE_NOT_HELD.format(name="GitHub")]}
+    (change,) = here["approved_changes"]
+    assert change["said"] == "Comment on and review pull requests in acme/infra" and change["reach"]["held"] is False
+
+    # The service carries the target and does not sign yet: both tools of the change stay closed.
+    _signs(monkeypatch, session_factory=c.app.state.session_factory)
+    bab.lists_rules = False
+    assert gateway_lane._heal_ready_agents(c.app) == [] and grant() == plain
+    here = account()
+    assert here["change_reach"]["held"] is True and here["change_reach"]["notes"] == []
+    unsigned = admin_integrations.CHANGE_UNSIGNED.format(name="GitHub")
+    assert here["change_reach"]["closed"] == [{"tool": tool, "why": unsigned} for tool in (
+        "add_issue_comment", "pull_request_review_write", "create_pull_request")]
+    assert here["approved_changes"][0]["reach"] == {"held": True, "notes": [], "closed": [
+        {"tool": "add_issue_comment", "why": unsigned}, {"tool": "pull_request_review_write", "why": unsigned}]}
+    with c.app.state.session_factory() as s:
+        lanes = gateway_lane.current(s, c.app.state.clients)
+    note = room_notes.access_md(SimpleNamespace(repo_full_name=None), bab.grants("ledger", "x"),
+                                room_notes.read_book(bab, lanes=lanes), [])
+    assert ("Comment on and review pull requests in acme/infra (not open in this room yet: `add_issue_comment`, "
+            "`pull_request_review_write`).") in note
+    assert room_notes.HOW_CHANGES_WORK in note and room_notes.CHANGE_NOT_OPEN in note
+
+    # It signs: the worker's pass gives the reach, and the agent's bundle admits the target's tools.
+    bab.lists_rules = True
+    assert gateway_lane._heal_ready_agents(c.app) == ["ledger"]
+    assert (grant().scopes, grant().allowed_handlers) == (("github:review", "x:read"), ("github-mcp-write", "scratchpad"))
+    assert _yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]["allow"] == [
+        "colleagues.list_colleagues", "github-mcp-write.*"]
+    assert account()["change_reach"]["closed"] == [] and account()["approved_changes"][0]["reach"]["closed"] == []
+    with c.app.state.session_factory() as s:
+        signed = room_notes.read_book(bab, lanes=gateway_lane.current(s, c.app.state.clients))
+    assert "not open in this room" not in room_notes.access_md(SimpleNamespace(repo_full_name=None),
+                                                                bab.grants("ledger", "x"), signed, [])
+
+    # Revoked: the reach goes in the same request.
+    github._extra_clone_files["bundle/agent.yaml"] = github.pushed_file("bundle/agent.yaml")
+    assert c.delete(f"/api/agents/ledger/access/grants/{first}", headers=h).status_code == 200
+    assert grant() == plain
+    assert _yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]["allow"] == ["colleagues.list_colleagues"]
+
+    # Approved again: the reach is there when the approval answers. Then it runs out: the next pass takes it back.
+    github._extra_clone_files["bundle/agent.yaml"] = github.pushed_file("bundle/agent.yaml")
+    second = approve(days=7)
+    assert (grant().scopes, grant().allowed_handlers) == (("github:review", "x:read"), ("github-mcp-write", "scratchpad"))
+    bab._grants[second]["state"] = "expired"
+    github._extra_clone_files["bundle/agent.yaml"] = github.pushed_file("bundle/agent.yaml")
+    assert gateway_lane._heal_ready_agents(c.app) == ["ledger"] and grant() == plain
+    assert _yaml.safe_load(github.pushed_file("bundle/agent.yaml"))["tools"]["allow"] == ["colleagues.list_colleagues"]
+
+
+def test_what_a_change_reaches_is_read_off_the_target_the_service_carries_and_a_tool_no_scope_earns_stays_closed(
+        session__admin_store, monkeypatch):
+    """Gate (authorization): a change is never read as a permission held whole, so one in a Jira
+    project brings no read lane with it. Where the permission service carries Atlassian's target
+    the change earns the scope its tools sit behind; creating and commenting sit behind a scope
+    no permission earns until the service signs, so they stay closed and are named. A change on
+    a connected MCP server earns the scope of the tools it names, or of every tool when it names
+    none. With no target the service carries there is no reach at all. An agent's access names
+    the connection a change is asked for on, which on GitHub is the agent's own repository set,
+    and says what has to happen first where none can be asked for. And the tool rules the
+    service is sent name only permissions that are held whole."""
+    from datetime import datetime
+
+    from kobo_api import admin_integrations, gateway_lane
+    from kobo_api.bab import whole_permissions
+    from kobo_api.gateway_lane import Change
+    from kobo_api.models import AdminIntegration
+    github, atlassian, _ = _signing_rows()
+    server = AdminIntegration(id="acme-tools", vendor="mcp", name="Acme Tools", base_access="write", state="applied",
+                              spec={"auth": "mcp_server", "url": "https://tools.acme.test/mcp",
+                                    "tools": {"read": ["get_order"], "write": ["refund_order"]}})
+    for row in (github, atlassian, server):
+        row.created_by, row.created_at, row.updated_at = "ops@example.com", datetime(2026, 12, 22), datetime(2026, 12, 22)
+    session__admin_store.add_all([github, atlassian, server])
+    session__admin_store.commit()
+    jira = ("createJiraIssue", "addOrEditJiraIssueComment", "editJiraIssue", "transitionJiraIssue")
+    whole, created = (Change("atlassian", "atlassian_jira_project_write", "atlassian", tools) for tools in (jira, jira[:1]))
+    named, every = (Change("mcp:acme-tools", "mcp_tools_call", "acme-tools", tools) for tools in (("refund_order",), ("*",)))
+
+    def lanes():
+        return gateway_lane.Lanes(cards=gateway_lane.parse_cards(GATEWAY_CARDS), known=True,
+                                  servers=gateway_lane.server_parts("acme-tools"),
+                                  changes=admin_integrations.change_targets(session__admin_store))
+
+    # The first gateway alone: no reach, and no read lane either.
+    assert admin_integrations.change_targets(session__admin_store) == ()
+    assert [lanes().change_lane(change) for change in (whole, named, every)] == [None, None, None]
+    assert admin_integrations.change_reach(atlassian, lanes())["held"] is False
+
+    # Carried, not signed: editing and moving an issue open, creating and commenting stay closed.
+    _signs(monkeypatch)
+    held = lanes()
+    assert held.closed_tools("atlassian", jira) == ["createJiraIssue", "addOrEditJiraIssueComment"]
+    assert held.change_lane(whole) == gateway_lane.Lane(
+        scopes=("atlassian:jira-write", "atlassian:read"), handlers=("atlassian",), allow=("atlassian.*",))
+    assert held.change_lane(created) is None
+    assert [c["tool"] for c in admin_integrations.change_reach(atlassian, held)["closed"]] == [
+        "createJiraIssue", "addOrEditJiraIssueComment"]
+    assert held.change_lane(named) == gateway_lane.Lane(
+        scopes=("acme-tools:write",), handlers=("acme-tools-mcp",), allow=("acme-tools-mcp.*",))
+    assert held.change_lane(every).scopes == ("acme-tools:read", "acme-tools:write")
+
+    # Signed: every tool of the Jira change opens, behind the same one scope.
+    _signs(monkeypatch, confirmed=(atlassian,))
+    admin_store.put_setting(session__admin_store, admin_integrations.SIGNED_KEY,
+                            {"connections": {"atlassian": admin_integrations.sign_rules(atlassian)}}, actor="room", recorded=False)
+    session__admin_store.commit()
+    signed = lanes()
+    assert signed.closed_tools("atlassian", jira) == [] and signed.change_lane(created) == signed.change_lane(whole)
+    assert admin_integrations.change_reach(atlassian, signed) == {"held": True, "closed": [], "notes": []}
+
+    # An agent's access says where a change is asked for, and what has to happen first where it cannot be yet.
+    offers = [{"name": "Changes", "permissions": [{"name": "a_change", "tier": "mutate", "shape": True}]}]
+    no_set, by_set, tools = (a["change_reach"] for v in admin_integrations.with_change_reach(session__admin_store, [
+        {"id": "github", "groups": offers, "accounts": [
+            {"id": "github", "connected": True, "has_repo_set": False, "repositories": []},
+            {"id": "github-ledger", "connected": True, "has_repo_set": True, "repositories": ["acme/infra"]}]},
+        {"id": "mcp:acme-tools", "groups": offers, "accounts": [{"id": "acme-tools", "connected": True}]},
+    ], signed, [], []) for a in v["accounts"])
+    assert (no_set["ask_on"], no_set["notes"]) == (None, [admin_integrations.CHANGE_NO_SET.format(name="GitHub")])
+    assert (by_set["ask_on"], by_set["held"], by_set["notes"]) == ("github-ledger", True, [])
+    # A server connected before the room passed its tool list on: a request cannot name a tool yet.
+    assert (tools["ask_on"], tools["notes"]) == ("acme-tools", [admin_integrations.CHANGE_NO_TOOL_LIST.format(name="Acme Tools")])
+
+    # A grant made for a scope travels as a change; the rules name only what is held whole.
+    bab = FakeBab(integrations=[{"integration": "atlassian", "vendor": "atlassian", "ceiling": []}])
+    bab._catalogue["atlassian"] = {"vendor": "atlassian", "tiers": [], "groups": [{"name": "Jira", "permissions": [
+        {"name": "atlassian_jira_issues_read", "tier": "read"}, {"name": "atlassian_jira_issues_write", "tier": "mutate"},
+        {"name": "atlassian_jira_project_write", "tier": "mutate", "shape": True}]}]}
+    bab._grants[1] = {"id": 1, "agent": "ledger", "integration": "atlassian", "permission": "atlassian_jira_project_write",
+                      "state": "active", "kind": "scoped", "opens": [{"tool": tool, "arguments": [], "line": tool} for tool in jira]}
+    assert gateway_lane.held_permissions(bab, "ledger", "x") == [whole]
+    offered = whole_permissions(bab, "atlassian", "x")
+    assert offered == ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
+    rules = admin_integrations.service_spec(atlassian, offered, signed)["tool_rules"]
+    assert rules["default"] == offered and rules["tools"]["createJiraIssue"] == ["atlassian_jira_issues_write"]

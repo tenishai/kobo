@@ -1298,6 +1298,18 @@ def all_permissions(bab: BabClient, vendor: str, actor: str) -> list[str]:
     return sorted(p["name"] for g in tree.get("groups", []) for p in g.get("permissions", []))
 
 
+def whole_permissions(bab: BabClient, vendor: str, actor: str) -> list[str]:
+    """Every permission the catalogue offers for a vendor that is held whole: all of
+    them but the write shapes, which are asked for with a scope. What a connection's
+    tool rules are worked out from: a rule names the permissions that open a tool to
+    whoever holds one, and a shape opens a tool by its scope, never by a rule."""
+    try:
+        tree = bab.catalogue(vendor, actor)
+    except ClientError:
+        return []
+    return sorted(p["name"] for g in tree.get("groups", []) for p in g.get("permissions", []) if not p.get("shape"))
+
+
 def active_leases(bab: BabClient, actor: str, now: datetime | None = None) -> list[dict]:
     """Leases whose hour has not run out, newest first."""
     now = now or datetime.now(UTC)

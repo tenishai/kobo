@@ -43,8 +43,48 @@ All notable changes to kobo are documented here. The format follows
   and tell an assistant to use it only when nothing else fits, and to say so. On
   Admin, Review such a request carries the label **Custom change**, and its flags read
   as any wider request's do.
+- **An approved change on GitHub, Jira or a connected MCP server reaches its tools.** With
+  the permission service's release after 0.4.54, a change there is held on the vendor's
+  own MCP server: the service carries each call and holds its tool and its arguments to
+  what was approved. The room gives the agent the reach to those tools. In front of an
+  older permission service the room works as before.
+  - The agent's gateway scopes follow the change: the scope that fronts the tools the
+    change opens, on GitHub's write target, the Atlassian target or the server's own.
+    They are set in the same request as the approval and taken back in the same request
+    as a revoke. A change that runs out loses them on the worker's next pass, within five
+    minutes. Nobody presses anything. The agent restarts once when the tools are new to
+    its bundle.
+  - Only where the permission service carries the target. On a target the first gateway
+    serves nothing holds a call to its scope, so no reach is given there.
+  - A tool the room opens to nobody stays closed. A comment, a review, a new pull
+    request, a new Jira issue and a Jira comment open only where the permission service
+    signs them with the agent's name.
+  - `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it, says what a
+    change reaches in this room. A connected account carries `change_reach`: `ask_on`
+    (the connection a change is asked for on, which on GitHub is the agent's own
+    repository set, or null with what to do first), `held`, `closed` (tools the room
+    keeps closed, each with `why`) and `notes`. Each approved and pending change carries
+    `reach`, the same for the tools it opens. `kobo_list_write_options` says to pass
+    `ask_on`.
+  - What an agent is told about its own access names the parts of a change this room
+    keeps closed, and says a call outside a change is refused.
+  - An MCP server connected with one token sends the permission service its tools by
+    name (`spec.tools`), which a change that names tools is picked from. A server
+    connected before this is connected again by a room admin to send them: the service
+    takes the list only with a save of the connection.
+  - `tools/list` is 18,863 characters, from 18,558.
 
 ### Changed
+
+- **A change is never read as a permission held whole.** A change approved for one scope
+  on Atlassian no longer brings the read scope of Atlassian's target with it on a
+  gateway that holds nothing to the scope.
+- **An agent whose every permission ran out gives up what they opened.** The worker's
+  pass used to leave an agent that holds nothing alone, so the gateway scopes of its
+  last permission stayed after it lapsed. It now takes them back, and still leaves alone
+  an agent the permission service has no grant on record for.
+- The tool rules sent to the permission service name only permissions that are held
+  whole. A change opens a tool by its scope, never by a rule.
 
 - **Two changes to one agent made at the same moment wait for each other.** A room on
   PostgreSQL runs as more than one process, and each can change an agent's files: a
@@ -79,7 +119,7 @@ All notable changes to kobo are documented here. The format follows
   asks, since there the choice also says which tools are behind which permission.
 - What an agent is told about its own access says how access is asked for now, and a
   press of the switch off reads there as "read access was taken back".
-- `tools/list` is 19,045 characters, from 18,558: the two access tools say what the
+- `tools/list` is 19,350 characters, from 18,863: the two access tools say what the
   Read access switch is. The two new operations are run by name and add nothing to it.
 
 ## [0.3.132] - 2026-12-22
