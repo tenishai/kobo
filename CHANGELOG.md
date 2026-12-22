@@ -6,6 +6,41 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Fastly connects with an API token, and agents reach it through the permission
+  service.** Admin, Integrations, **Fastly** asks for the API token alone. The room checks
+  it with Fastly before anything is saved, stores it, and hands it to the permission
+  service, which keeps it and makes each call an agent is allowed: no MCP server is
+  involved, and every agent shares the one token. Make the token in Fastly under Account,
+  API tokens, signed in as a dedicated account, with the read-only scope `global:read`; add
+  the purge scope, `purge_select`, only if agents may purge.
+  - On an agent's Access tab Fastly offers **Full read access**, or its parts one by one:
+    services and configuration, VCL, TLS certificates and domains, traffic statistics, and
+    the account. A connection made for **read and write** also offers **Purge by surrogate
+    key**, the one change there is.
+  - API tokens, logging endpoints, the items of a dictionary and secret stores are never
+    read, and nothing but a purge of one surrogate key is ever changed.
+  - **Remove** takes the token back from the secrets service and from the permission
+    service.
+  - This needs the permission service at 0.4.51 or later, with `fastly` named among the
+    tools it serves (`BAB_TOOLS`). In front of an older one the connect is refused in a
+    sentence before Fastly is asked anything, and with the permission service off Fastly
+    is not on the list.
+  - A Fastly row made by an earlier version with a plain token stays in the table as it
+    is. Remove it, then add Fastly again from its tile.
+
+### Changed
+
+- **Fastly is offered wherever the permission service is on**, whichever tool gateway the
+  room names. It is no longer one of the kinds only the first tool gateway could serve.
+- **A connect the room cannot serve says so without pointing at an MCP server the vendor
+  may not have.** In a room that names no first tool gateway, a key pair (Wiz), Azure, or
+  a plain token for a vendor the room has no kind of its own for is still refused before
+  anything is stored. The sentence now reads: "This room cannot serve a connection of this
+  kind yet, so no agent could use <name> through it and nothing was saved. If <name> has
+  an MCP server, it can be connected as one: choose MCP server under Add integration."
+
 ## [0.3.126] - 2026-12-22
 
 ### Changed
