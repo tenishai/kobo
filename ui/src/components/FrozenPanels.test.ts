@@ -57,10 +57,10 @@ const CASES: Array<[string, unknown, Record<string, unknown>, Reveal?]> = [
     async () => {
       // The vendors come from the access route as closed rows (issue #382);
       // the row's own button is a disclosure that still opens when frozen,
-      // and the one held grant inside puts a Revoke on screen. The picker
-      // is not offered on a frozen agent.
+      // and the read access held inside puts its switch on screen, which
+      // would take it back on a press.
       await fireEvent.click(await screen.findByRole("button", { name: /Datadog/ }));
-      expect(await screen.findByRole("button", { name: /Revoke now/ })).not.toBeNull();
+      expect(await screen.findByRole("switch", { name: "Read access on datadog" })).not.toBeNull();
     },
   ],
   ["AgentToAgentPanel", AgentToAgentPanel, { agentName: "warden", frozen: true }],
@@ -114,7 +114,10 @@ describe("frozen panels disable every control", () => {
         pending: [],
         vendors: [
           { id: "datadog", kind: "service", label: "Datadog", connected: true, account_noun: null, organizations: [],
-            accounts: [{ id: "datadog", name: "datadog", connected: true, ceiling: ["datadog_monitors_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
+            accounts: [{ id: "datadog", name: "datadog", connected: true, ceiling: ["datadog_monitors_read"], organization: null, account_id: null, repositories: [], has_repo_set: false,
+              write: [], approved_changes: [], pending_changes: [],
+              read_access: { state: "on", asks: [], covers: "Monitors", part: [], why_not: null, waiting: false, requested_by: null, requested_at: null, expires_at: null,
+                held: [{ grant_id: 1, name: "datadog_monitors_read", label: "monitors", expires_at: null, granted_by: "admin@example.com" }] } }],
             groups: [{ name: "Monitors", permissions: [{ name: "datadog_monitors_read", tier: "read", description: "Monitors", label: null }] }], tiers: [] },
         ],
         can_request: true,

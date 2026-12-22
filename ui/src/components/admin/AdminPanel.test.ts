@@ -598,6 +598,23 @@ describe("AdminPanel", () => {
     expect(body.identity).toEqual({ tenant_id: TENANT, client_id: CLIENT, subscription: SUBSCRIPTION });
   });
 
+  it("asks for no read and write choice at a vendor whose write is asked for one change at a time", async () => {
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [], gateway_credentials: false, write_by_request: ["gworkspace"] },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Google Workspace" }));
+    expect(await screen.findByText(/Write access is requested one change at a time, through an assistant/)).not.toBeNull();
+    expect(screen.queryByText("Agents may")).toBeNull();
+    expect(screen.queryByRole("radio", { name: "read and write" })).toBeNull();
+  });
+
   it("Fastly asks for the API token alone and says how to make it", async () => {
     vi.unstubAllGlobals();
     stubFetch({

@@ -49,6 +49,9 @@
   // holds the credential for are left out: nothing there could serve one. `known` is every
   // kind, so a row the room already holds still opens its form on Replace.
   const catalog = $derived([...catalogFor(accessOn, integrations.data?.gateway_credentials !== false), ...listed]);
+  // The vendors whose write access is only asked for one change at a time: their
+  // sheet offers no "read and write", and the room decides what the connection allows.
+  const writeByRequest = $derived(integrations.data?.write_by_request ?? []);
   const known = $derived([...catalogFor(accessOn), ...listed]);
   const connect = createMutation(() => (connectAdminIntegrationMutation(queryClient)));
   const disconnect = createMutation(() => (disconnectAdminIntegrationMutation(queryClient)));
@@ -844,13 +847,21 @@
           </label>
           <p class="page__foot">The whole address, path included. The room calls it exactly as given.</p>
         {/if}
-        <!-- A connection through the permission service has its ceiling in the read
-             permissions agents are granted; the read/write choice does not apply. -->
-        <fieldset class="field">
-          <legend>Agents may</legend>
-          <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> read</label>
-          <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> read and write</label>
-        </fieldset>
+        {#if writeByRequest.includes(form.entry.id)}
+          <!-- Write access at this vendor is asked for one change at a time, through an
+               assistant, so there is no "read and write" to choose here. -->
+          <p class="page__foot">
+            Agents read here once their owner turns read access on. Write access is requested one change at a time, through an assistant, and reviewed.
+          </p>
+        {:else}
+          <!-- The choice lifts what agents may be granted here to the vendor's write
+               permissions too; an agent still asks for each and a reviewer decides. -->
+          <fieldset class="field">
+            <legend>Agents may</legend>
+            <label><input type="radio" name="base_access" value="read" bind:group={form.base_access} /> read</label>
+            <label><input type="radio" name="base_access" value="write" bind:group={form.base_access} /> read and write</label>
+          </fieldset>
+        {/if}
       {/if}
       {#if formError}<p class="page__foot fail">{formError}</p>{/if}
       {#if connect.isPending}

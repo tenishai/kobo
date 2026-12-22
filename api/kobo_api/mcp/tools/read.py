@@ -734,14 +734,22 @@ def register(offers: Registry, app: Any) -> None:
         the rows to pick in its place (`areas_kind` says whether they are
         `areas` or single `permissions`), `read.other` are read permissions
         no level includes, and `read.individual` are permissions no longer
-        offered that the agent still holds. `write` is one row per write
-        permission. Each row has the `name` to ask for, a `label`, a
+        offered that the agent still holds. `write`, on every connected
+        account, is one row per write permission still asked for by name,
+        and `other` one per read-tier permission the Read access switch
+        does not cover (using a project's models). Each row has the `name` to ask for, a `label`, a
         `description` and a `status`: `granted` (with `expires_at`),
         `pending` (waiting for a reviewer), `included` (reached through the
         held level named in `included_in`), `not_permitted` (the connection
         does not allow it), `no_tool` (no tool uses it yet),
         `repositories_required` (GitHub: needs picked repositories) or
         `available`. Ask only for rows that are `available` or `included`.
+
+        Each connected account carries `read_access`, the Access tab's Read
+        access switch: `state` (`on`, `off`, `part`: read held for one part,
+        `waiting`: a request waits), `asks` (what turning it on would
+        request) and `covers`. `kobo_turn_on_read_access` asks for all of
+        it in one request; `kobo_turn_off_read_access` takes it all back.
 
         Each connected account also carries `approved_changes`, the write
         access it holds for exactly what it is for (`said`, `approved_by`,
