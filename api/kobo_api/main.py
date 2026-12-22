@@ -551,8 +551,9 @@ class CreateAgentRequest(BaseModel):
     skills: list[SkillPick] = []
     model: str | None = None
     # The agent's helper model (`kobo_api.helper_model`): one of the ids
-    # `GET /api/catalog/helper-models` lists, or null for none. Left out, a
-    # new agent takes the room's default helper where it has one.
+    # `GET /api/catalog/helper-models` lists, or null for no helper, either
+    # of which is the agent's own value. Left out, a new agent follows the
+    # room's default helper, and moves with it when an admin changes it.
     helper_model: str | None = None
     # purpose_tags (persona-metadata plan, Task 2): normalized/capped
     # server-side by `clean_tags` (kobo_api.purpose_tags) in the route,
@@ -2024,15 +2025,19 @@ class SetModelBody(BaseModel):
 
 class SetHelperModelBody(BaseModel):
     """`PUT /api/agents/{name}/helper-model`: one of the agent's helper
-    `options`, or null for none (the agent uses its own model)."""
+    `options`, or null for no helper (the agent uses its own model), as the
+    agent's own value; or `custom` false with no `model`, which puts the
+    agent back on the room's default."""
 
     model_config = ConfigDict(extra="forbid")
     model: str | None = Field(default=None, max_length=300)
+    custom: bool = True
 
 
 class AdminHelperModels(BaseModel):
     """`PUT /api/admin/models/helper`: the whole helper list, and the room's
-    default among it (null for none)."""
+    default among it (null leaves the default to the room: the one it was
+    while that is still ticked, else another ticked model)."""
 
     model_config = ConfigDict(extra="forbid")
     allowed: list[str] = Field(default_factory=list, max_length=500)
@@ -4172,7 +4177,12 @@ def _move_every_agent(app: FastAPI, actor: str) -> None:
             if not acquired:
                 log.warning("runtime: another instance is moving the agents; left to that one")
                 return
-            out = move_every_agent(session, clients.github, cfg.runtime_image, actor=actor)
+            out = move_every_agent(
+                session, clients.github, cfg.runtime_image, actor=actor,
+                # An agent that follows the room takes the room's helper
+                # model in the same commit, where its new runtime has one.
+                helper_for=lambda agent: helper_model.rides_a_move(session, cfg, clients, agent, cfg.runtime_image),
+            )
             moved, failed = out["moved"], out["failed"]
             audit.record(
                 session, action="room.runtime.update_all", target_kind="room", target_id="runtime", actor=actor,
@@ -4592,19 +4602,20 @@ def create_app(
         List the models this room lets an agent use as its helper model: a
         smaller model for small side tasks such as deciding what to remember.
         `models` are the ids `kobo_set_helper_model` accepts, each with its
-        label, and `default` is the one a new agent takes (null when the
-        room has none). `on` false means the room's runtime is older than
-        `min_runtime`, so a new agent takes no helper yet.
+        label, and `default` is the room's: the one every agent uses until
+        its owner picks another, and the one a new agent follows (null when
+        the room offers no helper). `on` false means the room's runtime is
+        older than `min_runtime`, so a new agent takes no helper yet.
         """,
     )
     def catalog_helper_models(session: Session = Depends(get_session)) -> dict:  # noqa: B008
         cfg: Config = app.state.config
         models = helper_model.choices(session, cfg, app.state.clients)
-        default = helper_model.default_id(session)
+        default = helper_model.room_default(session, models)
         session.commit()  # the first read seeds the table
         return {
             "models": models,
-            "default": default if default in {m["id"] for m in models} else None,
+            "default": default,
             "on": helper_model.on_for_new_agents(cfg),
             "min_runtime": helper_model.MIN_RUNTIME_LABEL,
         }
@@ -6659,13 +6670,38 @@ def create_app(
         session.commit()  # the first read seeds the table
         return JSONResponse(out)
 
+    def _sync_helpers(only: str | None) -> None:
+        """After a save: bring the agents that follow the room's default
+        helper in step, one commit and one restart each. Its own session,
+        after the answer went out."""
+        clients = app.state.clients
+        if clients is None or getattr(clients, "github", None) is None:
+            return
+        session = app.state.session_factory()
+        try:
+            out = helper_model.sync(session, app.state.config, clients, only=only)
+            if any(out.values()):
+                log.warning(
+                    "helper model: written for %d agent(s), %d waiting, %d failed",
+                    out["written"], out["waiting"], out["failed"],
+                )
+        except Exception:
+            session.rollback()
+            log.exception("helper model: could not bring agents in step after a save")
+        finally:
+            session.close()
+
     @app.put("/api/admin/models/helper")
     def admin_put_helper_models(
-        payload: AdminHelperModels, request: Request, session: Session = Depends(get_session)  # noqa: B008
+        payload: AdminHelperModels, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
         """Save which offered models may be helper models, and the room's
-        default among them. An agent that uses a model taken off the list
-        keeps it until its owner picks another."""
+        default among them. The room keeps it and then writes the default
+        into each agent that follows it, after this answers: `restarting`
+        names those agents, which restart once each. An agent that has a
+        model taken off the list as its own value keeps it until its owner
+        picks another."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6679,7 +6715,12 @@ def create_app(
             session.rollback()
             return JSONResponse({"error": str(exc)}, status_code=422)
         session.commit()
-        return JSONResponse(helper_model.view(session, app.state.config, app.state.clients))
+        restarting = [agent.name for agent, _ in helper_model.out_of_step(session, app.state.config, app.state.clients)]
+        if restarting:
+            background_tasks.add_task(_sync_helpers, None)
+        return JSONResponse(
+            {**helper_model.view(session, app.state.config, app.state.clients), "restarting": restarting}
+        )
 
     @app.post("/api/admin/integrations", status_code=201)
     def admin_connect_integration(
@@ -8386,20 +8427,18 @@ def create_app(
             return JSONResponse(
                 {"error": "This room has no model yet. A room admin chooses one on the Agents page."}, status_code=409
             )
-        # The helper model (`kobo_api.helper_model`): the one asked for, or
-        # the room's default when the caller said nothing. A team guide
-        # takes none, like its model.
-        helper_id: str | None = None
-        if payload.archetype is None:
-            try:
-                helper_id = helper_model.for_a_new_agent(
-                    session, cfg, app.state.clients, payload.helper_model,
-                    said="helper_model" in payload.model_fields_set,
-                )
-            except helper_model.BadChoice as exc:
-                return JSONResponse({"error": str(exc)}, status_code=422)
-            except helper_model.Refused as exc:
-                return JSONResponse({"error": str(exc)}, status_code=409)
+        # The helper model (`kobo_api.helper_model`): the one asked for,
+        # which is the agent's own value, or the room's default when the
+        # caller said nothing, which the agent then follows.
+        helper_said = "helper_model" in payload.model_fields_set
+        try:
+            helper_id = helper_model.for_a_new_agent(
+                session, cfg, app.state.clients, payload.helper_model, said=helper_said,
+            )
+        except helper_model.BadChoice as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        except helper_model.Refused as exc:
+            return JSONResponse({"error": str(exc)}, status_code=409)
 
         # Checked last (a DB round-trip) rather than first: a malformed request
         # is a 422 regardless of whether the name happens to collide too.
@@ -8444,6 +8483,7 @@ def create_app(
             purpose_tags=encode_tags(cleaned_tags),
             model_id=model_id,
             helper_model=helper_id,
+            helper_model_custom=helper_said,
             cloud_identity=cloud_identity.for_a_new_agent(cfg),
             # No `runtime_image` here, deliberately: every agent builds on
             # the org default, and a NULL column keeps following that pin
@@ -14421,7 +14461,7 @@ def create_app(
             if not helper_model.keeps_after_model_change(cfg, agent, model_id):
                 return JSONResponse(
                     {"error": "This agent's helper model is not served where that model is. "
-                              "Set its helper model to none first, then change the model."},
+                              "Choose No helper for it first, then change the model."},
                     status_code=409,
                 )
             location = vertex_location_for(cfg, model_id)
@@ -14484,9 +14524,13 @@ def create_app(
         description="""
         The Harness tab's Helper model row for `agent`: `helper` is the
         smaller model it uses for small side tasks such as deciding what to
-        remember (null means it uses its own model), `options` are the ones
-        its owner can pick, and `default` is the room's. `off` says why the
-        agent has none to choose: `runtime` (it must be updated to
+        remember (null means it uses its own model). `custom` says whether
+        that is its owner's own choice (true) or the room's `default`
+        (false): an agent follows the room's default, and moves with it when
+        an admin changes it, until its owner picks. `options` are the ones
+        its owner can pick. `in_force` false means the agent follows the
+        room and has not restarted with the room's default yet. `off` says
+        why the agent has none to choose: `runtime` (it must be updated to
         `min_runtime` first) or `own_code`. An option marked `withdrawn` is
         one the agent still uses that the room no longer offers as a helper.
         """,
@@ -14504,26 +14548,29 @@ def create_app(
     @app.put("/api/agents/{name}/helper-model")
     @offered(
         "kobo_set_helper_model",
-        "Set an agent's helper model, or none.",
+        "Set an agent's helper model, or put it back on the room's.",
         area="agents",
         gate=Gate.MANAGER,
         guide="the-harness",
         refusal=Refusal.AFTER_VISIBILITY,
         idempotent=True,
         description="""
-        Give `agent` a helper model: `model` is one of the `options` in
-        `kobo_get_helper_model`, or null for none, which puts its small side
-        tasks back on its own model. The agent restarts once to take the
-        change (`restarting`). `agent` must be READY, built by the room, and
-        on a runtime at or past `min_runtime`. Answers what
-        `kobo_get_helper_model` answers, with `restarting`.
+        Give `agent` a helper model of its own: `model` is one of the
+        `options` in `kobo_get_helper_model`, or null for no helper, which
+        puts its small side tasks on its own model. To put the agent back on
+        the room's default helper, send `custom` false and leave `model`
+        out; it then moves with the room's default. The agent restarts once
+        to take a change (`restarting`). `agent` must be READY, built by the
+        room, and on a runtime at or past `min_runtime` to take a helper.
+        Answers what `kobo_get_helper_model` answers, with `restarting`.
         """,
     )
     def set_agent_helper_model(
         name: str, payload: SetHelperModelBody, request: Request,
         session: Session = Depends(get_session),  # noqa: B008
     ) -> JSONResponse:
-        """Give this agent a helper model, or none. Same gates as Change
+        """Give this agent a helper model of its own, or no helper, or put
+        it back on the room's default (`custom` false). Same gates as Change
         model: owner or operator, READY, an agent whose files the room
         writes. In a room with the model gateway the helper is added to the
         agent's key before its files name it; where that cannot be done the
@@ -14539,11 +14586,16 @@ def create_app(
         blocked = _room_edits_this_agent_or_409(agent) or _settings_in_contract_or_409(agent)
         if blocked is not None:
             return blocked
+        if not payload.custom and payload.model:
+            return JSONResponse(
+                {"error": "leave model out to put the agent back on the room's helper model"}, status_code=422
+            )
         cfg: Config = app.state.config
         actor = getattr(request.state, "iap_email", None) or "operator"
         try:
             restarting = helper_model.set_agent(
-                session, cfg, app.state.clients, agent, payload.model, actor=actor, request=request,
+                session, cfg, app.state.clients, agent, payload.model, custom=payload.custom,
+                actor=actor, request=request,
             )
         except helper_model.BadChoice as exc:
             session.rollback()
@@ -14722,7 +14774,12 @@ def create_app(
         # commit) is `kobo_api.runtime.move_agent`, shared with the admin
         # panel's move of every agent.
         try:
-            move = move_agent(app.state.clients.github, agent, runtime_image, room_runtime=cfg.runtime_image)
+            move = move_agent(
+                app.state.clients.github, agent, runtime_image, room_runtime=cfg.runtime_image,
+                # An agent that follows the room takes the room's helper
+                # model in the same commit, where its new runtime has one.
+                helper=helper_model.rides_a_move(session, cfg, app.state.clients, agent, runtime_image),
+            )
         except ClientError as exc:
             log.warning("runtime image commit failed for %s: %s", name, exc)
             return JSONResponse(
@@ -14733,7 +14790,10 @@ def create_app(
         audit.record(
             session, request=request, action="agent.runtime.change", target_kind="agent", target_id=agent.name,
             agent_name=agent.name, summary=f"{audit.who(request)} changed agent {agent.name}'s runtime",
-            detail={"runtime_image": runtime_image, "previous": previous, "memory_turned_on": brings_memory},
+            detail={
+                "runtime_image": runtime_image, "previous": previous, "memory_turned_on": brings_memory,
+                "helper_model": move.helper,
+            },
         )
         session.commit()
         # The card names the runtime (issue #147), and the commit moved it.

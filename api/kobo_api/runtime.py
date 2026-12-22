@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,7 @@ from kobo_api.agent_memory import people_for, people_record, takes_memory_by_def
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import (
     update_agent_yaml_ask,
+    update_agent_yaml_helper,
     update_agent_yaml_memory,
     update_dockerfile_runtime_image,
 )
@@ -98,6 +100,7 @@ def validate_runtime_image(runtime_image: str, *, org_default: str) -> str | Non
 def commit_runtime_image(
     github: GitHubClient, repo: str, runtime_image: str, *,
     memory: bool = False, people: list[str] | None = None, ask: bool | None = None,
+    helper: str | None = None,
 ) -> str:
     """Clone `repo`, re-point its `Dockerfile`'s `FROM` at `runtime_image`,
     commit, and push. Returns the pushed commit's local sha.
@@ -117,6 +120,11 @@ def commit_runtime_image(
     (`kobo_api.agent_ask`). Taking it out is not optional on a move to a
     runtime that does not know the tool: that runtime refuses to start on a
     bundle that names it.
+
+    `helper` names the agent's helper model in the bundle in the same commit,
+    in the form the bundle names a model (`kobo_api.helper_model.rides_a_move`):
+    the room's default, for an agent that follows the room and is moving onto
+    a runtime new enough to take one. None leaves the bundle's helper alone.
 
     Same clone-mutate-push idiom as `kobo_api.metadata.commit_card_metadata`
     and `kobo_api.tooling.upload_tooling_file`, and the same
@@ -141,6 +149,8 @@ def commit_runtime_image(
             update_agent_yaml_memory(workdir / "bundle", on=True, people=people)
         if ask is not None:
             update_agent_yaml_ask(workdir / "bundle", on=ask)
+        if helper is not None:
+            update_agent_yaml_helper(workdir / "bundle", model=helper)
         delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)
 
@@ -148,15 +158,20 @@ def commit_runtime_image(
 @dataclass(frozen=True)
 class RuntimeMove:
     """What one agent's move did: the pushed commit, the runtime the agent
-    held by choice before (None when it followed the room), and whether
-    memory in conversation came on with it."""
+    held by choice before (None when it followed the room), whether memory
+    in conversation came on with it, and the helper model the commit wrote
+    with it (a catalogue id, None when it wrote none)."""
 
     sha: str
     previous: str | None
     memory_turned_on: bool
+    helper: str | None = None
 
 
-def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_runtime: str) -> RuntimeMove:
+def move_agent(
+    github: GitHubClient, agent: Agent, runtime_image: str, *, room_runtime: str,
+    helper: tuple[str, str] | None = None,
+) -> RuntimeMove:
     """Move `agent` onto `runtime_image`: the row in memory, then the file.
     The caller commits its session only when this returns, so a push that
     fails (`ClientError`) leaves the row and the file on the value they
@@ -176,7 +191,11 @@ def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_r
     The question tool moves with the runtime too (`kobo_api.agent_ask`): the
     same commit writes it for a runtime the room knows has it and takes it
     out for any other, since a runtime without it does not start on a bundle
-    that names it."""
+    that names it.
+
+    `helper` is the room's default helper model for an agent that follows
+    the room, as `kobo_api.helper_model.rides_a_move` answers it: the same
+    commit names it and the row keeps it, so the agent restarts once."""
     previous = agent.runtime_image
     agent.runtime_image = None if runtime_image == room_runtime else runtime_image
     agent.built_runtime_image = runtime_image
@@ -201,14 +220,17 @@ def move_agent(github: GitHubClient, agent: Agent, runtime_image: str, *, room_r
             asks = True
     sha = commit_runtime_image(
         github, agent.repo_full_name, runtime_image, memory=brings_memory, people=people, ask=asks,
+        helper=helper[1] if helper else None,
     )
+    if helper:
+        agent.helper_model = helper[0]
     if asks is not None:
         agent.asks_people = asks
     if brings_memory:
         agent.memory_on = True
     if people is not None:
         agent.memory_people = people_record(people)
-    return RuntimeMove(sha=sha, previous=previous, memory_turned_on=brings_memory)
+    return RuntimeMove(sha=sha, previous=previous, memory_turned_on=brings_memory, helper=helper[0] if helper else None)
 
 
 def agents_off_the_room_runtime(session: Session, room_runtime: str) -> tuple[list[Agent], list[Agent]]:
@@ -236,26 +258,35 @@ def agents_off_the_room_runtime(session: Session, room_runtime: str) -> tuple[li
     return [a for a in rows if a.runtime_image is None], [a for a in rows if a.runtime_image is not None]
 
 
-def move_every_agent(session: Session, github: GitHubClient, room_runtime: str, *, actor: str) -> dict:
+def move_every_agent(
+    session: Session, github: GitHubClient, room_runtime: str, *, actor: str,
+    helper_for: Callable[[Agent], tuple[str, str] | None] | None = None,
+) -> dict:
     """Move every agent that follows the room and is behind it onto the
     room's runtime, one after another, each its own commit to its repository
     and to the database: one failure costs one agent, which stays behind and
     is moved by the next press. An agent that holds a runtime of its own is
     left where it is. `actor` is the admin who pressed, and each agent's
-    record carries their name. Never raises past a single agent."""
+    record carries their name. `helper_for` answers the room's default
+    helper model for an agent that follows the room (`move_agent`). Never
+    raises past a single agent."""
     out: dict = {"moved": [], "failed": [], "memory_turned_on": []}
     behind, _held = agents_off_the_room_runtime(session, room_runtime)
     for agent in behind:
         name, was = agent.name, agent.built_runtime_image
         try:
-            move = move_agent(github, agent, room_runtime, room_runtime=room_runtime)
+            move = move_agent(
+                github, agent, room_runtime, room_runtime=room_runtime,
+                helper=helper_for(agent) if helper_for is not None else None,
+            )
             audit.record(
                 session, action="agent.runtime.change", target_kind="agent", target_id=name, agent_name=name,
                 actor=actor,
                 summary=f"{actor.split('@', 1)[0]} moved agent {name} to the room's runtime, with every agent behind it",
                 detail={
                     "runtime_image": room_runtime, "previous": move.previous, "moved_from": was,
-                    "memory_turned_on": move.memory_turned_on, "with_every_agent": True,
+                    "memory_turned_on": move.memory_turned_on, "helper_model": move.helper,
+                    "with_every_agent": True,
                 },
             )
             session.commit()

@@ -7,6 +7,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import ModelsPane from "./ModelsPane.svelte";
+import { toasts } from "../../lib/toast.svelte";
 import { renderWithClient } from "../../test-utils/render";
 
 const GCP = {
@@ -49,7 +50,8 @@ const HELPERS = {
     { id: "vertex_ai/claude-sonnet-4-5", label: "Claude Affordable Sonnet", provider_tag: "GCP", helper: false, recommended: false, agents: 0, offered: true },
     { id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", provider_tag: "GCP", helper: true, recommended: true, agents: 1, offered: true },
   ],
-  default: null as string | null,
+  default: "vertex_ai/claude-haiku-4-5" as string | null,
+  following: 3,
   recommendation: "Choose a fast, lower-cost model.",
   min_runtime: "0.17.0",
 };
@@ -63,7 +65,9 @@ function stub(): void {
       if (url === "/api/admin/models/helper") {
         if (init?.method === "PUT") {
           const sent = JSON.parse(String(init.body)) as { allowed: string[]; default: string | null };
-          helpers = { ...HELPERS, default: sent.default, models: HELPERS.models.map((m) => ({ ...m, helper: sent.allowed.includes(m.id) })) };
+          // The room keeps a default while any model is ticked, as the server does.
+          helpers = { ...HELPERS, default: sent.default ?? sent.allowed[0] ?? null, models: HELPERS.models.map((m) => ({ ...m, helper: sent.allowed.includes(m.id) })) };
+          return json({ ...helpers, restarting: ["clio"] });
         }
         return json(helpers);
       }
@@ -113,7 +117,7 @@ describe("ModelsPane", () => {
     expect(asked().filter((a) => a.startsWith("GET /api/admin/models?"))).toHaveLength(2);
   });
 
-  it("ticks helper models and marks a default, each a save of the whole list, with the recommended one marked", async () => {
+  it("ticks helper models and marks a default, each a save of the whole list, and says who follows the default", async () => {
     stub();
     renderWithClient(ModelsPane);
     const sent = (): unknown[] =>
@@ -129,16 +133,27 @@ describe("ModelsPane", () => {
     expect(within(row).getByText("Recommended")).not.toBeNull();
     expect(row.querySelector(".col-count")?.textContent).toBe("1");
     expect(within(section).getAllByText("Recommended")).toHaveLength(1);
-    // Only a ticked model can be the default.
+    // Only a ticked model can be the default, and there is no row for no default.
     expect(within(section).queryByRole("radio", { name: "Make Claude Affordable Sonnet the default helper model" })).toBeNull();
+    expect(within(section).getAllByRole("radio")).toHaveLength(1);
+    expect(within(section).queryByText("No default")).toBeNull();
+    expect((within(section).getByRole("radio", { name: "Make Claude Haiku 4.5 the default helper model" }) as HTMLInputElement).checked).toBe(true);
+    expect(within(section).getByText("Agents without their own choice use the default (3 now). Each restarts once when it changes.")).not.toBeNull();
 
-    await fireEvent.click(within(section).getByRole("radio", { name: "Make Claude Haiku 4.5 the default helper model" }));
-    await waitFor(() => expect(sent()).toEqual([{ allowed: ["vertex_ai/claude-haiku-4-5"], default: "vertex_ai/claude-haiku-4-5" }]));
+    // A second tick keeps the default; marking it the default names it, and the save says who restarts.
+    await fireEvent.click(within(section).getByRole("checkbox", { name: "Allow Claude Affordable Sonnet as a helper model" }));
+    await waitFor(() => expect(sent()).toEqual([
+      { allowed: ["vertex_ai/claude-sonnet-4-5", "vertex_ai/claude-haiku-4-5"], default: "vertex_ai/claude-haiku-4-5" }]));
+    await fireEvent.click(await within(section).findByRole("radio", { name: "Make Claude Affordable Sonnet the default helper model" }));
+    await waitFor(() => expect(sent()[1]).toEqual({
+      allowed: ["vertex_ai/claude-sonnet-4-5", "vertex_ai/claude-haiku-4-5"], default: "vertex_ai/claude-sonnet-4-5" }));
+    await waitFor(() => expect(toasts.map((t) => [t.title, t.body])).toContainEqual(
+      ["Claude Affordable Sonnet is the default helper model", "clio restarts once with it in the next few minutes."]));
+
+    // Unticking the default leaves the next one to the room.
     await waitFor(() =>
-      expect((within(section).getByRole("radio", { name: "Make Claude Haiku 4.5 the default helper model" }) as HTMLInputElement).checked).toBe(true));
-
-    // Unticking the default takes the default with it.
-    await fireEvent.click(within(section).getByRole("checkbox", { name: "Allow Claude Haiku 4.5 as a helper model" }));
-    await waitFor(() => expect(sent()[1]).toEqual({ allowed: [], default: null }));
+      expect((within(section).getByRole("radio", { name: "Make Claude Affordable Sonnet the default helper model" }) as HTMLInputElement).checked).toBe(true));
+    await fireEvent.click(within(section).getByRole("checkbox", { name: "Allow Claude Affordable Sonnet as a helper model" }));
+    await waitFor(() => expect(sent()[2]).toEqual({ allowed: ["vertex_ai/claude-haiku-4-5"], default: null }));
   });
 });

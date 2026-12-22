@@ -6537,7 +6537,9 @@ def test_an_admin_ticks_helper_models_and_marks_a_default(tmp_path):
     """Wire shape: Admin, Models lists each offered model with whether it may be a helper,
     whether the room recommends it (a family's small member, by its own name), and how many
     agents use it. One save holds the whole list and the default; the default is one of the
-    ticked models, and what an owner picks from is exactly the ticked ones."""
+    ticked models, and what an owner picks from is exactly the ticked ones. The room has a
+    default while any model is ticked: the first tick is it, it stays while it is ticked, and
+    unticking it moves it to another ticked model, a recommended one first."""
     client, headers, session_factory, _, _ = _helper_room(tmp_path)
 
     first = client.get("/api/admin/models/helper", headers=headers).json()
@@ -6560,6 +6562,14 @@ def test_an_admin_ticks_helper_models_and_marks_a_default(tmp_path):
         assert client.put("/api/admin/models/helper", json=body, headers=headers).status_code == 422
     assert client.get("/api/admin/models/helper", headers=headers).json()["default"] == HAIKU
 
+    default = lambda allowed: client.put(
+        "/api/admin/models/helper", json={"allowed": allowed, "default": None}, headers=headers).json()["default"]
+    assert default([]) is None
+    assert default([SONNET]) == SONNET  # the first tick
+    assert default([SONNET, OPUS, HAIKU]) == SONNET  # it stays while it is ticked
+    assert default([OPUS, HAIKU]) == HAIKU  # unticked: the recommended one, not the first
+    assert default([OPUS]) == OPUS
+
 
 def test_an_owner_picks_a_helper_model_and_the_room_writes_it_onto_the_key_and_into_the_bundle(tmp_path):
     """Wire shape: a helper model is `memory.filter_model` in the agent's bundle, named as its
@@ -6575,6 +6585,7 @@ def test_an_owner_picks_a_helper_model_and_the_room_writes_it_onto_the_key_and_i
 
     row = client.get("/api/agents/clio/helper-model", headers=headers).json()
     assert (row["helper"], [o["id"] for o in row["options"]], row["off"]) == (None, [HAIKU], "runtime")
+    assert (row["custom"], row["default"], row["default_label"], row["in_force"]) == (False, HAIKU, "Claude Haiku 4.5", None)
     old = put(HAIKU)
     assert (old.status_code, old.json()["error"]) == (409, "Update this agent's runtime to 0.17.0 or later first.")
     with session_factory() as session:
@@ -6591,6 +6602,7 @@ def test_an_owner_picks_a_helper_model_and_the_room_writes_it_onto_the_key_and_i
     done = put(HAIKU)
     assert done.status_code == 200, done.text
     assert (done.json()["helper"], done.json()["helper_label"], done.json()["restarting"]) == (HAIKU, "Claude Haiku 4.5", True)
+    assert (done.json()["custom"], done.json()["in_force"]) == (True, True)
     assert key() == ["claude-sonnet-4-5", "claude-haiku-4-5"]
     assert github.bundle["memory"] == {"personal": "techne", "home": "/techne", "revision": "operator",
                                        "filter_model": "openai/claude-haiku-4-5"}
@@ -6616,13 +6628,15 @@ def test_an_owner_picks_a_helper_model_and_the_room_writes_it_onto_the_key_and_i
     assert (cleared.status_code, cleared.json()["helper"], cleared.json()["restarting"]) == (200, None, True)
     assert "filter_model" not in github.bundle["memory"]
     with session_factory() as session:
-        assert session.query(Agent).filter_by(name="clio").one().helper_model is None
+        clio = session.query(Agent).filter_by(name="clio").one()
+        assert (clio.helper_model, clio.helper_model_custom) == (None, True)  # no helper, its own value
 
 
-def test_a_new_agent_takes_the_rooms_default_helper_unless_its_maker_says_otherwise(tmp_path):
-    """Wire shape: a create that says nothing about a helper takes the room's default, one that
-    says none takes none, and one that names a model off the helper list is refused. The first
-    bundle names it as the agent's own model is named, and only on a runtime new enough."""
+def test_a_new_agent_takes_the_rooms_default_helper_unless_its_maker_says_otherwise(tmp_path, fake_storage):
+    """Wire shape: a create that says nothing about a helper takes the room's default and follows
+    the room after; one that names a helper, or none, has that as its own value; and one that
+    names a model off the helper list is refused. The first bundle names it as the agent's own
+    model is named, and only on a runtime new enough."""
     client, headers, session_factory, _, _ = _helper_room(tmp_path)
     client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": HAIKU}, headers=headers)
     unread, clients = client.app.state.config, client.app.state.clients
@@ -6641,6 +6655,132 @@ def test_a_new_agent_takes_the_rooms_default_helper_unless_its_maker_says_otherw
         assert helper_model.born_with(session, config, born, f"{RUNTIME}:0.16.1") is None
         assert model_providers.key_models([], [], room_models.all_entries(session), SONNET, HAIKU) == [
             "claude-sonnet-4-5", "claude-haiku-4-5"]
+
+    client.app.state.config = config.model_copy(update={"skills_bucket": "skills-bucket", "personas_bucket": "personas-bucket"})
+    clients.storage = fake_storage
+    made = lambda name, **said: client.post(
+        "/api/agents", json={"name": name, "persona": "helpful-generalist", "model": SONNET, **said}, headers=headers)
+    assert made("follows").status_code == 201
+    assert made("picked", helper_model=HAIKU).status_code == 201
+    assert made("none", helper_model=None).status_code == 201
+    assert made("off-list", helper_model=OPUS).status_code == 422
+    with session_factory() as session:
+        rows = {a.name: (a.helper_model, a.helper_model_custom) for a in session.query(Agent).filter(Agent.name != "clio")}
+    assert rows == {"follows": (HAIKU, False), "picked": (HAIKU, True), "none": (None, True)}
+
+
+def test_an_agent_follows_the_rooms_default_helper_until_its_owner_picks(tmp_path):
+    """Wire shape: an agent whose owner has not picked follows the room's default helper. The
+    room writes the default into its bundle, on its key first, after an admin's save and in the
+    pass; an agent on an older runtime, one that runs its own code and one with no key yet are
+    left as they are, and a pass that changes nothing writes nothing. A new default moves the
+    agents that follow and leaves one with its own value. An owner picks a helper or no helper
+    as the agent's own value, and `custom` false puts it back on the room's. With no helper
+    ticked the agents that follow use their own model."""
+    from kobo_api.kinds import KIND_CONNECTED
+
+    client, headers, session_factory, github, gateway = _helper_room(tmp_path, runtime="0.16.1")
+    cfg, clients = client.app.state.config, client.app.state.clients
+    with session_factory() as session:
+        new = lambda name, **more: Agent(
+            name=name, persona="helpful-generalist", model_id=SONNET, status=AgentStatus.READY,
+            repo_full_name=f"acme/agent-{name}", created_by="ops@example.com", built_runtime_image=f"{RUNTIME}:0.17.0", **more)
+        session.add_all([new("team-code", kind=KIND_CONNECTED), new("nokey"), new("own", helper_model=OPUS, helper_model_custom=True)])
+        session.commit()
+    room = lambda allowed, default=None: client.put(
+        "/api/admin/models/helper", json={"allowed": allowed, "default": default}, headers=headers).json()
+    put = lambda **body: client.put("/api/agents/clio/helper-model", json=body, headers=headers)
+    key = lambda: gateway.keys["agent:clio"][-1]["models"]
+    cloned = lambda: [call for call in github.calls if call.startswith("clone:")]
+
+    def rows():
+        with session_factory() as session:
+            return {a.name: (a.helper_model, a.helper_model_custom) for a in session.query(Agent)}
+
+    def sync():
+        with session_factory() as session:
+            return helper_model.sync(session, cfg, clients)
+
+    # The first tick is the default. Nothing is written: an older runtime, its own code, no key.
+    saved = room([HAIKU])
+    assert (saved["default"], saved["following"], saved["restarting"]) == (HAIKU, 1, ["nokey"])
+    assert (github.kept, cloned(), key()) == (0, [], ["claude-sonnet-4-5"])
+    assert rows() == {"clio": (None, False), "nokey": (None, False), "own": (OPUS, True), "team-code": (None, False)}
+
+    # Its runtime is new enough now: the pass writes the default, on the key first.
+    with session_factory() as session:
+        session.query(Agent).filter_by(name="clio").one().built_runtime_image = f"{RUNTIME}:0.17.0"
+        session.commit()
+    row = client.get("/api/agents/clio/helper-model", headers=headers).json()
+    assert (row["helper"], row["custom"], row["default"], row["in_force"]) == (None, False, HAIKU, False)
+    assert sync() == {"written": 1, "waiting": 1, "failed": 0}
+    assert (github.kept, cloned(), key()) == (1, ["clone:acme/agent-clio"], ["claude-sonnet-4-5", "claude-haiku-4-5"])
+    assert github.bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+    row = client.get("/api/agents/clio/helper-model", headers=headers).json()
+    assert (row["helper"], row["custom"], row["default"], row["in_force"]) == (HAIKU, False, HAIKU, True)
+    assert sync() == {"written": 0, "waiting": 1, "failed": 0}
+    assert (github.kept, len(cloned())) == (1, 1)
+
+    # A new default moves the agent that follows it and leaves the one with its own value.
+    assert room([HAIKU, SONNET], SONNET)["restarting"] == ["clio", "nokey"]
+    assert (github.bundle["memory"]["filter_model"], github.kept) == ("openai/claude-sonnet-4-5", 2)
+    assert (rows()["clio"], rows()["own"]) == ((SONNET, False), (OPUS, True))
+    with session_factory() as session:
+        assert [e.summary for e in session.query(AuditLog).filter_by(agent_name="clio", action="agent.helper_model")] == [
+            "The room set agent clio's helper model to Claude Haiku 4.5, the room's default",
+            "The room set agent clio's helper model to Claude Sonnet 4.5, the room's default"]
+
+    # Its owner picks: the agent's own value, which a new default leaves alone.
+    own = put(model=HAIKU)
+    assert (own.json()["helper"], own.json()["custom"], own.json()["restarting"]) == (HAIKU, True, True)
+    assert room([HAIKU, SONNET, OPUS], OPUS)["restarting"] == ["nokey"]
+    assert (rows()["clio"], github.bundle["memory"]["filter_model"]) == ((HAIKU, True), "openai/claude-haiku-4-5")
+
+    # No helper is a choice of its own too, and the pass leaves it.
+    none = put(model=None)
+    assert (none.json()["helper"], none.json()["custom"], none.json()["restarting"]) == (None, True, True)
+    assert sync()["written"] == 0 and "filter_model" not in github.bundle["memory"]
+
+    # Back on the room's: written at once.
+    assert put(custom=False, model=HAIKU).status_code == 422
+    back = put(custom=False)
+    assert (back.json()["helper"], back.json()["custom"], back.json()["in_force"], back.json()["restarting"]) == (OPUS, False, True, True)
+    assert (github.bundle["memory"]["filter_model"], "claude-opus-4-5" in key()) == ("openai/claude-opus-4-5", True)
+    assert put(custom=False).json()["restarting"] is False
+    with session_factory() as session:
+        assert [e.summary for e in session.query(AuditLog).filter_by(agent_name="clio", action="helper_model.set")] == [
+            "Set clio's helper model to Claude Haiku 4.5", "Took clio's helper model off: it uses its own model",
+            "Put clio back on the room's helper model"]
+
+    # With no helper ticked there is no default: the agents that follow use their own model.
+    emptied = room([])
+    assert (emptied["default"], emptied["restarting"]) == (None, ["clio"])
+    assert "filter_model" not in github.bundle["memory"] and rows()["clio"] == (None, False)
+    assert rows()["own"] == (OPUS, True)
+
+
+def test_the_rooms_default_helper_rides_the_commit_that_moves_an_agent_onto_a_newer_runtime(tmp_path):
+    """Wire shape: an agent that follows the room and moves onto a runtime new enough for a
+    helper takes the room's default in the commit that moves it, on its key first, so it
+    restarts once. One with its own value is moved and nothing else."""
+    client, headers, session_factory, github, gateway = _helper_room(tmp_path, runtime="0.16.1")
+    github.files["Dockerfile"] = f"FROM {RUNTIME}:0.16.1\n"
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": HAIKU}, headers=headers)
+    move = lambda: client.patch("/api/agents/clio/runtime", json={"runtime_image": f"{RUNTIME}:0.17.0"}, headers=headers)
+
+    assert move().status_code == 200
+    assert (github.kept, github.files["Dockerfile"].splitlines()[0]) == (1, f"FROM {RUNTIME}:0.17.0")
+    assert github.bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+    assert gateway.keys["agent:clio"][-1]["models"] == ["claude-sonnet-4-5", "claude-haiku-4-5"]
+    with session_factory() as session:
+        clio = session.query(Agent).filter_by(name="clio").one()
+        assert (clio.helper_model, clio.helper_model_custom) == (HAIKU, False)
+        assert helper_model.sync(session, client.app.state.config, client.app.state.clients)["written"] == 0
+        clio.built_runtime_image, clio.helper_model, clio.helper_model_custom = f"{RUNTIME}:0.16.1", None, True
+        session.commit()
+    github.files["Dockerfile"] = f"FROM {RUNTIME}:0.16.1\n"
+    before = github.bundle["memory"]
+    assert move().status_code == 200 and github.bundle["memory"] == before
 
 
 def test_a_model_the_room_only_grades_reads_as_its_own_name_and_a_helper_is_named_by_its_id_without_the_gateway(tmp_path):

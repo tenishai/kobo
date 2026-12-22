@@ -23,6 +23,7 @@
     name,
     label = "Model",
     none = undefined,
+    marked = undefined,
   }: {
     models: (CatalogModel & { withdrawn?: boolean })[];
     value: string;
@@ -31,9 +32,12 @@
     /** The radio group's name; one picker per form. */
     name: string;
     label?: string;
-    /** A first row that picks no model at all (its value is ""), named by
-     * this text: the helper model's "use the agent's own model". */
+    /** A last row that picks no model at all (its value is ""), named by
+     * this text: the helper model's "no helper". */
     none?: string;
+    /** The id of the model that is the room's default, which carries a
+     * "Room default" chip: the helper model's lists. */
+    marked?: string | null;
   } = $props();
 
   const ORDER = ["best", "balanced", "fast"];
@@ -59,12 +63,6 @@
 </script>
 
 <div class="models" role="radiogroup" aria-label={label}>
-  {#if none}
-    <label class="model-row">
-      <input type="radio" {name} value="" checked={value === ""} {disabled} onchange={() => onchange("")} />
-      <span class="model-row__text"><span class="model-row__name">{none}</span></span>
-    </label>
-  {/if}
   {#each offered as model (model.id)}
     {@const off = model.available === false}
     <label class="model-row" class:model-row--off={off} aria-disabled={off || undefined}>
@@ -81,6 +79,9 @@
         {#if model.provider_tag}
           <span class="model-row__tag">{model.provider_tag}</span>
         {/if}
+        {#if marked && model.id === marked}
+          <span class="model-row__tag model-row__tag--pick">Room default</span>
+        {/if}
         {#if model.withdrawn}
           <span class="model-row__reason">No longer offered as a helper</span>
         {:else if off && model.reason}
@@ -89,6 +90,12 @@
       </span>
     </label>
   {/each}
+  {#if none}
+    <label class="model-row">
+      <input type="radio" {name} value="" checked={value === ""} {disabled} onchange={() => onchange("")} />
+      <span class="model-row__text"><span class="model-row__name">{none}</span></span>
+    </label>
+  {/if}
 </div>
 
 <style>
@@ -155,6 +162,11 @@
     letter-spacing: 0.06em;
     line-height: 1.5;
     text-transform: uppercase;
+  }
+  /* The room's default: the same chip in ink, as Recommended is drawn. */
+  .model-row__tag--pick {
+    background: var(--accent-soft);
+    color: var(--ink);
   }
   .model-row__reason {
     color: var(--muted);

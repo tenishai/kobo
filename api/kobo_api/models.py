@@ -366,10 +366,17 @@ class Agent(Base):
     context_percent: Mapped[int | None] = mapped_column(Integer, nullable=True)
     context_written: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # The agent's helper model (`kobo_api.helper_model`): the catalogue id of
-    # the smaller model its owner chose for its small side tasks, as the room
-    # last wrote it into the agent's bundle. NULL is none: the agent uses its
-    # own model for those too, which is what every agent did before.
+    # the smaller model it uses for its small side tasks, as the room last
+    # wrote it into the agent's bundle. NULL is none: the agent uses its own
+    # model for those too. `helper_model_custom` False is every row until an
+    # owner says otherwise: the agent follows the room's default helper, and
+    # `helper_model` is what the room last wrote for it. True is its owner's
+    # own choice, and True with `helper_model` NULL is "no helper for this
+    # agent", whatever the room's default is.
     helper_model: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    helper_model_custom: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     steps: Mapped[list[AgentStep]] = relationship(
         back_populates="agent", order_by="AgentStep.id"
