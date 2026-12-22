@@ -743,6 +743,14 @@ def register(offers: Registry, app: Any) -> None:
         `repositories_required` (GitHub: needs picked repositories) or
         `available`. Ask only for rows that are `available` or `included`.
 
+        Each connected account also carries `approved_changes`, the write
+        access it holds for exactly what it is for (`said`, `approved_by`,
+        `approved_at`, `term`, `flags`, and the `grant_id` that
+        `kobo_remove_access` takes), and `pending_changes`, the ones that
+        wait for a reviewer. A permission marked `shape` is such a change
+        and is never asked for by name: start with
+        `kobo_list_write_options`.
+
         `github` is its repository set, when you may read it: `selected` is
         the set in force, `waiting` a pick held for review, `total` how many
         repositories the room's GitHub connection can see. Pass

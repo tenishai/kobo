@@ -12,7 +12,8 @@ import { fireEvent, screen, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PermissionsPanel from "./PermissionsPanel.svelte";
-import { AWS, AWS_ALL, AWS_SERVICE_READS, DATADOG, DATADOG_ALL, GCP, GITHUB, MCP_SERVER, answer, awsArea, connectionAccess, grant, request, withBlocks, type AccessAnswer } from "../test-utils/accessFixtures";
+import { AWS, AWS_ALL, AWS_SERVICE_READS, DATADOG, DATADOG_ALL, FILES_WRITE, GCP, GITHUB, GWORKSPACE, MCP_SERVER, SHEET_WRITE, answer, awsArea, connectionAccess, grant, request, scopedGrant, scopedRequest, withBlocks, type AccessAnswer } from "../test-utils/accessFixtures";
+import { whenDate } from "../lib/time";
 import { renderWithClient } from "../test-utils/render";
 
 type Call = { method: string; url: string; body: unknown };
@@ -443,5 +444,72 @@ describe("Access as levels: an earlier permission service", () => {
     await fireEvent.click(screen.getByRole("button", { name: /Order Desk/ }));
     expect(screen.getByLabelText("Find a permission")).not.toBeNull();
     expect(screen.getByLabelText(/Use its read tools/)).not.toBeNull();
+  });
+});
+
+describe("Write access held for exactly what it is for", () => {
+  const WIDE = scopedRequest(31, {
+    said: "Change cells of any sheet in every spreadsheet the agent can edit", days: 30,
+    flags: [{ dimension: "spreadsheet", sentence: "no spreadsheet named: this request is for every spreadsheet the agent can edit" }],
+  });
+  const HELD = {
+    vendors: [GWORKSPACE],
+    grants: [
+      grant(20, "gworkspace", "gworkspace_files_read"),
+      scopedGrant(21, { granted_by: "reviewer@example.com", created_at: "2026-12-10T10:00:00Z", expires_at: "2027-03-10T10:00:00Z", days: 90 }),
+      grant(22, "gworkspace", FILES_WRITE, { tier: "mutate", granted_by: "reviewer@example.com", created_at: "2026-11-02T10:00:00Z", expires_at: "2027-01-10T09:00:00Z" }),
+    ],
+    pending: [WIDE],
+  };
+  const lines = () => [...document.querySelectorAll(".changes__row")].map((row) => [
+    row.querySelector(".changes__said")?.textContent, row.querySelector(".changes__meta")?.textContent,
+  ]);
+
+  it("lists approved and waiting changes in the service's words, and offers no tick for one", async () => {
+    room(HELD);
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await fireEvent.click(await screen.findByRole("button", { name: /Google Workspace/ }));
+
+    const section = within(screen.getByRole("region", { name: "Approved changes" }));
+    expect(lines()).toEqual([
+      ["Change cells of Totals!A1:D50 in Budget 2027",
+       `Approved by reviewer@example.com, ${whenDate("2026-12-10T10:00:00Z")}. Ends ${whenDate("2027-03-10T10:00:00Z")}.`],
+      // Granted whole before changes were asked for this way: said so, never widened, still revocable.
+      ["Approved before scoped changes: Change shared files",
+       `Approved by reviewer@example.com, ${whenDate("2026-11-02T10:00:00Z")}. Ends ${whenDate("2027-01-10T09:00:00Z")}.`],
+      ["Change cells of any sheet in every spreadsheet the agent can edit",
+       `Waiting for review. Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}. 30 days. Wider than suggested: no spreadsheet named.`],
+    ]);
+    expect(section.getAllByRole("button", { name: "Revoke now" })).toHaveLength(2);
+    expect(section.getByText("Changes are requested through an assistant connected to this room.", { exact: false })).not.toBeNull();
+    expect(section.getByRole("link", { name: "Connect your assistant" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
+
+    // The table keeps the read permission alone: no change and no request for one is a row of it.
+    const table = within(screen.getByRole("table"));
+    expect(table.getAllByRole("row")).toHaveLength(2);
+    expect(table.getByText("Read shared files")).not.toBeNull();
+    // Nothing to tick for write access: the one box is the read permission, and there is no Write access block.
+    expect(screen.getAllByRole("checkbox").map((b) => document.getElementById(b.getAttribute("aria-labelledby") ?? "")?.textContent)).toEqual(["Read shared files"]);
+    expect(screen.queryByRole("group", { name: "Write access" })).toBeNull();
+    expect(screen.queryByText("Change cells in a Sheet")).toBeNull();
+    expect(screen.queryByText(SHEET_WRITE)).toBeNull();
+  });
+
+  it("revokes a change through the route every grant is removed by", async () => {
+    const { calls } = room(HELD);
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await fireEvent.click(await screen.findByRole("button", { name: /Google Workspace/ }));
+    await fireEvent.click(within(screen.getByRole("region", { name: "Approved changes" })).getAllByRole("button", { name: "Revoke now" })[1]);
+    await vi.waitFor(() => expect(lines()).toHaveLength(2));
+    expect(sent(calls)).toEqual([{ remove: 22 }]);
+  });
+
+  it("says where a change is asked for at a vendor that takes one, and nothing at a vendor that takes none", async () => {
+    room({ vendors: [GWORKSPACE, DATADOG] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await fireEvent.click(await screen.findByRole("button", { name: /Google Workspace/ }));
+    expect(within(screen.getByRole("region", { name: "Approved changes" })).getByText("None.")).not.toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: /Datadog/ }));
+    expect(screen.queryByRole("region", { name: "Approved changes" })).toBeNull();
   });
 });

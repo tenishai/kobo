@@ -10,7 +10,7 @@
 // double of that one function, rule for rule, so a component test can hold
 // a request and a removal and answer the next read the way the room would;
 // AccessLevels.test.ts pins it to the same case the API's own test pins.
-import type { AccessAccount, AccessGrant, AccessPermission, AccessRead, AccessRequest, AccessRow, AccessVendor } from "../lib/api";
+import type { AccessAccount, AccessGrant, AccessPermission, AccessRead, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange } from "../lib/api";
 
 function account(id: string, name: string, ceiling: string[], more: Partial<AccessAccount> = {}): AccessAccount {
   return { id, name, connected: true, ceiling, organization: null, account_id: null, repositories: [], has_repo_set: false, ...more };
@@ -204,14 +204,97 @@ export function answer(more: Partial<AccessAnswer> = {}): AccessAnswer {
   };
 }
 
+/** Google Workspace as a permission service with scoped changes lists it:
+ * the read level, the write permission that is no longer offered, and the
+ * one change that is requested for exactly what it is for. */
+export const SHEET_WRITE = "gworkspace_sheet_write";
+export const FILES_WRITE = "gworkspace_files_write";
+export const BUDGET = "1BudgetBudgetBudgetBudgetBudgetBudget0001";
+export const FORECAST = "1ForecastForecastForecastForecastForecast01";
+export const GWORKSPACE: AccessVendor = {
+  id: "gworkspace",
+  kind: "service",
+  label: "Google Workspace",
+  connected: true,
+  account_noun: null,
+  organizations: [],
+  accounts: [account("gworkspace", "Google Workspace", ["gworkspace_files_read", FILES_WRITE, SHEET_WRITE])],
+  groups: [{ name: "Files", permissions: [
+    read("gworkspace_files_read", "Read shared files", "Read the Drive files, Docs, Sheets and Slides shared with the agent", { hidden: false }),
+    { name: FILES_WRITE, tier: "mutate", label: "Change shared files", description: "Edit the Docs, Sheets and Slides shared with the agent as an editor", tool: true, hidden: true },
+    { name: SHEET_WRITE, tier: "mutate", label: "Change cells in a Sheet", description: "Write values into the cells of the Google Sheets a request names", tool: true, hidden: false, shape: true },
+  ] }],
+  tiers: [],
+};
+
+const NOT_OPENED = [
+  "Any other spreadsheet, and any Doc, Slides file or other file.",
+  "Deleting, renaming, moving or sharing a spreadsheet, or changing who can open it.",
+];
+/** A request for write access as the permission service lists it: cells of
+ * one range in two spreadsheets, no end date, nothing flagged. */
+export function scopedRequest(id: number, more: Partial<AccessRequest> = {}): AccessRequest {
+  return request(id, "gworkspace", [SHEET_WRITE], {
+    kind: "scoped", tiers: { mutate: 1 }, shape: SHEET_WRITE,
+    note: "Ledger posts the weekly numbers into the budget.",
+    said: "Change cells of Totals!A1:D50 in Budget 2027 and Forecast",
+    scope: { where: { spreadsheet: [BUDGET, FORECAST], range: ["Totals!A1:D50"] }, labels: { spreadsheet: { [BUDGET]: "Budget 2027", [FORECAST]: "Forecast" } }, widened_because: null, days: null },
+    opens: [BUDGET, FORECAST].map((sheet) => ({
+      service: "sheets", method: "PUT", path: `spreadsheets/${sheet}/values/{text}`, text: ["Totals!A1:D50"],
+      about: "Write values into a range of a sheet, replacing what is there. The range goes in text, in A1 form.",
+    })),
+    does_not_open: NOT_OPENED, flags: [], days: null, term: "no end date",
+    dimensions: [
+      { name: "spreadsheet", about: "The Google Sheets the agent may change, by id.", values: "listed", when_absent: "every spreadsheet the agent can edit", example: BUDGET },
+      { name: "range", about: "The cells the agent may change.", values: "pattern", when_absent: "any sheet", example: "Sheet1!A1:D50" },
+    ],
+    ...more,
+  });
+}
+/** The grant an approved request becomes. */
+export function scopedGrant(id: number, more: Partial<AccessGrant> = {}): AccessGrant {
+  return grant(id, "gworkspace", SHEET_WRITE, {
+    tier: "mutate", kind: "scoped", shape: SHEET_WRITE, said: "Change cells of Totals!A1:D50 in Budget 2027",
+    flags: [], days: null, term: "no end date", requested_by: "owner@example.com", reason: "Ledger posts the weekly numbers.", ...more,
+  });
+}
+
+/** The double of `bab.scoped_changes`: the changes one connection carries. */
+export function scopedChanges(
+  vendor: AccessVendor, acct: AccessAccount, grants: AccessGrant[], pending: AccessRequest[],
+): { approved_changes: ApprovedChange[]; pending_changes: PendingChange[] } {
+  const byName = new Map(vendor.groups.flatMap((g) => g.permissions).map((p) => [p.name, p]));
+  const approved: ApprovedChange[] = [];
+  for (const g of grants) {
+    if (g.integration !== acct.id || g.state === "expired") continue;
+    const row = byName.get(g.permission);
+    const named = row?.label ?? g.permission;
+    const base = { grant_id: g.id, approved_by: g.granted_by, approved_at: g.created_at, expires_at: g.expires_at };
+    if (g.kind === "scoped") {
+      approved.push({ ...base, said: g.said || named, shape: g.shape ?? g.permission, term: g.term ?? "no end date", days: g.days ?? null, flags: g.flags ?? [], legacy: false });
+    } else if (row?.hidden && row.tier !== "read") {
+      approved.push({ ...base, said: `Approved before scoped changes: ${named}`, shape: null, term: g.expires_at ? `until ${g.expires_at}` : "no end date", days: null, flags: [], legacy: true });
+    }
+  }
+  const waiting: PendingChange[] = pending
+    .filter((r) => r.integration === acct.id && r.kind === "scoped")
+    .map((r) => ({
+      request_id: r.id, said: r.said ?? r.permissions[0], shape: r.shape ?? r.permissions[0], requested_by: r.requested_by,
+      requested_at: r.created_at, term: r.term ?? "no end date", days: r.days ?? null, flags: r.flags ?? [],
+    }));
+  return { approved_changes: approved, pending_changes: waiting };
+}
+
 /** The double of `bab.connection_access`: one connection's two blocks, or
  * null for a vendor they do not fit. */
 export function connectionAccess(
   vendor: AccessVendor, acct: AccessAccount, grants: AccessGrant[], pending: AccessRequest[],
 ): { read: AccessRead; write: AccessRow[] } | null {
   const every = vendor.groups.flatMap((g) => g.permissions);
-  const hidden = every.filter((p) => p.hidden);
-  const shown = every.filter((p) => !p.hidden);
+  // A write permission no longer offered is an approved change, not a read row;
+  // a change that is requested for a scope is never a row at all.
+  const hidden = every.filter((p) => p.hidden && p.tier === "read");
+  const shown = every.filter((p) => !p.hidden && !p.shape);
   const full = shown.find((p) => p.level === "all") ?? null;
   const areas = shown.filter((p) => p.level === "area");
   const plain = shown.filter((p) => p.level !== "all" && p.level !== "area");
@@ -270,16 +353,18 @@ export function connectionAccess(
   };
 }
 
-/** The answer as the room sends it: the blocks on every connected account,
- * when any permission in the answer carries a level field. */
+/** The answer as the room sends it: on every connected account the changes
+ * it carries, and the blocks when any permission in the answer carries a
+ * level field. */
 export function withBlocks(a: AccessAnswer): AccessAnswer {
   const known = a.vendors.some((v) => v.groups.some((g) => g.permissions.some((p) => Boolean(p.level) || p.hidden !== undefined)));
-  if (!known) return a;
   return {
     ...a,
     vendors: a.vendors.map((v) => ({
       ...v,
-      accounts: v.accounts.map((acct) => ({ ...acct, ...(acct.connected ? (connectionAccess(v, acct, a.grants, a.pending) ?? {}) : {}) })),
+      accounts: v.accounts.map((acct) => (acct.connected
+        ? { ...acct, ...(known ? (connectionAccess(v, acct, a.grants, a.pending) ?? {}) : {}), ...scopedChanges(v, acct, a.grants, a.pending) }
+        : acct)),
     })),
   };
 }

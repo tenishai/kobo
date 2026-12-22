@@ -11,10 +11,16 @@
   // that it asks for every read permission. The names come from the room's
   // permission tree; when that cannot be read, a level shows by its id like
   // any other permission.
+  //
+  // A request for write access (kind `scoped`) is one change for exactly
+  // what it is for. It is not a row of the table and is never part of a
+  // tick-all: each is read and decided by itself (ScopedRequest), approved
+  // as filed or narrowed first, or denied with a reason.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import Modal from "../Modal.svelte";
+  import ScopedRequest from "./ScopedRequest.svelte";
   import { listed, permissionName } from "../../lib/accessLevels";
-  import { errorMessage, type AccessRequest } from "../../lib/api";
+  import { errorMessage, type AccessNarrowing, type AccessRequest } from "../../lib/api";
   import { serverDate, when } from "../../lib/time";
   import { toast } from "../../lib/toast.svelte";
   import { accessLeasesQuery, accessPickerQuery, accessRequestsQuery, decideAccessMutation, syncAccessMutation } from "../../lib/queries";
@@ -29,11 +35,17 @@
   const sync = createMutation(() => (syncAccessMutation(queryClient)));
 
   let ticked = $state<number[]>([]);
-  let denying = $state(false);
+  /** The requests the reason dialog is open for: the ticked rows, or one change. */
+  let denyIds = $state<number[] | null>(null);
   let reason = $state("");
 
-  const rows = $derived(requests.data ?? []);
+  const SCOPED = "scoped";
+  const every = $derived(requests.data ?? []);
+  /** Requests for write access, each decided by itself. */
+  const changes = $derived(every.filter((r) => r.kind === SCOPED));
+  const rows = $derived(every.filter((r) => r.kind !== SCOPED));
   const pendingIds = $derived(rows.filter((r) => r.status === "pending").map((r) => r.id));
+  const waiting = $derived(every.filter((r) => r.status === "pending").length);
 
   function toggle(id: number): void {
     ticked = ticked.includes(id) ? ticked.filter((x) => x !== id) : [...ticked, id];
@@ -65,17 +77,32 @@
 
   function deny(event: SubmitEvent): void {
     event.preventDefault();
-    const ids = [...ticked];
+    const ids = [...(denyIds ?? [])];
     decide.mutate(
       { ids, verdict: "deny", reason: reason.trim() },
       {
         onSuccess: () => {
           toast.success(`${ids.length} denied`, "The owners see the reason on the agent's Permissions section.");
-          ticked = [];
-          denying = false;
+          ticked = ticked.filter((id) => !ids.includes(id));
+          denyIds = null;
           reason = "";
         },
         onError: (err: unknown) => toast.error("Could not deny", errorMessage(err, "Try again.")),
+      },
+    );
+  }
+
+  /** One press for one change: as filed, or with what the reviewer changed. */
+  function approveChange(r: AccessRequest, narrowing: AccessNarrowing | undefined): void {
+    decide.mutate(
+      { ids: [r.id], verdict: "approve", narrowing },
+      {
+        onSuccess: (results) => {
+          if (results[0]?.status === "approved") toast.success("Approved", `${r.agent} may make this change on ${connection(r.integration)} now.`);
+          else toast.error("Not approved", results[0]?.reason ?? "The request was no longer waiting.");
+        },
+        // The permission service's own sentence: a value that was not asked for, days out of range.
+        onError: (err: unknown) => toast.error("Could not approve", errorMessage(err, "Try again.")),
       },
     );
   }
@@ -129,7 +156,7 @@
   <div class="review__head">
     <div class="page__header">
       <h2 id="review-heading" class="page__title">Review</h2>
-      <p class="page__lead">Permissions and repositories agents' owners asked for. Approve and the agent may borrow a credential for them; deny with a reason.</p>
+      <p class="page__lead">Permissions, repositories and changes agents' owners asked for. Approve and the agent may borrow a credential for them; deny with a reason.</p>
     </div>
     <!-- A page-level action, so it sits with the title, not with the list. -->
     <button type="button" class="btn review__sync" disabled={sync.isPending} onclick={handleSync} title="Tell the permission service which agents exist now">
@@ -169,7 +196,7 @@
     <div class="review__bar">
       <div class="review__tabs" role="tablist" aria-label="Show">
         <button type="button" role="tab" class="review__tab" aria-selected={scope === "pending"} onclick={() => (scope = "pending")}>
-          Waiting <span class="review__count">{pendingIds.length}</span>
+          Waiting <span class="review__count">{waiting}</span>
         </button>
         <button type="button" role="tab" class="review__tab" aria-selected={scope === "all"} onclick={() => (scope = "all")}>
           Everything
@@ -178,18 +205,34 @@
       {#if ticked.length > 0}
         <div class="review__selection" role="group" aria-label="Decide the selected requests">
           <span class="review__selected">{ticked.length} selected</span>
-          <button type="button" class="btn btn--danger" disabled={decide.isPending} onclick={() => (denying = true)}>Deny</button>
+          <button type="button" class="btn btn--danger" disabled={decide.isPending} onclick={() => (denyIds = [...ticked])}>Deny</button>
           <button type="button" class="btn btn--primary" disabled={decide.isPending} onclick={approve}>Approve</button>
         </div>
       {/if}
     </div>
-    {#if rows.length === 0}
+    {#if changes.length > 0}
+      <!-- Write access: one change a request, read and decided by itself. -->
+      <section class="review__changes" aria-labelledby="review-changes">
+        <h3 id="review-changes" class="panel__subheading">Write access</h3>
+        {#each changes as r (r.id)}
+          <ScopedRequest
+            request={r}
+            connection={connection(r.integration)}
+            busy={decide.isPending}
+            onapprove={(narrowing) => approveChange(r, narrowing)}
+            ondeny={() => (denyIds = [r.id])}
+          />
+        {/each}
+      </section>
+    {/if}
+    {#if every.length === 0}
       <div class="review__empty">
         <SealCheck size={28} aria-hidden="true" />
         <p class="review__empty-title">{scope === "pending" ? "Nothing waiting" : "No requests yet"}</p>
         <p class="review__empty-text">When an agent's owner asks for a permission, it shows up here for a decision.</p>
       </div>
-    {:else}
+    {:else if rows.length > 0}
+      {#if changes.length > 0}<h3 class="panel__subheading">Permissions and repositories</h3>{/if}
       <div class="table-card"><table class="panel__table">
         <thead><tr>
           <th><input type="checkbox" aria-label="Select all waiting" checked={pendingIds.length > 0 && ticked.length === pendingIds.length} disabled={pendingIds.length === 0} onchange={toggleAll} /></th>
@@ -257,7 +300,7 @@
   {/if}
 </section>
 
-<Modal open={denying} title={`Deny ${ticked.length} request${ticked.length === 1 ? "" : "s"}`} onclose={() => (denying = false)}>
+<Modal open={denyIds !== null} title={`Deny ${denyIds?.length ?? 0} request${denyIds?.length === 1 ? "" : "s"}`} onclose={() => (denyIds = null)}>
   <form id="deny-form" class="form" onsubmit={deny}>
     <label class="field">
       <span>Reason (the owner reads this)</span>
@@ -265,7 +308,7 @@
     </label>
   </form>
   {#snippet footer()}
-    <button type="button" class="btn" onclick={() => (denying = false)}>Cancel</button>
+    <button type="button" class="btn" onclick={() => (denyIds = null)}>Cancel</button>
     <button type="submit" form="deny-form" class="btn btn--primary" disabled={decide.isPending || reason.trim() === ""}>Deny</button>
   {/snippet}
 </Modal>
@@ -356,6 +399,13 @@
     margin-right: var(--space-xs);
     color: var(--muted);
     font-size: 0.85rem;
+  }
+
+  .review__changes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    margin-top: var(--space-sm);
   }
 
   .review__empty {

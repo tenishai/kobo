@@ -26,6 +26,16 @@
   // permission service without levels, keeps the searchable list below,
   // unchanged.
   //
+  // Write access that is held for exactly what it is for is not a row to
+  // tick. Under each vendor, "Approved changes" lists what the agent holds
+  // that way, one line each in the permission service's own words, with who
+  // approved it, when, how long it lasts and Revoke; a request still with
+  // the reviewers reads "Waiting for review". A write permission granted
+  // whole before changes were asked for this way is listed there too. The
+  // room sends both lists on each connection (`approved_changes`,
+  // `pending_changes`); nothing is asked for from this page, and one
+  // sentence says where it is.
+  //
   // GitHub is the one vendor with a step of its own. An agent reaches
   // GitHub through its own repository set (one set per agent, written here
   // and replaced here), so opening GitHub lists repositories first; Save
@@ -36,10 +46,10 @@
   // for what was typed, the way the connect-a-repo field works.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { permissionName } from "../lib/accessLevels";
-  import { errorMessage, type AccessAccount, type AccessFailure, type AccessGrant, type AccessPermission, type AccessRequest, type AccessVendor, type GithubRepository } from "../lib/api";
+  import { errorMessage, type AccessAccount, type AccessFailure, type AccessFlag, type AccessGrant, type AccessPermission, type AccessRequest, type AccessVendor, type ApprovedChange, type GithubRepository, type PendingChange } from "../lib/api";
   import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, requestAgentAccessMutation, revokeAgentAccessMutation, whoamiQuery } from "../lib/queries";
   import { clearHashQuery, formatHash, hashQuery } from "../lib/router.svelte";
-  import { serverDate } from "../lib/time";
+  import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import AccessLevels from "./AccessLevels.svelte";
   import SlackVendor from "./SlackVendor.svelte";
@@ -55,6 +65,11 @@
   /** A request of this kind is an owner's pick on a repository set the agent
    * already holds a level on: it adds repositories, it asks for no level. */
   const REPOSITORIES = "repositories";
+  /** A request of this kind is for write access, for exactly what it is for.
+   * It is listed under Approved changes, never in the table of permissions. */
+  const SCOPED = "scoped";
+  /** The guide section that says how a person's assistant connects. */
+  const ASSISTANT_SECTION = "from-your-own-assistant";
   /** How many repository matches the picker draws at once. */
   const REPO_SHOWN = 40;
   /** The two rows that are not permission vendors. */
@@ -196,14 +211,64 @@
   function pendingAt(v: AccessVendor): AccessRequest[] {
     return pending.filter((r) => vendorOf.get(r.integration) === v.id);
   }
+  /** The waiting rows a vendor's table draws: every request but the ones for
+   * write access, which Approved changes lists. */
+  function tablePending(v: AccessVendor): AccessRequest[] {
+    return pendingAt(v).filter((r) => r.kind !== SCOPED);
+  }
+  /** The grants the Read access block counts in one line for someone who can
+   * ask: the read permissions no longer offered. */
+  function foldedRead(v: AccessVendor, canAsk: boolean): Set<number> {
+    return new Set(canAsk ? v.accounts.flatMap((a) => (a.read?.individual ?? []).map((i) => i.grant_id)) : []);
+  }
   /** The held rows a vendor's table draws. For someone who can ask, the
    * permissions no longer offered are left to the Read access block, which
-   * counts them in one line; a reader has no picker and sees every row. */
+   * counts them in one line; a reader has no picker and sees every row.
+   * What Approved changes lists is never a row here. */
   function tableGrants(v: AccessVendor, canAsk: boolean): AccessGrant[] {
+    const elsewhere = new Set([...foldedRead(v, canAsk), ...changesAt(v).approved.map((c) => c.grant_id)]);
     const rows = grantsAt(v);
-    if (!canAsk) return rows;
-    const folded = new Set(v.accounts.flatMap((a) => (a.read?.individual ?? []).map((i) => i.grant_id)));
-    return folded.size > 0 ? rows.filter((g) => !folded.has(g.id)) : rows;
+    return elsewhere.size > 0 ? rows.filter((g) => !elsewhere.has(g.id)) : rows;
+  }
+
+  // --- Approved changes -------------------------------------------------------
+  type Approved = ApprovedChange & { where: string };
+  type Waiting = PendingChange & { where: string };
+  /** A vendor's changes, each with the connection it is on. */
+  function changesAt(v: AccessVendor): { approved: Approved[]; pending: Waiting[] } {
+    return {
+      approved: v.accounts.flatMap((a) => (a.approved_changes ?? []).map((c) => ({ ...c, where: a.name }))),
+      pending: v.accounts.flatMap((a) => (a.pending_changes ?? []).map((c) => ({ ...c, where: a.name }))),
+    };
+  }
+  /** Whether write access is asked for at this vendor one change at a time:
+   * its catalogue carries such a change, or the agent already holds one. */
+  function takesChanges(v: AccessVendor): boolean {
+    const held = changesAt(v);
+    return held.approved.length > 0 || held.pending.length > 0 || v.groups.some((g) => g.permissions.some((p) => p.shape));
+  }
+  /** What is wider than suggested, in a few words: the part of each flag's
+   * sentence in front of its colon. */
+  function wider(flags: AccessFlag[]): string {
+    const words = flags.map((f) => f.sentence.split(":")[0].trim()).filter(Boolean);
+    return words.length > 0 ? ` Wider than suggested: ${words.join("; ")}.` : "";
+  }
+  function approvedLine(c: Approved): string {
+    const by = c.approved_by ? `Approved by ${c.approved_by}` : "Approved";
+    const on = c.approved_at ? `, ${whenDate(c.approved_at)}` : "";
+    const ends = c.expires_at ? `Ends ${whenDate(c.expires_at)}` : "No end date";
+    return `${by}${on}. ${ends}.${wider(c.flags)}`;
+  }
+  function waitingLine(c: Waiting): string {
+    const by = c.requested_by ? ` Asked by ${c.requested_by}${c.requested_at ? `, ${whenDate(c.requested_at)}` : ""}.` : "";
+    const term = c.days ? `${c.days} day${c.days === 1 ? "" : "s"}` : "No end date";
+    return `Waiting for review.${by} ${term}.${wider(c.flags)}`;
+  }
+  function revokeChange(c: Approved): void {
+    revoke.mutate(c.grant_id, {
+      onSuccess: () => toast.success("Revoked", `${agentName} no longer holds this on ${c.where}; open sessions end within the hour.`),
+      onError: (err: unknown) => toast.error("Could not revoke", errorMessage(err, "Try again.")),
+    });
   }
   /** Grants and requests naming an account no vendor claims any more: shown
    * at the end rather than lost. */
@@ -316,8 +381,10 @@
         name: g.name,
         permissions: g.permissions.filter(
           (p) =>
-            // A permission no longer offered is not a row to ask for.
+            // A permission no longer offered is not a row to ask for, and neither
+            // is a change that is requested for exactly what it is for.
             !p.hidden &&
+            !p.shape &&
             (!q ||
               p.name.includes(q) ||
               (p.label ?? "").toLowerCase().includes(q) ||
@@ -703,7 +770,48 @@
           </p>
         {/if}
         {@const held = tableGrants(v, canAsk)}
-        {@render heldTable(held, pendingAt(v), canRevoke, grantsAt(v).length - held.length)}
+        {@const asked = tablePending(v)}
+        {@const changes = changesAt(v)}
+        {@const folded = foldedRead(v, canAsk).size}
+        <!-- With nothing but changes held, the table has nothing to say. -->
+        {#if held.length > 0 || asked.length > 0 || folded > 0 || changes.approved.length + changes.pending.length === 0}
+          {@render heldTable(held, asked, canRevoke, folded)}
+        {/if}
+
+        {#if takesChanges(v)}
+          <section class="changes" aria-labelledby="changes-{v.id}">
+            <h4 class="changes__title" id="changes-{v.id}">Approved changes</h4>
+            {#if changes.approved.length + changes.pending.length === 0}
+              <p class="changes__none">None.</p>
+            {:else}
+              <ul class="changes__list">
+                {#each changes.approved as c (c.grant_id)}
+                  <li class="changes__row">
+                    <span class="changes__text">
+                      <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                      <span class="changes__meta">{approvedLine(c)}</span>
+                    </span>
+                    {#if canRevoke}
+                      <button type="button" class="btn btn--quiet btn--danger" disabled={frozen || revoke.isPending} onclick={() => revokeChange(c)}>Revoke now</button>
+                    {/if}
+                  </li>
+                {/each}
+                {#each changes.pending as c (c.request_id)}
+                  <li class="changes__row">
+                    <span class="changes__text">
+                      <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                      <span class="changes__meta">{waitingLine(c)}</span>
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            <p class="changes__how">
+              Changes are requested through an assistant connected to this room.
+              <a href={formatHash({ page: "getting-started", section: ASSISTANT_SECTION })}>Connect your assistant</a>
+            </p>
+          </section>
+        {/if}
 
         {#if open && vendor && canAsk}
           <div class="vendor__picker">
@@ -907,6 +1015,16 @@
   .vendor__table tbody tr:last-child td { border-bottom: none; }
   .vendor__waiting td { color: var(--ink); }
   .vendor__picker { display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-md); border-top: 1px solid var(--border); }
+  .changes { display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-md); border-top: 1px solid var(--border); }
+  .changes__title { margin: 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; }
+  .changes__none { margin: 0; color: var(--ink); font-size: 0.9rem; }
+  .changes__list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .changes__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--space-md); padding: var(--space-xs) 0; border-bottom: 1px solid var(--border); }
+  .changes__row:last-child { border-bottom: 0; }
+  .changes__text { display: flex; min-width: 0; flex-direction: column; gap: 0.15rem; }
+  .changes__said { color: var(--ink); font-size: 0.9rem; font-weight: 600; overflow-wrap: anywhere; }
+  .changes__meta { color: var(--ink); font-size: 0.85rem; line-height: 1.45; }
+  .changes__how { margin: 0; color: var(--ink); font-size: 0.85rem; line-height: 1.5; }
   .vendor__table { margin-bottom: 0; }
   .vendor__copy { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.5; }
   .vendor__saved { margin: 0; color: var(--ok); font-size: 0.85rem; font-weight: 500; }

@@ -2267,7 +2267,9 @@ def register(offers: Registry, app: Any) -> None:
         stands for the read permissions in its `covers`. Ask for the level
         rather than the permissions under it. A write permission is never
         part of a level and is named by itself. Do not name a permission
-        marked `hidden`: it is no longer offered.
+        marked `hidden`: it is no longer offered. One marked `shape` is
+        refused here: it is asked for with `kobo_list_write_options`, then
+        `kobo_request_write_access`.
 
         Nothing is granted by asking. The request waits for a reviewer in
         Admin, Review, and the agent can use the permission only once it is

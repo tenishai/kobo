@@ -139,8 +139,11 @@ from kobo_api.avatars import (
 )
 from kobo_api.bab import A2A_ASK as BAB_A2A_ASK
 from kobo_api.bab import AGENTS_VENDOR as BAB_AGENTS_VENDOR
+from kobo_api.bab import KEEP as BAB_KEEP
 from kobo_api.bab import ROOM_ACTOR as BAB_ROOM_ACTOR
+from kobo_api.bab import SCOPED_KIND as BAB_SCOPED_KIND
 from kobo_api.bab import TOOL_CALLED as BAB_TOOL_CALLED
+from kobo_api.bab import ServiceRefused as BabRefused
 from kobo_api.bab import active_leases as bab_active_leases
 from kobo_api.bab import actor_for as bab_actor_for
 from kobo_api.bab import agent_access_summary as bab_agent_access_summary
@@ -149,6 +152,7 @@ from kobo_api.bab import build_bab
 from kobo_api.bab import child_every as github_access_child_every
 from kobo_api.bab import child_repositories as github_access_child_repositories
 from kobo_api.bab import ensure_agent_integrations as bab_ensure_agent_integrations
+from kobo_api.bab import flag_words as bab_flag_words
 from kobo_api.bab import last_failures as bab_last_failures
 from kobo_api.bab import levels_known as bab_levels_known
 from kobo_api.bab import picker as bab_picker
@@ -156,6 +160,7 @@ from kobo_api.bab import push_reviewers as bab_push_reviewers
 from kobo_api.bab import push_topology as bab_push_topology
 from kobo_api.bab import since_days as bab_since_days
 from kobo_api.bab import with_access_blocks as bab_with_access_blocks
+from kobo_api.bab import write_shapes as bab_write_shapes
 from kobo_api.bundle_publish import RegistryPublisher
 from kobo_api.catalog import RESERVED_NAMES, validate_name
 from kobo_api.clients import (
@@ -4126,11 +4131,38 @@ class GitHubRepositoriesBody(BaseModel):
 
 
 class AccessDecideBody(BaseModel):
-    """A reviewer deciding requests in bulk (Review pane)."""
+    """A reviewer deciding requests in bulk (Review pane). The approval of one
+    scoped request may narrow it: `scope` is the request's own with values
+    taken away, or with values for a dimension it left open, and `days` sets
+    how long the grant lasts (null clears the end that was asked for; left
+    out, the request's own stands)."""
 
     ids: list[int] = Field(min_length=1, max_length=500)
     verdict: Literal["approve", "deny"]
     reason: str | None = Field(default=None, max_length=2000)
+    scope: dict[str, list[str] | str] | None = None
+    days: int | None = None
+
+
+# What an assistant is told about how long an approved change lasts, and where a filed one waits.
+WRITE_TERM = ("No end date unless the request gives `days` (1 to 365). A reviewer may set, change or clear it "
+              "when approving.")
+WRITE_WAITS = ("It waits for a reviewer under Admin, Review. Nothing is granted until a person there approves it; "
+               "they may narrow it, set how long it lasts, or deny it with a reason.")
+
+
+class WriteRequestBody(BaseModel):
+    """One change an agent would be allowed outside the room, with what it is
+    for: the body of the check and of the request (the scoped write routes).
+    What `scope` and `days` may say is the permission service's to judge, so
+    its own sentence reaches the person asking."""
+
+    connection: str = Field(min_length=1, max_length=64)
+    shape: str = Field(min_length=1, max_length=100)
+    scope: dict[str, list[str] | str] = Field(default_factory=dict)
+    reason: str = Field(default="", max_length=2000)
+    days: int | None = None
+    widened_because: str | None = Field(default=None, max_length=2000)
 
 
 def _bab_boot_push(app: FastAPI) -> None:
@@ -5662,6 +5694,19 @@ def create_app(
                     status_code=422,
                 )
             bab_ensure_agent_integrations(bab, [target], actor)
+        else:
+            # A change that is asked for with a scope is never asked for whole, and never
+            # from this route: the permission service refuses it too, in its own words.
+            try:
+                shapes = bab_write_shapes(bab, payload.integration, actor)
+            except ClientError:
+                shapes = {}
+            scoped = next((shapes[p] for p in permissions if p in shapes), None)
+            if scoped is not None:
+                return JSONResponse({"error": (
+                    f"{scoped.get('label') or scoped['name']} is a change that is requested for exactly what it is "
+                    "for, through an assistant connected to this room: start with kobo_list_write_options for this "
+                    "agent and connection, then kobo_request_write_access.")}, status_code=422)
         try:
             out = bab.request(agent.name, payload.integration, permissions, payload.note, actor)
         except ClientError as exc:
@@ -5764,6 +5809,349 @@ def create_app(
         session.commit()
         background_tasks.add_task(room_notes.tell, request.app, [agent.name])
         return JSONResponse(out)
+
+    # ---- Write access, requested for exactly what it is for (2026-12-22) ----
+    # Write access is never ticked on a page. A person's assistant reads what a
+    # connection can be asked to allow, narrows it with the connection's real
+    # values, has the request checked and files one. A reviewer approves it on
+    # Admin, Review, which no operation does. The permission service holds the
+    # catalogue, the check and the grant; these routes add who may ask.
+
+    def _is_the_agent(agent: Agent, request: Request, session: Session) -> bool:
+        """Whether the caller is signed in as `agent`'s own account: the address the
+        room gives it (`agent-<name>@...`) or its own Google address."""
+        email = (getattr(request.state, "iap_email", None) or "").strip().lower()
+        if not email:
+            return False
+        own = {str(a).lower() for a in (admin_integrations_flow.google_address(session, agent.name),
+                                        agent.service_account) if a}
+        return email in own or email.split("@", 1)[0] == f"agent-{agent.name}".lower()
+
+    def _may_ask_for_changes(agent: Agent, request: Request, session: Session) -> JSONResponse | None:
+        """None when the caller may ask for a change on `agent`'s behalf: its owner, a
+        person who manages it, or a room operator. Never the agent itself, whatever
+        else its account was made."""
+        if _is_the_agent(agent, request, session):
+            return JSONResponse({"error": "An agent cannot ask for its own write access. Its owner, a person who "
+                                          "manages it or a room operator asks."}, status_code=403)
+        return _owner_or_operator_or_403(agent, request)
+
+    def _write_refused(exc: ClientError, connection: str) -> JSONResponse:
+        """The permission service's answer to what was asked, in its own sentence and
+        with its status: a value that is not there, a change it does not offer, a
+        connection it cannot read for the agent. It being down or failing is the 502
+        every access route gives."""
+        if isinstance(exc, BabRefused) and exc.status == 404 and (exc.said or "").strip() == "Not Found":
+            # The service has no such route: it is from before changes were asked for this way.
+            return JSONResponse({"error": "write access is not requested this way in this room yet: it needs a "
+                                          "newer permission service, which a room admin updates"}, status_code=404)
+        if isinstance(exc, BabRefused) and exc.status == 404:
+            return JSONResponse({"error": f"this room has no connection {connection!r}: kobo_get_agent_access lists "
+                                          "an agent's connections, each account's id"}, status_code=404)
+        if isinstance(exc, BabRefused) and exc.said and exc.status in (409, 422):
+            return JSONResponse({"error": exc.said}, status_code=exc.status)
+        return _bab_refused(exc)
+
+    def _write_agent(session: Session, request: Request, name: str, connection: str, *, asks: bool):
+        """`(bab, agent, None)` for a scoped write route, or `(None, None, refusal)`:
+        access on, the agent visible, the connection offered to its group, and for a
+        route that lists real values, checks or files (`asks`) the caller allowed to ask."""
+        bab, blocked = _bab_or_404()
+        if blocked is not None:
+            return None, None, blocked
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return None, None, agent
+        if asks:
+            block = _may_ask_for_changes(agent, request, session)
+            if block is not None:
+                return None, None, block
+        kept = admin_integrations_flow.not_offered(session, connection, agent.name, agent.group_name)
+        if kept is not None:
+            return None, None, JSONResponse({"error": kept}, status_code=403)
+        return bab, agent, None
+
+    @app.get("/api/agents/{name}/access/write/options")
+    @offered(
+        "kobo_list_write_options",
+        "The changes one of an agent's connections can be asked to allow.",
+        area="access",
+        gate=Gate.SEES_AGENT,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The changes `agent` can be asked to be allowed on one connection: the
+        first step of asking for write access. `connection` is the `id` of
+        one of a vendor's `accounts` in `kobo_get_agent_access`. Each of
+        `options` has the `shape` to name from here on, a `label`, `say`
+        (the line a reviewer reads, with a place for each thing it is
+        narrowed by), its `dimensions` in brief (`required`, how `values`
+        are given, `max`), and `offered` with `why_not` when it cannot be
+        asked for here. An empty list with `why_not` means this connection
+        takes no change this way yet: say so, and do not look for another
+        way. Next: `kobo_get_write_option`.
+        """,
+    )
+    def agent_write_options(
+        name: str, connection: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """What a connection can be asked to allow: the permission service's write
+        shapes for it, in brief. Anyone who sees the agent."""
+        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
+        if refusal is not None:
+            return refusal
+        try:
+            out = bab.shapes(connection, _bab_actor(request))
+        except ClientError as exc:
+            return _write_refused(exc, connection)
+        return JSONResponse({
+            "connection": connection,
+            "vendor": out.get("vendor"),
+            "options": [{"shape": o.get("shape"), "label": o.get("label"), "say": o.get("say"),
+                         "dimensions": [{"name": d.get("name"), "required": d.get("required"),
+                                         "values": d.get("values"), "max": d.get("max")}
+                                        for d in o.get("dimensions") or []],
+                         "offered": o.get("offered"), "why_not": o.get("why_not")}
+                        for o in out.get("shapes") or []],
+            "why_not": out.get("why_not"),
+        })
+
+    @app.get("/api/agents/{name}/access/write/options/{shape}")
+    @offered(
+        "kobo_get_write_option",
+        "One change a connection can be asked to allow, whole: what narrows it, and what it never opens.",
+        area="access",
+        gate=Gate.SEES_AGENT,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        One option from `kobo_list_write_options`, whole. Each of
+        `dimensions` is one thing the change is narrowed by: `about`,
+        whether it is `required`, how its `values` are given (`listed`:
+        real values, read with `kobo_list_write_scope_values`; `enum`: one
+        of the values given; `pattern`: written, like `example`), `max`
+        (how many a request is meant to name), and `when_absent` (what
+        leaving it out asks for, which is wider). `does_not_open` is what
+        the change never allows, and `term` how long an approved change
+        lasts. Ask the person which exact things the agent must change,
+        one dimension at a time.
+        """,
+    )
+    def agent_write_option(
+        name: str, shape: str, connection: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """One write shape as the permission service describes it, with the term rule."""
+        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
+        if refusal is not None:
+            return refusal
+        try:
+            out = bab.shapes(connection, _bab_actor(request))
+        except ClientError as exc:
+            return _write_refused(exc, connection)
+        found = next((o for o in out.get("shapes") or [] if o.get("shape") == shape), None)
+        if found is None:
+            return JSONResponse({"error": f"{connection} takes no change named {shape!r}: kobo_list_write_options "
+                                          "lists the ones it takes"}, status_code=404)
+        return JSONResponse({"connection": connection, "vendor": out.get("vendor"), **found, "term": WRITE_TERM})
+
+    @app.get("/api/agents/{name}/access/write/values")
+    @offered(
+        "kobo_list_write_scope_values",
+        "The real values one part of a change can be narrowed to, read from the connection.",
+        area="access",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The real values of one `dimension` of a change, read from the
+        connection as `agent` reaches it: up to 50 `values`, each `value`
+        (what a request names) and `label` (what a person calls it), and
+        `truncated` when there are more. `search` (plain words) narrows
+        them; `within` is a value of the dimension this one sits under,
+        when it has one. Show the person the labels and let them pick: a
+        request names values from this list, never from memory. A
+        `pattern` dimension has no list and says so. The agent's owner, a
+        person who manages it or a room operator may.
+        """,
+    )
+    def agent_write_values(
+        name: str, connection: str, shape: str, dimension: str, request: Request,
+        within: str | None = None, search: str | None = None,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """The real values of one dimension, read with the connection's own access for
+        the agent. Owner, manager or operator, never the agent itself: the list names
+        things outside the room."""
+        bab, agent, refusal = _write_agent(session, request, name, connection, asks=True)
+        if refusal is not None:
+            return refusal
+        try:
+            out = bab.scope_values(connection, agent.name, shape, dimension, _bab_actor(request),
+                                   within=within, search=search)
+        except ClientError as exc:
+            return _write_refused(exc, connection)
+        return JSONResponse({"connection": connection, "shape": out.get("shape", shape),
+                             "dimension": out.get("dimension", dimension), "values": out.get("values") or [],
+                             "truncated": bool(out.get("truncated"))})
+
+    @app.post("/api/agents/{name}/access/write/check")
+    @offered(
+        "kobo_check_write_request",
+        "Check a write request before it is filed: what it would open, and how it could be narrower.",
+        area="access",
+        gate=Gate.MANAGER,
+        kind=Kind.READ,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        What a write request would be, before it is filed. Nothing is
+        written. `scope` names, for each dimension, the values asked for:
+        `{"spreadsheet": ["<value>"], "range": ["Totals!A1:D50"]}`. `reason`
+        is why the agent needs it, for the reviewer. `days` (1 to 365) ends
+        the change; leave it out for no end date.
+
+        `ok` false: it cannot be filed, and each of `problems` says why in
+        a sentence; fix those. `suggestions` say how it could be narrower,
+        with real values to offer: put each to the person before going on.
+        `flags` are what the reviewer will be shown as wider than
+        suggested; if the person needs it that wide, say why in
+        `widened_because`. `said` is the line the reviewer reads, `opens`
+        exactly what it would allow, `does_not_open` what it never does,
+        and `term` how long it would last. Read `said` back to the person
+        and file only what they agree to. The agent's owner, a person who
+        manages it or a room operator may.
+        """,
+    )
+    def agent_write_check(
+        name: str, payload: WriteRequestBody, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """The permission service's check of a scoped request, as it answered it. It
+        writes nothing, here or there."""
+        bab, agent, refusal = _write_agent(session, request, name, payload.connection, asks=True)
+        if refusal is not None:
+            return refusal
+        try:
+            return JSONResponse(bab.check_request(
+                agent.name, payload.connection, payload.shape, payload.scope, payload.reason, _bab_actor(request),
+                days=payload.days, widened_because=payload.widened_because))
+        except ClientError as exc:
+            return _write_refused(exc, payload.connection)
+
+    @app.post("/api/agents/{name}/access/write/requests", status_code=201)
+    @offered(
+        "kobo_request_write_access",
+        "File one write request for an agent, for exactly what it must change. A reviewer decides.",
+        area="access",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        File one request for `agent` to be allowed one change on one
+        connection, for a reviewer in the room to decide. Run
+        `kobo_check_write_request` with the same arguments first and file
+        what the person agreed to: the narrowest scope that does the job,
+        with values picked from `kobo_list_write_scope_values`. When the
+        check suggested something narrower, ask the person before filing
+        the wider one, and say why they need it in `widened_because`: the
+        reviewer reads that, and `reason`, as your words.
+
+        Nothing is granted by filing. The answer has the request's `id`,
+        `said` (the line the reviewer reads), its `flags` and `term`, and
+        `waits`: it waits under Admin, Review, where a person approves it,
+        narrows it or denies it with a reason. You cannot approve it, and
+        there is no operation that does. `kobo_get_write_request` reads
+        where it stands. One request is one change: file another for a
+        second one. The agent's owner, a person who manages it or a room
+        operator may; an agent never asks for its own.
+        """,
+    )
+    def agent_write_request(
+        name: str, payload: WriteRequestBody, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """File one scoped request. The permission service runs the check it answers
+        beforehand and files what passes it, flags and all; a person decides it in
+        Review. Owner, manager or operator, never the agent itself."""
+        bab, agent, refusal = _write_agent(session, request, name, payload.connection, asks=True)
+        if refusal is not None:
+            return refusal
+        asked = {"integration": payload.connection, "permissions": [payload.shape], "kind": BAB_SCOPED_KIND,
+                 "scope": payload.scope, "days": payload.days}
+        try:
+            out = bab.request_scoped(
+                agent.name, payload.connection, payload.shape, payload.scope, payload.reason, _bab_actor(request),
+                days=payload.days, widened_because=payload.widened_because)
+        except ClientError as exc:
+            audit.record(
+                session, request=request, action="access.request", target_kind="agent", target_id=agent.name,
+                agent_name=agent.name, outcome=audit.OUTCOME_REFUSED, detail=asked,
+                summary=f"{audit.who(request)} asked for a change for agent {agent.name} on {payload.connection}; "
+                        "the permission service refused",
+            )
+            session.commit()
+            return _write_refused(exc, payload.connection)
+        flags = bab_flag_words(out.get("flags"))
+        audit.record(
+            session, request=request, action="access.request", target_kind="agent", target_id=agent.name,
+            agent_name=agent.name,
+            detail={**asked, "request_id": out.get("id"), "said": out.get("said"), "flags": flags,
+                    "term": out.get("term")},
+            summary=f"{audit.who(request)} asked for a change for agent {agent.name} on {payload.connection}: "
+                    f"{out.get('said') or payload.shape}; pending review"
+                    + (f" (wider than suggested: {'; '.join(flags)})" if flags else ""),
+        )
+        session.commit()
+        return JSONResponse({
+            "id": out.get("id"), "status": out.get("status"), "connection": payload.connection,
+            "shape": out.get("shape") or payload.shape, "said": out.get("said"), "flags": out.get("flags") or [],
+            "term": out.get("term"), "days": out.get("days"), "opens": out.get("opens") or [],
+            "does_not_open": out.get("does_not_open") or [], "scope": out.get("scope"), "waits": WRITE_WAITS,
+        }, status_code=201)
+
+    @app.get("/api/agents/{name}/access/write/requests/{request_id}")
+    @offered(
+        "kobo_get_write_request",
+        "Where one write request stands: waiting, approved, narrowed or denied, and why.",
+        area="access",
+        gate=Gate.SEES_AGENT,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        One write request by its `id`. `status` is `pending`, `approved` or
+        `denied`; `decided_by`, `decided_at` and `decision_reason` say who
+        decided, when and (for a denial) why. `said` and `scope` are the
+        change as it stands: as granted once approved. `narrowed_from` is
+        the scope that was asked for when the reviewer granted less. A
+        pending request ends only when a reviewer decides it; to change
+        one, ask a reviewer to deny it and file another.
+        """,
+    )
+    def agent_write_request_read(
+        name: str, request_id: int, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """One scoped request of this agent's, as the permission service lists it."""
+        bab, blocked = _bab_or_404()
+        if blocked is not None:
+            return blocked
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return agent
+        try:
+            rows = bab.requests("all", agent.name, _bab_actor(request))
+        except ClientError as exc:
+            return _bab_refused(exc)
+        row = next((r for r in rows if r.get("id") == request_id and r.get("kind") == BAB_SCOPED_KIND), None)
+        if row is None:
+            return JSONResponse({"error": f"{agent.name} has no write request {request_id}"}, status_code=404)
+        outcome = row.get("outcome") or {}
+        return JSONResponse({
+            "id": row.get("id"), "status": row.get("status"), "connection": row.get("integration"),
+            "shape": row.get("shape"), "said": row.get("said"), "scope": row.get("scope"),
+            "flags": row.get("flags") or [], "term": row.get("term"), "days": row.get("days"),
+            "does_not_open": row.get("does_not_open") or [], "reason": row.get("note"),
+            "requested_by": row.get("requested_by"), "requested_at": row.get("created_at"),
+            "decided_by": row.get("decided_by"), "decided_at": row.get("decided_at"),
+            "decision_reason": row.get("reason"), "narrowed_from": outcome.get("narrowed_from"),
+        })
 
     @app.get("/api/agents/{name}/github/repositories")
     def agent_github_repositories(
@@ -5928,7 +6316,12 @@ def create_app(
         request: Request, status: str = "pending", session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
         """The Review pane: what is waiting (or everything), each row with the
-        agent's owner and team from the room's own record."""
+        agent's owner and team from the room's own record. A scoped request
+        (kind `scoped`) carries the permission service's own account of it:
+        `said`, `opens`, `does_not_open`, `flags`, `scope`, `days`, `term`,
+        and its filing reason as `note`. One still waiting also gets
+        `dimensions`, what its change is narrowed by, so the pane can offer
+        a reviewer the ones the request left open."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -5949,6 +6342,24 @@ def create_app(
             # Review sees what the level would open (kobo#365).
             if r.get("integration") in children:
                 r.update(children[r["integration"]])
+        # What each waiting change is narrowed by, read once for each connection.
+        # Never a reason to fail the pane: without it a reviewer can still take
+        # values away, approve as filed or deny.
+        described: dict[str, dict[str, list]] = {}
+        for r in rows:
+            if r.get("kind") != BAB_SCOPED_KIND or r.get("status") != "pending":
+                continue
+            where = str(r.get("integration"))
+            if where not in described:
+                try:
+                    described[where] = {o.get("shape"): o.get("dimensions") or []
+                                        for o in bab.shapes(where, _bab_actor(request)).get("shapes") or []}
+                except ClientError:
+                    described[where] = {}
+            r["dimensions"] = [
+                {"name": d.get("name"), "about": d.get("about"), "values": d.get("values"),
+                 "when_absent": d.get("when_absent"), "example": d.get("example")}
+                for d in described[where].get(r.get("shape"), [])]
         return JSONResponse({"requests": rows})
 
     @app.post("/api/admin/access/decide")
@@ -5960,7 +6371,13 @@ def create_app(
         permission's tier; a deny needs a reason. An approval may have granted
         an `a2a_ask` (kobo#310), so the switchboard's pairs are pushed again
         right after one, from grants and rows alike. Each agent an approval
-        reached has its access note rewritten behind the reply (`room_notes`)."""
+        reached has its access note rewritten behind the reply (`room_notes`).
+
+        The approval of one scoped request may carry `scope` (the request's
+        own with values taken away, or with values for a dimension it left
+        open) and `days` (how long the grant lasts; null clears the end that
+        was asked for). Both go to the permission service as given, which
+        checks them, and the audit row says what was sent."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -5973,9 +6390,20 @@ def create_app(
             pending = {r.get("id"): r for r in bab.requests("pending", None, _bab_actor(request))}
         except ClientError:
             pending = {}
+        # What the reviewer said of one scoped request, and only what they said: a key
+        # left out keeps what the request asked for.
+        narrowing: dict = {}
+        if payload.scope is not None:
+            narrowing["scope"] = payload.scope
+        if "days" in payload.model_fields_set:
+            narrowing["days"] = payload.days
         try:
-            results = bab.decide(payload.ids, payload.verdict, payload.reason, _bab_actor(request))
+            results = bab.decide(payload.ids, payload.verdict, payload.reason, _bab_actor(request),
+                                 scope=payload.scope, days=narrowing.get("days", BAB_KEEP))
         except ClientError as exc:
+            if narrowing and isinstance(exc, BabRefused) and exc.said and exc.status == 422:
+                # The service's sentence about the narrowing, for the reviewer to act on.
+                return JSONResponse({"error": exc.said}, status_code=422)
             return _bab_refused(exc)
         # The sets as they stand after the decision: an approved pick has changed its own.
         try:
@@ -6012,6 +6440,18 @@ def create_app(
             where = f" on {asked['integration']}" if asked.get("integration") else ""
             skipped = result.get("status") == "skipped"
             detail = {"result": result, "reason": payload.reason}
+            ending = ""
+            if asked.get("kind") == BAB_SCOPED_KIND:
+                # A change, by the line its reviewer read; what the reviewer changed rides the row.
+                wanted = f"a change ({asked.get('said') or wanted})"
+                flags = bab_flag_words(asked.get("flags"))
+                detail.update({"said": asked.get("said"), "flags": flags, **narrowing})
+                if result.get("status") == "approved":
+                    if (result.get("outcome") or {}).get("narrowed_from") is not None:
+                        ending += "; narrowed at review"
+                    if "days" in narrowing:
+                        ending += (f"; ends after {narrowing['days']} day{'' if narrowing['days'] == 1 else 's'}"
+                                   if narrowing["days"] else "; no end date")
             if result.get("status") == "approved" and agent_name in lanes:
                 detail["gateway_lane"] = lanes[agent_name]
             audit.record(
@@ -6020,7 +6460,7 @@ def create_app(
                 outcome=audit.OUTCOME_FAILED if skipped else audit.OUTCOME_OK,
                 detail=detail,
                 summary=(f"{verb} {wanted} for {agent_name}{where}" if agent_name else f"{verb} request {result.get('id')}")
-                + (f"; skipped: {result.get('reason')}" if skipped else ""),
+                + ending + (f"; skipped: {result.get('reason')}" if skipped else ""),
             )
         session.commit()
         if any(r.get("status") == "approved" and pending.get(r.get("id"), {}).get("kind") != github_access.REPOSITORIES_KIND

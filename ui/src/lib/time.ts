@@ -32,6 +32,15 @@ export function whenDay(iso: string | null | undefined): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** "Oct 29, 2026" in the viewer's locale and zone; "" for nothing. For a
+ * date that may be a year away, where the day alone would not say which. */
+export function whenDate(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = serverDate(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
 /**
  * Format `iso` relative to `now` (defaults to the current time) as a coarse
  * "time ago" string: "just now", "Nm ago", "Nh ago", "Nd ago". A timestamp

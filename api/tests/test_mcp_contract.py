@@ -43,13 +43,21 @@ from kobo_api.mcp.tools import write
 from kobo_api.mcp.tools.read import ANSWERS, Answer
 from kobo_api.models import A2AInvite, Agent, AgentStatus
 from tests.conftest import PERSONAS_BUCKET
-from tests.fakes import FakeGitHub, FakeKubectl, FakeModelsGateway
+from tests.fakes import (
+    BUDGET_SHEET,
+    GWORKSPACE_SCOPED_CATALOGUE,
+    SHEET_WRITE,
+    FakeGitHub,
+    FakeKubectl,
+    FakeModelsGateway,
+)
 from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skill
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
-# It was 68,025 with every operation a tool of its own (49 tools).
-TOOLS_LIST_CHARS = 18_038
+# It was 68,025 with every operation a tool of its own (49 tools), and 18,038
+# before the two access tools said where write access is asked for.
+TOOLS_LIST_CHARS = 18_558
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 
@@ -146,7 +154,26 @@ ASKED: dict[str, tuple[dict, dict]] = {
     "kobo_list_archived_personas": ({}, {}),
     "kobo_list_vendor_skills": ({}, {}),
     "kobo_get_vendor_skill": (VENDOR_PICK, VENDOR_PICK),
+    # Write access: what a connection can be asked to allow, the real values, one request.
+    "kobo_list_write_options": ({"agent": "asker", "connection": "gworkspace"}, {"connection": "gworkspace"}),
+    "kobo_get_write_option": ({"agent": "asker", "connection": "gworkspace", "shape": SHEET_WRITE},
+                              {"connection": "gworkspace"}),
+    "kobo_list_write_scope_values": (
+        {"agent": "asker", "connection": "gworkspace", "shape": SHEET_WRITE, "dimension": "spreadsheet"},
+        {"connection": "gworkspace", "shape": SHEET_WRITE, "dimension": "spreadsheet"}),
+    "kobo_get_write_request": ({"agent": "asker", "request_id": 1}, {}),
 }
+
+
+def _connect_workspace(bab, agent: str = "asker") -> int:
+    """Google Workspace connected for reading, which takes its one write shape, and one
+    scoped request of `agent`'s waiting there. Answers the request's id."""
+    bab._catalogue["gworkspace"] = GWORKSPACE_SCOPED_CATALOGUE
+    bab._integrations.append({"integration": "gworkspace", "vendor": "gworkspace", "name": "Google Workspace",
+                              "ceiling": ["gworkspace_files_read", SHEET_WRITE],
+                              "created_at": "2026-10-29T12:00:00", "updated_at": "2026-10-29T12:00:00"})
+    return bab.request_scoped(agent, "gworkspace", SHEET_WRITE, {"spreadsheet": [BUDGET_SHEET], "range": ["Totals!A1:D50"]},
+                              "Posts the weekly numbers.", OWNER)["id"]
 
 
 def _ctx(email: str) -> Context:
@@ -292,6 +319,7 @@ def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room, fake_s
     app.state.config = app.state.config.model_copy(update={"personas_bucket": PERSONAS_BUCKET})
     monkeypatch.setattr(main, "read_knowledge", lambda github, repo: [KnowledgeFile("house-style.md", "Be brief.")])
     _offer_a_vendors_skills(app, a2a_room.session_factory, monkeypatch)
+    _connect_workspace(a2a_room.bab)
     mcp = coverage.tool_server(app)
     calls = coverage.tool_routes(app, mcp)
     one_route_reads = {
@@ -300,9 +328,11 @@ def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room, fake_s
     # A read declared on its route answers with the route's whole body, so
     # nothing is left out and nothing is renamed. One written as a function
     # says what it leaves out in `ANSWERS`.
+    # A read that travels as a body (`HINT_EXEMPT`) has no page to read beside it here:
+    # it answers its route's whole body like any other operation written from a route.
     answers = {
         **{op.name: Answer(op.declared_on) for op in offer.operations_of(mcp)
-           if op.declared_on and op.kind is Kind.READ},
+           if op.declared_on and op.kind is Kind.READ and op.declared_on[0] == "GET"},
         **ANSWERS,
     }
     undeclared = (one_route_reads - set(ANSWERS) - set(answers)) | (set(answers) ^ set(ASKED))
@@ -501,6 +531,11 @@ NIGHT_EDITOR = {
     "rules": ["Always say what changed.", "Never change a number.", "Never drop a name."],
 }
 
+# One change asked for on the room's Google Workspace connection (`_connect_workspace`).
+WRITE_OPTION = {"agent": "asker", "connection": "gworkspace", "shape": SHEET_WRITE}
+WRITE_ASK = {**WRITE_OPTION, "scope": {"spreadsheet": [BUDGET_SHEET], "range": ["Totals!A1:D50"]},
+             "reason": "Posts the weekly numbers."}
+
 # One or two operations from each part of a page that an assistant reaches by name, with what
 # each of three people gets: the agent's owner, a member of its group who does not own it, and
 # a person who cannot see it. A sentence is a refusal. An object is an answer, held to these fields.
@@ -555,6 +590,23 @@ PAGE_ACTIONS: list[tuple[str, dict, object, object, object]] = [
     ("kobo_find_local_models", {}, *[SETUP_IS_AN_ADMINS] * 3),
     # Access: giving a permission back.
     ("kobo_remove_access", {"agent": "asker", "grant_id": 7}, {"agent": "asker", "revoked": 7}, NOT_YOURS, NOT_FOUND),
+    # Write access. What a connection can be asked to allow is anyone's to read who sees the agent.
+    # Its real values, the check and the request are for whoever runs the agent.
+    ("kobo_list_write_options", {"agent": "asker", "connection": "gworkspace"},
+     *[{"agent": "asker", "connection": "gworkspace", "vendor": "gworkspace", "why_not": None}] * 2, NOT_FOUND),
+    ("kobo_get_write_option", WRITE_OPTION, *[{"shape": SHEET_WRITE, "offered": True, "term": main.WRITE_TERM}] * 2,
+     NOT_FOUND),
+    ("kobo_list_write_scope_values", {**WRITE_OPTION, "dimension": "spreadsheet"},
+     {"agent": "asker", "connection": "gworkspace", "dimension": "spreadsheet", "truncated": False}, NOT_YOURS, NOT_FOUND),
+    ("kobo_check_write_request", WRITE_ASK,
+     {"agent": "asker", "ok": True, "problems": [], "flags": [], "said": "Change cells of Totals!A1:D50 in Budget 2027",
+      "term": "no end date"}, NOT_YOURS, NOT_FOUND),
+    ("kobo_request_write_access", WRITE_ASK,
+     {"agent": "asker", "id": 2, "status": "pending", "said": "Change cells of Totals!A1:D50 in Budget 2027",
+      "flags": [], "term": "no end date", "waits": main.WRITE_WAITS}, NOT_YOURS, NOT_FOUND),
+    ("kobo_get_write_request", {"agent": "asker", "request_id": 2},
+     *[{"agent": "asker", "id": 2, "status": "pending", "connection": "gworkspace", "requested_by": OWNER,
+        "reason": "Posts the weekly numbers.", "decided_by": None, "narrowed_from": None}] * 2, NOT_FOUND),
 ]
 
 
@@ -575,6 +627,7 @@ def test_a_page_action_run_by_name_answers_the_people_its_page_answers(a2a_room,
         s.commit()
     a2a_room.bab._grants[7] = {"id": 7, "agent": "asker", "integration": "datadog", "permission": "monitors_read",
                                "state": "active"}
+    _connect_workspace(a2a_room.bab)
     mcp = coverage.tool_server(app)
     operations = offer.operations_of(mcp)
     _call(mcp, "kobo_create_persona", OWNER, name="night-editor", **NIGHT_EDITOR)
@@ -594,6 +647,9 @@ def test_a_page_action_run_by_name_answers_the_people_its_page_answers(a2a_room,
             outcome = _outcome(_call, mcp, name, email, **arguments)
             assert held(outcome, expected), (name, email, outcome)
     assert _call(mcp, "kobo_find_local_models", OPS) == {"found": []}
+    # The two who were refused asked the permission service for nothing, and filed nothing.
+    assert {actor for _, actor, _ in a2a_room.bab.scoped_calls} == {OWNER}
+    assert [r["requested_by"] for r in a2a_room.bab.requests("all", "asker", OPS)] == [OWNER, OWNER]
 
 
 def test_an_assistant_finds_a_vendor_skill_and_the_agents_owner_adds_it(a2a_room, monkeypatch):
