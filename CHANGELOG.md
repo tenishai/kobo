@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.133] - 2026-12-22
+
 Needs the permission service at 0.4.55 or later for a change asked by its scope beyond
 Google Sheets, for taking a request back and for the custom change. In front of an older
 one the room works as before and keeps those out of sight. Tools on demand needs an
