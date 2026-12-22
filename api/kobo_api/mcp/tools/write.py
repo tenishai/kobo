@@ -76,6 +76,10 @@ anti-enumeration property the read tools already pin
 `kobo_set_agent_skills`, `kobo_decide_learning`, and `kobo_decide_
 learnings_bulk` each carry their own narrow, documented, operator-ruled
 deviation from this table -- see their own sections below.
+`kobo_request_colleague` follows the agent's page: in a room with the
+permission service on it calls the access request route, read through
+`_room_route_result` like `kobo_request_access`, and posts the invite
+through this table otherwise.
 
 | Route status | Tool outcome |
 |---|---|
@@ -598,19 +602,24 @@ def _room_route_result(response: JSONResponse, agent: str) -> dict:
     room does not make Slack apps yet", the permission service's own
     refusal, Slack's.
 
-    The anti-enumeration fold still holds where it matters. Every 403 folds,
-    and so does the visibility gate's own 404 for `agent`, the one the tool
-    was called on (`_visible_agent_or_404`'s sentence, matched whole). What
-    is left fires for an agent the caller can already see, so it says what
-    the route said. `_agent_route_result` would have turned
-    each of those into "agent not found" or "try again", and sent the caller
+    The fold to "agent not found" is kept where the route itself hides
+    that an agent exists: the visibility gate's own 404 for `agent`, the
+    one the tool was called on (`_visible_agent_or_404`'s sentence, matched
+    whole). Everything else fires for an agent the caller can already see
+    and read with `kobo_get_agent`, so it says what the route said, a 403
+    included: that the agent is its owner's to change, or that a connection
+    is offered to other groups only. `_agent_route_result` would turn each
+    of those into "agent not found" or "try again", and send the caller
     looking at the wrong thing.
+
+    For a route that looks its agent up through the visibility gate before
+    it refuses anything with a 403, which is every route read here. A route
+    that could answer 403 about an agent the caller cannot see belongs with
+    `_agent_route_result`.
     """
     if response.status_code in _ROOM_OK_STATUSES:
         return _parse(response)
     error = str(_parse(response).get("error", "that request could not be completed"))
-    if response.status_code == 403:
-        raise ToolError(_AGENT_NOT_FOUND)
     if response.status_code == 404 and error == f"no such agent: {agent!r}":
         raise ToolError(_AGENT_NOT_FOUND)
     raise ToolError(error)
@@ -954,27 +963,52 @@ def register(mcp: FastMCP, app: Any) -> None:
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
     @audited("kobo_request_colleague")
     async def kobo_request_colleague(ctx: Context, agent: str, colleague: str) -> dict:
-        """Ask `colleague` for cross-group colleague access on behalf of
-        `agent` -- the same request-and-accept handshake the room's
-        Access tab drives. You must own `agent` (or be a room operator);
-        `colleague`'s own owner accepts or declines separately
-        (`kobo_accept_invite`).
+        """Ask for `agent` to work with `colleague`, an agent in another
+        group, as its page does. In a room with Access on (`access_on` in
+        `kobo_whoami`) a reviewer decides in Admin, Review: `waits_for` is
+        `review`. Otherwise `colleague`'s owner accepts the invite
+        (`kobo_accept_invite`): `waits_for` is `owner`. You must own `agent`
+        or be a room operator.
         """
-        from kobo_api.main import InviteCreateRequest
+        from kobo_api.bab import A2A_ASK
+        from kobo_api.main import AccessRequestBody, InviteCreateRequest
 
         email = get_user_email(ctx)
         req = authz.room_request(app, email)
+        # The page's own test: with the permission service on, asking
+        # another team's agent is a permission on that agent, decided in
+        # Review. With it off, it is the invite the other owner accepts.
+        clients = getattr(app.state, "clients", None)
+        access_on = getattr(clients, "bab", None) is not None
         session = app.state.session_factory()
         try:
-            response = await _off_loop(create_invite_endpoint,
-                name=agent,
-                payload=InviteCreateRequest(to_agent=colleague),
-                request=req,
-                session=session,
-            )
+            if access_on:
+                try:
+                    payload = AccessRequestBody(integration=colleague, permissions=[A2A_ASK], note=None)
+                except (TypeError, ValidationError) as exc:
+                    raise ToolError(_bad_request(exc)) from exc
+                response = await _off_loop(
+                    request_access_endpoint, name=agent, payload=payload, request=req, session=session
+                )
+            else:
+                response = await _off_loop(create_invite_endpoint,
+                    name=agent,
+                    payload=InviteCreateRequest(to_agent=colleague),
+                    request=req,
+                    session=session,
+                )
         finally:
             session.close()
 
+        if access_on:
+            asked = _room_route_result(response, agent)
+            return {
+                "request_id": asked.get("id"),
+                "from_agent": agent,
+                "to_agent": colleague,
+                "status": asked.get("status"),
+                "waits_for": "review",
+            }
         body = _agent_route_result(response)
         to_agent = body.get("to_agent") or {}
         return {
@@ -983,15 +1017,16 @@ def register(mcp: FastMCP, app: Any) -> None:
             "to_agent": to_agent.get("name"),
             "to_group": to_agent.get("group_name"),
             "status": body.get("status"),
+            "waits_for": "owner",
         }
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
     @audited("kobo_accept_invite")
     async def kobo_accept_invite(ctx: Context, invite_id: int) -> dict:
-        """Accept a pending colleague request -- completing the handshake
-        `kobo_request_colleague` started. You must own the RECEIVING
-        agent (or be a room operator); the wire opens as soon as this
-        succeeds.
+        """Accept a pending colleague invite. `invite_id` is the `id` of a
+        `pending` row under `invites.incoming` in `kobo_get_agent` for the
+        agent that was asked. You must own that agent (or be a room
+        operator); the two can work together as soon as this succeeds.
         """
         email = get_user_email(ctx)
         req = authz.room_request(app, email)
