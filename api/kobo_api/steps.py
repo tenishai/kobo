@@ -56,6 +56,7 @@ from kobo_api import (
     room_notes,
     room_repos,
     spend_limits,
+    tools_on_demand,
 )
 from kobo_api.agent_ask import may_ask
 from kobo_api.agent_memory import people_for, people_record, takes_memory_by_default
@@ -1114,11 +1115,13 @@ class _Born:
     asking: bool
     bounded: object
     helper: bool = False
+    on_demand: str | None = None
 
     def record_on(self, agent) -> None:
         agent.memory_on = self.memory
         agent.asks_people = self.asking
         agent.context_written = context_use.record(self.bounded)
+        agent.tools_on_demand_written = self.on_demand
         if not self.helper and agent.helper_model:
             # A helper the first bundle could not name is not kept on the
             # row: the agent follows the room, and the pass writes one later.
@@ -1144,7 +1147,9 @@ def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) 
     (`kobo_api.context_use`); a model gateway that does not answer just now
     costs the birth nothing, the nightly pass writes the bounds. Its helper
     model, where its maker or the room's default gave it one and the runtime
-    is new enough for the room to write it (`kobo_api.helper_model`)."""
+    is new enough for the room to write it (`kobo_api.helper_model`). Its
+    tools opened on demand, with that helper as the model that opens them,
+    on a runtime that reads the keys (`kobo_api.tools_on_demand`)."""
     memory = takes_memory_by_default(agent, runtime_image)
     people = people_for(ctx.session, agent, runtime_image) if memory else None
     if memory:
@@ -1161,7 +1166,10 @@ def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) 
     helper = helper_model.born_with(ctx.session, ctx.config, agent, runtime_image)
     if helper is not None:
         update_agent_yaml_helper(bundle_dir, model=helper)
-    return _Born(memory=memory, people=people, asking=asking, bounded=bounded, helper=helper is not None)
+    on_demand = tools_on_demand.born(bundle_dir, agent, runtime_image)
+    return _Born(
+        memory=memory, people=people, asking=asking, bounded=bounded, helper=helper is not None, on_demand=on_demand,
+    )
 
 
 def agent_directory(config: Config, name: str) -> Path:
@@ -1539,6 +1547,7 @@ class ComposeBundleStep:
             update_agent_yaml_helper(compose_dir / "bundle", model=born_helper)
         elif agent.helper_model:
             agent.helper_model, agent.helper_model_custom = None, False
+        born_on_demand = tools_on_demand.born(compose_dir / "bundle", agent, spec.runtime_image)
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")
@@ -1547,6 +1556,7 @@ class ComposeBundleStep:
         agent.memory_on = born_with_memory
         agent.asks_people = born_asking
         agent.context_written = context_use.record(born_bounded)
+        agent.tools_on_demand_written = born_on_demand
         if born_people is not None:
             agent.memory_people = people_record(born_people)
         if starter is not None:

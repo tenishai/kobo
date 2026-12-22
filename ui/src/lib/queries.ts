@@ -343,6 +343,7 @@ import {
   setSlackBotMentions,
   setSlackCommandPublic,
   setAgentMemory,
+  setAgentToolsOnDemand,
   setSlackReading,
   setSlackWakeEmoji,
   type SlackBotMentions,
@@ -2236,6 +2237,17 @@ export function setSlackReadingMutation(queryClient: QueryClient, name: string) 
 export function setAgentMemoryMutation(queryClient: QueryClient, name: string) {
   return {
     mutationFn: (on: boolean) => setAgentMemory(name, on),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agents", name] });
+    },
+  };
+}
+
+/** Whether the agent's tools are opened on demand: its own route. The
+ * agent's page carries the row, so it is read again. */
+export function setAgentToolsOnDemandMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: (on: boolean) => setAgentToolsOnDemand(name, on),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["agents", name] });
     },

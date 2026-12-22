@@ -26,7 +26,7 @@
     learnings: Lightbulb,
     activity: ClockCounterClockwise,
   } as const;
-  import type { AgentIdentity, AgentMemory } from "../lib/api";
+  import type { AgentIdentity, AgentMemory, AgentToolsOnDemand } from "../lib/api";
   // The Harness tab (harness wave, 2026-09-23): what runs the agent.
   //
   // "People think of Harness as what runs the agent: the tooling, the
@@ -55,6 +55,7 @@
   import ModelPicker from "./ModelPicker.svelte";
   import HelperModelSetting from "./HelperModelSetting.svelte";
   import LongTaskSetting from "./LongTaskSetting.svelte";
+  import ToolsOnDemandSetting from "./ToolsOnDemandSetting.svelte";
   import ModelUsePanel from "./ModelUsePanel.svelte";
   import SkillsPanel from "./SkillsPanel.svelte";
   import GuardrailsPanel from "./GuardrailsPanel.svelte";
@@ -87,6 +88,7 @@
     canUpdateRuntime = false,
     colleagueMode = undefined,
     memory = undefined,
+    toolsOnDemand = undefined,
     pendingLearnings = 0,
     canDecideLearnings = false,
     capability = null,
@@ -130,6 +132,9 @@
      * and the Memory section says how the agent learns now. `undefined` on
      * a room whose API predates the field: nothing changes. */
     memory?: AgentMemory;
+    /** Tools on demand: the switch on the Model and runtime section.
+     * `undefined` on a room whose API predates it: the row is not shown. */
+    toolsOnDemand?: AgentToolsOnDemand;
     pendingLearnings?: number;
     canDecideLearnings?: boolean;
     capability?: string | null;
@@ -420,6 +425,13 @@
                      the model row. An agent that runs its own code has none. -->
                 <dt>Auto compact</dt>
                 <dd><LongTaskSetting {agentName} canEdit={canChangeModel} {frozen} /></dd>
+              {/if}
+              {#if !connected && toolsOnDemand}
+                <!-- Whether the agent is sent a service's tools only when a
+                     task needs them. Same gate as the model row. An agent
+                     that runs its own code has none. -->
+                <dt>Tools on demand</dt>
+                <dd><ToolsOnDemandSetting {agentName} setting={toolsOnDemand} canEdit={canChangeModel} {frozen} /></dd>
               {/if}
             </dl>
             {#if connected}

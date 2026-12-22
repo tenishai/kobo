@@ -101,7 +101,7 @@ def validate_runtime_image(runtime_image: str, *, org_default: str) -> str | Non
 def commit_runtime_image(
     github: GitHubClient, repo: str, runtime_image: str, *,
     memory: bool = False, people: list[str] | None = None, ask: bool | None = None,
-    helper: str | None = None,
+    helper: str | None = None, on_demand: Callable[[Path], object] | None = None,
 ) -> str:
     """Clone `repo`, re-point its `Dockerfile`'s `FROM` at `runtime_image`,
     commit, and push. Returns the pushed commit's local sha.
@@ -126,6 +126,11 @@ def commit_runtime_image(
     in the form the bundle names a model (`kobo_api.helper_model.rides_a_move`):
     the room's default, for an agent that follows the room and is moving onto
     a runtime new enough to take one. None leaves the bundle's helper alone.
+
+    `on_demand` is called with the bundle after all of the above, in the same
+    commit (`kobo_api.tools_on_demand.Rider`): it writes the keys for tools
+    opened on demand for an agent moving onto a runtime that reads them, and
+    takes them out on a move off one.
 
     Same clone-mutate-push idiom as `kobo_api.metadata.commit_card_metadata`
     and `kobo_api.tooling.upload_tooling_file`, and the same
@@ -152,6 +157,8 @@ def commit_runtime_image(
             update_agent_yaml_ask(workdir / "bundle", on=ask)
         if helper is not None:
             update_agent_yaml_helper(workdir / "bundle", model=helper)
+        if on_demand is not None:
+            on_demand(workdir / "bundle")
         delivery.push(github, workdir, f"kobo: runtime image -> {runtime_image}", restart=not moved)
         return github.local_head(workdir)
 
@@ -171,7 +178,7 @@ class RuntimeMove:
 
 def move_agent(
     github: GitHubClient, agent: Agent, runtime_image: str, *, room_runtime: str,
-    helper: tuple[str, str] | None = None,
+    helper: tuple[str, str] | None = None, on_demand=None,
 ) -> RuntimeMove:
     """Move `agent` onto `runtime_image`: the row in memory, then the file.
     The caller commits its session only when this returns, so a push that
@@ -196,7 +203,11 @@ def move_agent(
 
     `helper` is the room's default helper model for an agent that follows
     the room, as `kobo_api.helper_model.rides_a_move` answers it: the same
-    commit names it and the row keeps it, so the agent restarts once."""
+    commit names it and the row keeps it, so the agent restarts once.
+
+    `on_demand` is the agent's `kobo_api.tools_on_demand.Rider` for the
+    runtime it moves onto: the same commit writes the keys for tools opened
+    on demand, or takes them out, and the row keeps what it wrote."""
     previous = agent.runtime_image
     agent.runtime_image = None if runtime_image == room_runtime else runtime_image
     agent.built_runtime_image = runtime_image
@@ -221,8 +232,10 @@ def move_agent(
             asks = True
     sha = commit_runtime_image(
         github, agent.repo_full_name, runtime_image, memory=brings_memory, people=people, ask=asks,
-        helper=helper[1] if helper else None,
+        helper=helper[1] if helper else None, on_demand=on_demand,
     )
+    if on_demand is not None:
+        on_demand.keep(agent)
     if helper:
         agent.helper_model = helper[0]
     if asks is not None:
@@ -262,6 +275,7 @@ def agents_off_the_room_runtime(session: Session, room_runtime: str) -> tuple[li
 def move_every_agent(
     session: Session, github: GitHubClient, room_runtime: str, *, actor: str,
     helper_for: Callable[[Agent], tuple[str, str] | None] | None = None,
+    on_demand_for: Callable[[Agent], object] | None = None,
 ) -> dict:
     """Move every agent that follows the room and is behind it onto the
     room's runtime, one after another, each its own commit to its repository
@@ -269,8 +283,9 @@ def move_every_agent(
     is moved by the next press. An agent that holds a runtime of its own is
     left where it is. `actor` is the admin who pressed, and each agent's
     record carries their name. `helper_for` answers the room's default
-    helper model for an agent that follows the room (`move_agent`). Never
-    raises past a single agent."""
+    helper model for an agent that follows the room, and `on_demand_for` its
+    keys for tools opened on demand on the room's runtime (`move_agent`).
+    Never raises past a single agent."""
     out: dict = {"moved": [], "failed": [], "memory_turned_on": []}
     behind, _held = agents_off_the_room_runtime(session, room_runtime)
     for agent in behind:
@@ -279,6 +294,7 @@ def move_every_agent(
             move = move_agent(
                 github, agent, room_runtime, room_runtime=room_runtime,
                 helper=helper_for(agent) if helper_for is not None else None,
+                on_demand=on_demand_for(agent) if on_demand_for is not None else None,
             )
             audit.record(
                 session, action="agent.runtime.change", target_kind="agent", target_id=name, agent_name=name,

@@ -313,8 +313,10 @@ def register(offers: Registry, app: Any) -> None:
         whether it deliberately holds its own. `memory` is memory in
         conversation: whether it is `on`, whether it can be turned on here
         (`available`), and the runtime it needs; `kobo_set_agent_memory`
-        changes it. `asks_people` is whether the agent can stop and ask a
-        person a question (see `kobo_chat`). `slack` carries the listened
+        changes it. `tools_on_demand` is whether a service's tools are sent
+        only when a task needs them (`on`; `off` says what holds it);
+        `kobo_set_tools_on_demand` changes it. `asks_people` is whether the
+        agent can stop and ask a person a question (see `kobo_chat`). `slack` carries the listened
         channels, `wake`, `wake_emoji`, `command_public`, `bot_mentions`,
         `reads_channels`, and whether this room makes Slack apps itself
         (`relay`); `kobo_get_slack` has the rest. `invites` is its colleague

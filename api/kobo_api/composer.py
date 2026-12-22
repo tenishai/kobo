@@ -4,9 +4,10 @@
 The schema lives at `kobo_api/vendor/bundle.schema.json`, copied verbatim
 from the daedalus repo and never hand-edited. The current copy is the
 `docs/bundle.schema.json` of daedalus v0.19.0 (copied 2026-12-22), which
-adds the keys for tools opened on demand (`tools.defer_over`,
-`tools.services`, `tools.router_timeout`) and `model.helper`, none of which
-the room writes yet. v0.18.0's copy (2026-12-22) added `model.cache` (whether
+adds the keys for tools opened on demand: `tools.defer_over`,
+`tools.services` and `model.helper`, which the room writes
+(`update_agent_yaml_on_demand`, `kobo_api.tools_on_demand`), and
+`tools.router_timeout`, which it leaves to the runtime. v0.18.0's copy (2026-12-22) added `model.cache` (whether
 a request carries prompt-cache markers; the room writes none and the
 runtime's `auto` decides) and the `pi` engine's and the Claude Code engine's
 `env` lists, neither of which the room writes. The copies before it were
@@ -2210,6 +2211,99 @@ def update_agent_yaml_model(bundle_dir: Path, *, block: dict) -> bool:
         raise ClientError(f"agent.yaml has no model stanza to update: {agent_yaml_path}")
     if updated == text:
         return False
+    agent_yaml_path.write_text(updated)
+    return True
+
+
+# Tools opened on demand (daedalus 0.19.0, `kobo_api.tools_on_demand`): past
+# `tools.defer_over` tools from the tool gateway, the runtime sends the model
+# a service's tool definitions only once that service is opened.
+# `tools.services` is one line per service saying what it is for, keyed by
+# the prefix of its tools' names, and `model.helper` is the model that opens
+# the services a message needs before the first model call. The first two
+# live in the tools section and the third in the model stanza.
+ON_DEMAND_OVER = "defer_over"
+ON_DEMAND_SERVICES = "services"
+MODEL_HELPER = "helper"
+# `helper=KEEP_HELPER` leaves `model.helper` as the file has it.
+KEEP_HELPER = "\x00keep"
+
+
+def update_agent_yaml_on_demand(
+    bundle_dir: Path, *, defer_over: int | None, services: dict[str, str] | None = None,
+    helper: str | None = KEEP_HELPER,
+) -> bool:
+    """Turn tools opened on demand on or off in an already-composed
+    `bundle_dir/agent.yaml`. Returns whether the file changed; every line
+    outside the tools section and the model stanza stays byte-identical, and
+    every other key of the two rides through.
+
+    `defer_over` is the count past which a service's tools wait: a number
+    writes `tools.defer_over` and makes `tools.services` exactly `services`
+    (no key at all where there is no line to write), None takes both out.
+    `helper` is `model.helper`: a model id writes it, None takes it out, and
+    `KEEP_HELPER` leaves whatever the file says.
+
+    Taking keys out has nothing to take out of a file that is missing, does
+    not parse or has no tools section, and leaves that alone; keys to write
+    raise `ClientError` on such a file. Either raises when a section is laid
+    out in a way the room cannot rewrite, and nothing is written then.
+    """
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    writes = defer_over is not None or helper not in (None, KEEP_HELPER)
+    try:
+        text = agent_yaml_path.read_text()
+        data = yaml.safe_load(text)
+    except OSError as exc:
+        if not writes:
+            return False
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    except yaml.YAMLError as exc:
+        if not writes:
+            return False
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("tools"), dict) or not isinstance(data.get("model"), dict):
+        if not writes:
+            return False
+        raise ClientError(f"agent.yaml has no tools section or no model to update: {agent_yaml_path}")
+    tools = dict(data["tools"])
+    model = dict(data["model"])
+    if defer_over is None:
+        tools.pop(ON_DEMAND_OVER, None)
+        tools.pop(ON_DEMAND_SERVICES, None)
+    else:
+        tools[ON_DEMAND_OVER] = int(defer_over)
+        if services:
+            tools[ON_DEMAND_SERVICES] = dict(sorted(services.items()))
+        else:
+            tools.pop(ON_DEMAND_SERVICES, None)
+    if helper is None:
+        model.pop(MODEL_HELPER, None)
+    elif helper != KEEP_HELPER:
+        model[MODEL_HELPER] = helper
+    if tools == data["tools"] and model == data["model"]:
+        return False
+    updated = text
+    if tools != data["tools"]:
+        rendered = yaml.dump(tools, default_flow_style=True, sort_keys=False, width=10**9).strip()
+        updated, count = _TOOLS_SECTION_RE.subn(lambda match: f"tools: {rendered}", updated, count=1)
+        if count == 0:
+            raise ClientError(f"agent.yaml has no tools section to update: {agent_yaml_path}")
+    if model != data["model"]:
+        rendered = yaml.dump({"model": _FlowDict(model)}, Dumper=_AgentYamlDumper, sort_keys=False, width=10**9)
+        updated, count = _MODEL_STANZA_RE.subn(lambda match: rendered, updated, count=1)
+        if count == 0:
+            raise ClientError(f"agent.yaml has no model stanza to update: {agent_yaml_path}")
+    # One write for both sections, and none unless the result says exactly
+    # what was meant and nothing else moved: the guard of `_splice_tools_section`.
+    try:
+        after = yaml.safe_load(updated)
+    except yaml.YAMLError:
+        after = None
+    if not isinstance(after, dict) or after != {**data, "tools": tools, "model": model}:
+        raise ClientError(
+            f"agent.yaml's tools section or model is laid out in a way the room cannot rewrite: {agent_yaml_path}"
+        )
     agent_yaml_path.write_text(updated)
     return True
 
