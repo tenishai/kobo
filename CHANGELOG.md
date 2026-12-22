@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.121] - 2026-12-22
+
 ### Added
 
 - **Verified skill sources.** The admin Skills page reads skills from the publishers' own
