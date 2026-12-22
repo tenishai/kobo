@@ -21,13 +21,15 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 import httpx
 
-from .clients import ClientError, read_version
+from .clients import VERSION_TIMEOUT_S, ClientError, read_version
 from .gateway_lane import Lanes
 from .kinds import KIND_CONNECTED
 from .models import AgentStatus
@@ -95,7 +97,9 @@ class BabClient(Protocol):
     def requests(self, status: str, agent: str | None, actor: str) -> list[dict]: ...
     def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str, *, scope: dict | None = None,
                days: object = KEEP) -> list[dict]: ...
-    def shapes(self, integration: str, actor: str) -> dict: ...
+    def withdraw(self, request_id: int, reason: str | None, actor: str) -> dict: ...
+    def takes_back(self) -> bool: ...
+    def shapes(self, integration: str, actor: str, agent: str | None = None) -> dict: ...
     def scope_values(self, integration: str, agent: str, shape: str, dimension: str, actor: str, *,
                      within: str | None = None, search: str | None = None) -> dict: ...
     def check_request(self, agent: str, integration: str, shape: str, scope: object, reason: str | None, actor: str, *,
@@ -122,7 +126,8 @@ class BabClient(Protocol):
                   client_secret: str | None = None) -> dict: ...
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
-    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict: ...
+    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str, *,
+                  tools: object = KEEP) -> dict: ...
     def tool_cards(self, actor: str) -> list[dict]: ...
     def last_call(self, agent: str, actor: str) -> dict | None: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
@@ -175,6 +180,11 @@ def mcp_connection(*, name: str, address: str, owner: str, sign_in: str = MCP_SI
 
 DISCOVER_TIMEOUT_S = 120.0  # an organization of a few dozen accounts, probed eight at a time
 SCOPE_TIMEOUT_S = 45.0  # a scoped check reads each named value at the vendor before it answers
+# The route a waiting request is taken back by, as the service's API description lists it,
+# and how long one read of that description serves: a route that is there stays there, one
+# that is not may arrive with the service's next release.
+WITHDRAW_ROUTE = re.compile(r"^/requests/\{[^/}]+\}/withdraw$")
+ROUTE_KEPT_S, ROUTE_ASKED_AGAIN_S = 600.0, 60.0
 
 
 class HttpxBabClient:
@@ -182,6 +192,7 @@ class HttpxBabClient:
         self._base_url = base_url.rstrip("/")
         self._token = token
         self._client = client or httpx.Client(timeout=httpx.Timeout(15.0, connect=5.0))
+        self._takes_back: tuple[bool, float] | None = None  # the last answer of `takes_back`, and when
 
     def _headers(self, actor: str) -> dict[str, str]:
         return {"X-Bab-Console-Token": self._token, "X-Bab-Actor": actor}
@@ -263,17 +274,54 @@ class HttpxBabClient:
             body["days"] = days
         return self._call("POST", "/requests/decide", actor, json=body, what="the decision").get("results", [])
 
+    def withdraw(self, request_id: int, reason: str | None, actor: str) -> dict:
+        """`POST /requests/{id}/withdraw`: take a request back while it still waits. 200
+        and the request, now `withdrawn`, with `decided_by` the actor, `decided_at` and
+        `reason`. 409 when it is no longer waiting, 404 for one that is not there, and
+        404 with FastAPI's own "Not Found" from a service that has no such route. The
+        service takes this from any console caller: who may take a request back is the
+        room's to check before it calls."""
+        body = {"reason": reason} if (reason or "").strip() else {}
+        return self._call("POST", f"/requests/{request_id}/withdraw", actor, json=body,
+                          what=f"taking request {request_id} back")
+
+    def takes_back(self) -> bool:
+        """Whether the service can take a waiting request back: its API description lists
+        the route (`WITHDRAW_ROUTE`). Read as `version` is, with no token, and never
+        raises: a description that cannot be read is "no", so a page offers nothing the
+        service might not do. A yes is kept `ROUTE_KEPT_S`, anything else is asked again
+        after `ROUTE_ASKED_AGAIN_S`."""
+        now = time.monotonic()
+        if self._takes_back is not None and now - self._takes_back[1] < (
+                ROUTE_KEPT_S if self._takes_back[0] else ROUTE_ASKED_AGAIN_S):
+            return self._takes_back[0]
+        found = False
+        try:
+            resp = self._client.get(f"{self._base_url}/openapi.json", timeout=VERSION_TIMEOUT_S)
+            paths = resp.json().get("paths") if resp.status_code == 200 else None
+            found = isinstance(paths, dict) and any(WITHDRAW_ROUTE.match(str(path)) for path in paths)
+        except Exception:  # a line on a page, never a failure
+            log.debug("the permission service's routes could not be read", exc_info=True)
+        self._takes_back = (found, now)
+        return found
+
     # ---- scoped changes (permission service 0.4.54): a change asked for one scope ----
     # A write shape is a permission above read that is never granted whole. A request
     # names the shape and, for each of its dimensions, the values the change is for;
     # a person approves it. The service checks nothing about who owns an agent: the
     # room's routes do, before any of these is called.
 
-    def shapes(self, integration: str, actor: str) -> dict:
+    def shapes(self, integration: str, actor: str, agent: str | None = None) -> dict:
         """`GET /integrations/{id}/shapes`: the changes a connection can take, as
         `{integration, vendor, shapes: [{shape, label, description, say, does_not_open,
-        dimensions, days, offered, why_not}], why_not}`."""
-        return self._call("GET", f"/integrations/{integration}/shapes", actor, what=f"the changes {integration} takes")
+        dimensions, days, offered, why_not}], why_not}`. With `agent` (`?agent=`) a
+        newer service also says where that agent asks: a shape that is asked for on the
+        agent's own set and not on this connection carries `ask_on` (that set's id, null
+        when it has none yet) and names it in `why_not`, and the answer carries
+        `ask_on` too. A service from before that ignores the parameter and answers as
+        it did, with no `ask_on` anywhere."""
+        return self._call("GET", f"/integrations/{integration}/shapes", actor,
+                          params={"agent": agent} if agent else None, what=f"the changes {integration} takes")
 
     def scope_values(self, integration: str, agent: str, shape: str, dimension: str, actor: str, *,
                      within: str | None = None, search: str | None = None) -> dict:
@@ -427,16 +475,27 @@ class HttpxBabClient:
             body["credential"] = credential
         return self._call("PUT", f"/integrations/{integration}", actor, json=body, what=f"connecting {integration}")
 
-    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str) -> dict:
+    def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str, *,
+                  tools: object = KEEP) -> dict:
         """Replace the two keys of a connection's spec the service decides and
         signs a carried call by: `tool_rules` (which permissions open which
         tools) and `sign` (what it puts in front of an agent's words); None
         takes a key away. Everything else the service holds for the
         connection stays, a kept credential included, and none is sent. The
         room may call it as itself (`ROOM_ACTOR`): it is how the reconcile
-        pass keeps the two current (`admin_integrations.reconcile_targets`)."""
-        return self._call("PUT", f"/integrations/{integration}/rules", actor,
-                          json={"tool_rules": tool_rules, "sign": sign}, what=f"the rules of {integration}")
+        pass keeps the two current (`admin_integrations.reconcile_targets`).
+
+        `tools` is the list of tools the connection's server offers (`{read,
+        write}`, by name), which a change that names its tools is picked from.
+        Given, it replaces the list the service keeps; None removes it; left
+        out (`KEEP`), the key is not sent and the list stays, which is also
+        how a service from before it took the list here is called. The answer
+        of a service that takes it carries `tools`, the list as kept."""
+        body: dict = {"tool_rules": tool_rules, "sign": sign}
+        if tools is not KEEP:
+            body["tools"] = tools
+        return self._call("PUT", f"/integrations/{integration}/rules", actor, json=body,
+                          what=f"the rules of {integration}")
 
     def tool_cards(self, actor: str) -> list[dict]:
         """`GET /tools/cards`: the toolsets the service serves itself as MCP servers, each
@@ -993,7 +1052,8 @@ def read_switch(vendor: dict, account: dict, grants: list[dict], pending: list[d
     permissions no longer offered), `waiting` (nothing held, a read request waits for a
     reviewer) or `off`. `asks` is what turning it on would request now, by name: the targets
     not reached and not already waiting. `waiting` says whether a read request waits, with
-    who asked and when. `held` is every read grant on the connection that the switch stands
+    who asked and when, and `requests` each one that does (`id`, `requested_by`), which is
+    what taking the switch's request back withdraws. `held` is every read grant on the connection that the switch stands
     for, which is what turning it off revokes. `part` says what is held in a few words, `covers` what read access is
     here, from the catalogue's own descriptions, and `why_not` why it cannot be turned on
     when `asks` is empty and it is not on or waiting: the ceiling carries no read permission,
@@ -1067,6 +1127,7 @@ def read_switch(vendor: dict, account: dict, grants: list[dict], pending: list[d
         "state": state, "asks": asks, "covers": covers, "part": part, "why_not": why_not,
         "waiting": bool(asked), "requested_by": first.get("requested_by") if first else None,
         "requested_at": first.get("created_at") if first else None,
+        "requests": [{"id": r.get("id"), "requested_by": r.get("requested_by")} for r in asked_rows],
         "held": [{"grant_id": g.get("id"), "name": g.get("permission"),
                   "label": permission_words(by_name.get(g.get("permission")) or g),
                   "expires_at": g.get("expires_at"), "granted_by": g.get("granted_by")} for g in held],
@@ -1173,7 +1234,9 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
     permission that changes things and is no longer offered (`hidden`, above the read tier)
     is listed too, as `legacy`: it was approved whole before changes were scoped, it is
     never widened, and it runs to its own end. A pending change is a scoped request that
-    waits for a reviewer. Nothing here grants anything."""
+    waits for a reviewer. `custom` on either says the change is one no described option
+    covers, as the service marks its own row (false from a service that does not).
+    Nothing here grants anything."""
     here = account["id"]
     by_name = {p["name"]: p for g in vendor.get("groups", []) for p in g.get("permissions", [])}
     approved, waiting = [], []
@@ -1188,7 +1251,7 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
                 "approved_by": g.get("granted_by"), "approved_at": g.get("created_at"), "term": g.get("term") or NO_END,
                 "days": g.get("days"), "expires_at": g.get("expires_at"), "flags": list(g.get("flags") or []),
                 "requested_by": g.get("requested_by"), "reason": g.get("reason"), "request_id": g.get("request_id"),
-                "legacy": False})
+                "legacy": False, "custom": bool(g.get("custom"))})
         elif row.get("hidden") and row.get("tier") != READ_TIER:
             ends = g.get("expires_at")
             approved.append({
@@ -1196,7 +1259,7 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
                 "permission": g.get("permission"), "approved_by": g.get("granted_by"),
                 "approved_at": g.get("created_at"), "term": f"until {ends}" if ends else NO_END, "days": None,
                 "expires_at": ends, "flags": [], "requested_by": None, "reason": None,
-                "request_id": g.get("request_id"), "legacy": True})
+                "request_id": g.get("request_id"), "legacy": True, "custom": False})
     for r in pending:
         if r.get("integration") != here or r.get("kind") != SCOPED_KIND:
             continue
@@ -1205,7 +1268,7 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
             "request_id": r.get("id"), "said": r.get("said") or (by_name.get(shape) or {}).get("label") or shape,
             "shape": shape, "requested_by": r.get("requested_by"), "requested_at": r.get("created_at"),
             "term": r.get("term") or NO_END, "days": r.get("days"), "flags": list(r.get("flags") or []),
-            "reason": r.get("note")})
+            "reason": r.get("note"), "custom": bool(r.get("custom"))})
     return {"approved_changes": approved, "pending_changes": waiting}
 
 

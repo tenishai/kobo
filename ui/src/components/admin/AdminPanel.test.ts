@@ -820,6 +820,59 @@ describe("AdminPanel", () => {
     expect(body.identity).toEqual({ project: "example-prod-1234", models_provider: "vertex_ai", models_project: "example-prod-1234", models_location: "global" });
   });
 
+  it("Google Cloud asks for the service account changes run as, on the sheet and under Edit on a project's row, where the room takes changes there", async () => {
+    // Offered only where the permission service takes a change on Google Cloud (`gcp_changes`):
+    // the two tests above run without it and see no such field. Sent as `change_service_account`.
+    const PROJECT = {
+      id: "example-data", vendor: "gcp", name: "Example data", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "gcp_identity", kind: "account", parent: "example-org", project: "example-data-5678", identity: { project: "example-data-5678" } },
+      created_by: "k", created_at: "2026-11-02T01:00:00", updated_at: "2026-11-02T01:00:00",
+    };
+    const ORG = { ...PROJECT, id: "example-org", name: "Example org", spec: { auth: "gcp_parent", kind: "org", parent_resource: "folders/123", identity: {} } };
+    const account = "changes@example-data-5678.iam.gserviceaccount.com";
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": ADDONS,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations/example-data/change-account": { ...PROJECT, spec: { ...PROJECT.spec, change_service_account: account } },
+      "/api/admin/integrations/gcp/setup": GCP_SETUP,
+      "/api/admin/integrations": { integrations: [ORG, PROJECT], gcp_changes: true },
+      "/api/admin/roles": ROLES,
+      "/api/admin/connections": CONNECTIONS,
+      "/api/group-requests": { requests: REQUESTS },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+
+    // A project already connected: Edit on its row, one field, one line that says reads never use it.
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit Example data" }));
+    expect(await screen.findByRole("heading", { name: "Edit Example data" })).toBeTruthy();
+    expect(screen.getByText(/Approved changes run as this account\. Reads never use it\./)).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Service account for changes (optional)"), { target: { value: account } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => {
+      const put = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith("/example-data/change-account") && init?.method === "PUT");
+      expect(JSON.parse(String(put?.[1]?.body))).toEqual({ service_account: account });
+    });
+    // An organization names none: its row has no Edit.
+    expect(screen.queryByRole("button", { name: "Edit Example org" })).toBeNull();
+
+    // The sheet, on the project scope.
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Google Cloud" }));
+    await screen.findByText("access@example.iam.gserviceaccount.com");
+    expect(screen.queryByLabelText("Service account for changes (optional)")).toBeNull();
+    await fireEvent.click(screen.getByRole("radio", { name: /A project/ }));
+    await fireEvent.input(screen.getByLabelText("Name for this connection"), { target: { value: "Example prod" } });
+    await fireEvent.input(screen.getByLabelText("Project id"), { target: { value: "example-prod-1234" } });
+    await fireEvent.input(await screen.findByLabelText("Service account for changes (optional)"), { target: { value: "changes@example-prod-1234.iam.gserviceaccount.com" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const post = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body)).identity).toEqual({
+      project: "example-prod-1234", change_service_account: "changes@example-prod-1234.iam.gserviceaccount.com",
+    });
+  });
+
   it("Self-hosted models is a form with the address, an optional key, the models and the options, and a row with its host, count, failures and Check models", async () => {
     // kobo#390. The form submits under `self_hosted_endpoint` with the key as the one secret;
     // the row shows the host alone (never the key), how many models answer and which failed,

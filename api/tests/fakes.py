@@ -2785,7 +2785,16 @@ class FakeBab:
     `scoped`; `request` refuses a shape asked for whole; `decide` approves one as a
     grant with its scope, narrowed by `scope` (values taken away, or an open dimension
     held) and ended by `days`. Every call is kept in `scoped_calls` as
-    `(what, actor, body)`."""
+    `(what, actor, body)`.
+
+    The release after 0.4.54: `withdraw` takes a waiting request back (409 once it is
+    decided, 404 for one that is not there) and `takes_back` says the route is there; a
+    test sets `withdraw_route` False to be a service without it, whose answer is
+    FastAPI's own 404. `shapes(..., agent=)` says where that agent asks (`ask_on`, on
+    the answer and on a shape asked for on the agent's own set) unless `shapes_know_agent`
+    is False. A scoped row whose shape is marked `custom` says so itself. The listing
+    answers each row's `tools` and `put_rules` takes them (`tools_puts` records each
+    list sent) unless `lists_tools` is False."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2796,6 +2805,12 @@ class FakeBab:
         self.reviewers: set[str] | None = None
         self.room_decides = True
         self.agent_route = True
+        # The release after 0.4.54, each switched off by a test that is an older service.
+        self.withdraw_route = True
+        self.shapes_know_agent = True
+        self.lists_tools = True
+        self.withdrawals: list[tuple[int, str | None, str]] = []   # (request, reason, actor)
+        self.tools_puts: list[tuple[str, object]] = []             # (integration, tools) for each list sent
         self.agents_removed: list[tuple[str, str]] = []
         # Which accounts carry the spoke role when discover probes them (#275): the first
         # does, the second does not, unless a test says otherwise.
@@ -2929,7 +2944,8 @@ class FakeBab:
         return [{**dict(i), "repositories": list(((i.get("spec") or {}).get("repositories")) or []) or None,
                  **({"credential_kept": i["integration"] in self.credentials} if i["vendor"] in self.keeps else {}),
                  **({"tool_rules": (i.get("spec") or {}).get("tool_rules"), "sign": (i.get("spec") or {}).get("sign")}
-                    if self.lists_rules else {})}
+                    if self.lists_rules else {}),
+                 **({"tools": (i.get("spec") or {}).get("tools")} if self.lists_rules and self.lists_tools else {})}
                 for i in self._integrations]
 
     def catalogue(self, vendor, actor):
@@ -2960,18 +2976,31 @@ class FakeBab:
     def _described(book: dict) -> dict:
         return {k: copy.deepcopy(v) for k, v in book.items() if k not in ("vendor", "rules")}
 
-    def shapes(self, integration, actor):
+    def shapes(self, integration, actor, agent=None):
         self._guard()
         row = self._row(integration)
         found = [b for b in self.shape_book.values() if b["vendor"] == row["vendor"]]
+        asked_for = agent if self.shapes_know_agent else None
+        # A GitHub connection keeps no set of repositories: a change there is asked for on
+        # the agent's own set, `<connection>-<agent>`, when it has one.
+        elsewhere = row["vendor"] == "github" and not row.get("parent")
+        own = next((i["integration"] for i in self._integrations
+                    if asked_for and i["integration"] == f"{integration}-{asked_for}" and i.get("parent") == integration), None)
         out = []
         for book in found:
             why = None if book["shape"] in (row.get("ceiling") or []) else (
                 f"{integration} grants nothing to agents as it is saved: an admin saves the connection with what "
                 "agents may hold there")
-            out.append({**self._described(book), "offered": why is None, "why_not": why})
+            if elsewhere:
+                lead = f"{integration} keeps no set of repositories"
+                why = ((f"{lead}: for {asked_for} it is asked for on {own}" if own else
+                        f"{lead}: {asked_for} has no set of its own under {integration} yet") if asked_for else
+                       f"{lead}: it is asked for on an agent's own set")
+            out.append({**self._described(book), "offered": why is None, "why_not": why,
+                        **({"ask_on": own} if elsewhere and asked_for else {})})
         return {"integration": integration, "vendor": row["vendor"], "shapes": out,
-                "why_not": None if found else f"{row['vendor']} has no change that can be asked for this way yet"}
+                "why_not": None if found else f"{row['vendor']} has no change that can be asked for this way yet",
+                **({"ask_on": own if elsewhere and found else None} if asked_for else {})}
 
     def _refuse(self, what: str, said: str, status: int = 422):
         raise ServiceRefused(f"the permission service refused {what}: {said}", status=status, said=said)
@@ -3082,12 +3111,12 @@ class FakeBab:
                                                    "reason": reason, "days": days, "widened_because": widened_because}))
         return self._checked(integration, shape, scope, reason, days, widened_because)
 
-    @staticmethod
-    def _summary(checked: dict) -> dict:
-        """What a listing says of a scoped row besides."""
+    def _summary(self, checked: dict) -> dict:
+        """What a listing says of a scoped row besides. A custom change says so on its own row."""
+        custom = bool((self.shape_book.get(checked["shape"]) or {}).get("custom"))
         return {"shape": checked["shape"], "scope": checked["scope"], "said": checked["said"], "opens": checked["opens"],
                 "does_not_open": checked["does_not_open"], "flags": list(checked["scope"]["flags"]),
-                "days": checked["days"], "term": checked["term"]}
+                "days": checked["days"], "term": checked["term"], **({"custom": True} if custom else {})}
 
     def request_scoped(self, agent, integration, shape, scope, reason, actor, *, days=None, widened_because=None):
         self._guard()
@@ -3167,6 +3196,27 @@ class FakeBab:
         self._guard()
         rows = [dict(r) for r in self._requests.values() if status == "all" or r["status"] == status]
         return [r for r in rows if not agent or r["agent"] == agent]
+
+    def takes_back(self) -> bool:
+        return self.withdraw_route
+
+    def withdraw(self, request_id, reason, actor):
+        """`POST /requests/{id}/withdraw`: the request, now `withdrawn`, with who took it
+        back. Nothing is granted or revoked."""
+        self._guard()
+        what = f"taking request {request_id} back"
+        if not self.withdraw_route:
+            self._refuse(what, "Not Found", 404)
+        r = self._requests.get(request_id)
+        if r is None:
+            self._refuse(what, f"no request {request_id}", 404)
+        if r["status"] != "pending":
+            self._refuse(what, f"request {request_id} is {r['status']}: only a request that is still waiting can be "
+                               "taken back", 409)
+        self.withdrawals.append((request_id, reason, actor))
+        r.update(status="withdrawn", decided_at="2026-10-29T12:05:00", decided_by=actor,
+                 reason=(reason or "").strip() or "taken back before it was decided")
+        return copy.deepcopy(r)
 
     def _room_default(self, rid) -> bool:
         r = self._requests.get(rid)
@@ -3595,7 +3645,7 @@ class FakeBab:
         provider = "bedrock" if region or any(m.get("via") for m in models) else "vertex_ai"
         return {"integration": integration, "provider": provider, "models": models, "fetched_at": "2026-11-02T12:00:00Z"}
 
-    def put_rules(self, integration, tool_rules, sign, actor):
+    def put_rules(self, integration, tool_rules, sign, actor, *, tools=KEEP):
         self._guard()
         row = next((i for i in self._integrations if i["integration"] == integration), None)
         if row is None:
@@ -3605,8 +3655,17 @@ class FakeBab:
         for key, value in (("tool_rules", tool_rules), ("sign", sign)):
             if value is not None:
                 spec[key] = value
+        # A service that takes the list here replaces it when given, removes it for None,
+        # and keeps it when the key was not sent. One from before ignores the key.
+        if tools is not KEEP and self.lists_tools:
+            self.tools_puts.append((integration, copy.deepcopy(tools)))
+            if tools is None:
+                spec.pop("tools", None)
+            else:
+                spec["tools"] = copy.deepcopy(tools)
         row["spec"] = spec
-        return {"integration": integration, "tool_rules": tool_rules, "sign": sign}
+        return {"integration": integration, "tool_rules": tool_rules, "sign": sign,
+                **({"tools": spec.get("tools")} if self.lists_tools else {})}
 
     def tool_cards(self, actor):
         self._guard()

@@ -82,7 +82,13 @@ grant is written (`gateway_pair.GatewayPair.grant`).
 A change that was approved for one scope (a scoped grant) is not a permission
 of its vendor: nobody holds it whole. It earns what the handler cards say of
 its name, and nothing from the room's own target tables, so a change in a
-Jira project never brings Atlassian's read lane with it. Where the change is
+Jira project never brings Atlassian's read lane with it. A card may put the
+one tool that changes things behind a scope of its own and name no permission
+for it (`*`), because which change a call may make is decided on each call
+(the permission service's `gcp.change` and `azure.change`, behind `gcp:write`
+and `azure:write`). That scope is earned by a change in force on the vendor
+and by nothing held whole (`CardTool.for_changes`): a read permission that
+earned it would reach the tool with only the service's own check behind it. Where the change is
 held on a vendor's own MCP server, the permission service carries each call
 and holds its tool and its arguments to the scope, and the grant names the
 tools it opens (`opens`). Such a change earns the reach to those tools:
@@ -362,8 +368,10 @@ OWN_CODE = "own-code"
 # A tool's `permissions` entry for "any permission of the card's vendor".
 ANY_PERMISSION = "*"
 # A tool's `risk`, as the platform proposal names them (agora #68): kept with the card for the
-# day calls are registered operations; nothing here decides by it yet.
+# day calls are registered operations. One thing here decides by it: a tool that changes
+# something, behind a scope of its own, that names `*` (`CardTool.for_changes`).
 RISKS = frozenset({"low", "write", "irreversible"})
+CHANGING_RISKS = frozenset({"write", "irreversible"})
 
 ALLOW_COMMIT = "kobo: allow the {vendor} tools"
 WITHDRAW_COMMIT = "kobo: withdraw the {vendor} tools"
@@ -380,12 +388,24 @@ REMOVED = "gateway lane removed"
 
 class CardTool(NamedTuple):
     """One tool as its card says: the scope a grant needs to call it (its own
-    `required_scope`, else the card's), the permissions that open it, its risk."""
+    `required_scope`, else the card's), the permissions that open it, its risk,
+    and whether that scope is one of its own, apart from the card's."""
 
     name: str
     scope: str | None
     permissions: frozenset[str]
     risk: str | None
+    apart: bool = False
+
+    @property
+    def for_changes(self) -> bool:
+        """Whether this tool's `*` means "whichever change is approved" and not
+        "any permission of the vendor": it changes something (`risk` is not
+        `low`), it sits behind a scope of its own, and it names no permission.
+        Which change a call may make is then decided on each call by whoever
+        serves the tool, so the card cannot name one. A read permission must
+        never earn that scope, so only a change approved for a scope opens it."""
+        return self.apart and self.risk in CHANGING_RISKS and ANY_PERMISSION in self.permissions
 
 
 class HandlerCard(NamedTuple):
@@ -400,8 +420,13 @@ class HandlerCard(NamedTuple):
     tools: tuple[CardTool, ...]
     description: str = ""
 
-    def opened_by(self, permission: str) -> list[CardTool]:
-        return [t for t in self.tools if permission in t.permissions or ANY_PERMISSION in t.permissions]
+    def opened_by(self, permission: str, *, change: bool = False) -> list[CardTool]:
+        """The tools `permission` opens: the ones that name it, and the ones
+        that name `*`. `change` says the permission is a change approved for a
+        scope and not one held whole: a tool whose `*` is for changes alone
+        (`CardTool.for_changes`) opens for it and for nothing held whole."""
+        return [t for t in self.tools
+                if permission in t.permissions or (ANY_PERMISSION in t.permissions and (change or not t.for_changes))]
 
 
 def parse_cards(raw: Any) -> tuple[HandlerCard, ...]:
@@ -434,9 +459,10 @@ def parse_cards(raw: Any) -> tuple[HandlerCard, ...]:
                 if permissions is not None:
                     log.warning("gateway card %s: tool %s has unreadable permissions %r", name, t["name"], permissions)
                 continue
-            scope = t.get("required_scope") if isinstance(t.get("required_scope"), str) else card_scope
+            own = t.get("required_scope") if isinstance(t.get("required_scope"), str) else None
+            scope = own if own is not None else card_scope
             risk = t.get("risk") if isinstance(t.get("risk"), str) and t.get("risk") in RISKS else None
-            tools.append(CardTool(t["name"], scope, frozenset(permissions), risk))
+            tools.append(CardTool(t["name"], scope, frozenset(permissions), risk, own is not None and own != card_scope))
         if tools:
             said = card.get("description")
             out.append(HandlerCard(name, vendor, audience == OWN_CODE, tuple(tools),
@@ -526,13 +552,14 @@ class Lanes:
         parts += self._card_lanes(vendor, permission, own_code)
         return _merged(parts) if parts else None
 
-    def _card_lanes(self, vendor: str, permission: str, own_code: bool) -> list[Lane]:
-        """The handlers with a tool `permission` opens, each as a lane."""
+    def _card_lanes(self, vendor: str, permission: str, own_code: bool, *, change: bool = False) -> list[Lane]:
+        """The handlers with a tool `permission` opens, each as a lane. `change`:
+        the permission is a change approved for a scope (`HandlerCard.opened_by`)."""
         parts: list[Lane] = []
         for card in self.cards:
             if card.vendor != vendor or (card.own_code and not own_code) or (not own_code and self._stood_in_for(card)):
                 continue
-            if opened := card.opened_by(permission):
+            if opened := card.opened_by(permission, change=change):
                 parts.append(Lane(scopes=tuple(sorted({t.scope for t in opened if t.scope})), handlers=(card.name,),
                                   allow=() if card.own_code else (f"{card.name}.*",)))
         return parts
@@ -559,13 +586,17 @@ class Lanes:
     def change_lane(self, change: Change, *, own_code: bool = False) -> Lane | None:
         """The lane one change approved for a scope earns. What the handler
         cards say of its name, as for any permission, and never the room's
-        own target tables: those are for a permission held whole. And, for a
+        own target tables: those are for a permission held whole. That
+        includes a tool that changes things behind a scope of its own and
+        names no permission (Google Cloud's and Azure's `change`, behind
+        `gcp:write` and `azure:write`), which a change opens and no
+        permission held whole does (`CardTool.for_changes`). And, for a
         change held on a carried MCP server, the reach to the tools its scope
         opens: the connection's change target, its `required_scope`, and the
         scope each opened tool sits behind when a permission earns it. A tool
         behind any other scope stays closed, and a change with no tool left
         open earns no reach. None for a change that opens nothing here."""
-        parts = self._card_lanes(change.vendor, change.permission, own_code)
+        parts = self._card_lanes(change.vendor, change.permission, own_code, change=True)
         target = self.change_target(change.connection) if change.tools else None
         if target is not None:
             wanted: set[str | None] = set()

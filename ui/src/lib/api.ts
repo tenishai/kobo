@@ -1548,6 +1548,8 @@ export type AdminIntegration = {
     /** Google Cloud (kobo#390): a project row names its project; an organization (or folder)
      * row its `parent_resource`; a row that serves the room's models carries `models`. */
     project?: string; project_number?: string; parent_resource?: string;
+    /** A Google Cloud project: the service account its approved changes run as. Reads never use it. */
+    change_service_account?: string;
     /** Azure: a subscription row names its subscription ID; a management group row its ID as `parent_resource`. */
     subscription?: string;
     /** A cloud's provider and where (Google Cloud: the Vertex AI `project` and `location`,
@@ -1667,6 +1669,9 @@ export type AdminIntegrationsPage = {
    * through an assistant: their connect sheet has no "read and write" to
    * offer. Absent on an older room, which reads as none. */
   write_by_request?: string[];
+  /** Whether the permission service offers a change on Google Cloud: a project is then
+   * asked for the service account its changes run as. Absent on an older server. */
+  gcp_changes?: boolean;
 };
 
 export async function fetchAdminIntegrations(): Promise<AdminIntegrationsPage> {
@@ -2067,6 +2072,17 @@ export async function fetchOrgAccounts(integrationId: string): Promise<OrgAccoun
   const res = await fetch(`/api/admin/integrations/${encodeURIComponent(integrationId)}/accounts`);
   const body = await parse<{ accounts: OrgAccount[] }>(res);
   return body.accounts;
+}
+
+/** Name, change or clear (empty) the service account a connected Google Cloud
+ * project's approved changes run as. The row as it then stands. */
+export async function setGcpChangeAccount(id: string, serviceAccount: string): Promise<AdminIntegration> {
+  const res = await fetch(`/api/admin/integrations/${encodeURIComponent(id)}/change-account`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ service_account: serviceAccount }),
+  });
+  return parse<AdminIntegration>(res);
 }
 
 export async function disconnectAdminIntegration(id: string): Promise<{ id: string; secret: string; gateway: string }> {
@@ -2743,17 +2759,25 @@ export type AccessFlag = { dimension: string | null; sentence: string; value?: s
  * or not at all. `optional` is an argument a call may leave out. */
 export type AccessOpensArgument = { argument: string; one_of?: string[]; like?: string; any?: boolean; optional?: boolean };
 /** One exact thing a change opens, as the permission service says it, in one
- * of three forms: a REST rule (`method`, `path`), an AWS statement (`service`
+ * of four forms: a REST rule (`method`, `path`), an AWS statement (`service`
  * `aws` with `actions`, `resources` and `conditions`, operator then key then
- * values) or a call to a tool of a carried MCP server (`tool`, `arguments`,
- * and `line`, a ready sentence). `lib/opens.ts` reads all three, and lists
- * the keys of any other form. */
+ * values), a call to a tool of a carried MCP server (`tool`, `arguments`,
+ * and `line`, a ready sentence) or a custom change over REST (`custom` true
+ * with `service`, `method`, `path`, `body` and the address it is sent to,
+ * `base`). `lib/opens.ts` reads all four, and lists the keys of any other
+ * form. */
 export type AccessOpens = {
   service?: string;
   method?: string;
   path?: string;
   text?: string[];
   about?: string;
+  /** A custom change over REST: `any` when the request named no key of the
+   * body, else the keys a body may set. */
+  body?: "any" | { keys?: string[] } | string;
+  custom?: boolean;
+  /** Where the service is, when the check knew it. */
+  base?: string;
   actions?: string[];
   resources?: string[];
   conditions?: Record<string, Record<string, string[] | string>>;
@@ -2790,6 +2814,8 @@ export type ApprovedChange = {
   expires_at: string | null;
   flags: AccessFlag[];
   legacy: boolean;
+  /** A change no described option covers, as the permission service marks it. */
+  custom?: boolean;
   /** What this change reaches in this room; null where that is not a question. */
   reach?: ChangeReachBody | null;
 };
@@ -2803,6 +2829,10 @@ export type PendingChange = {
   term: string;
   days: number | null;
   flags: AccessFlag[];
+  custom?: boolean;
+  /** Whether this person may take the request back, in a room whose
+   * permission service can. Absent on an older server. */
+  can_take_back?: boolean;
   reach?: ChangeReachBody | null;
 };
 
@@ -2869,6 +2899,12 @@ export type ReadAccess = {
   waiting: boolean;
   requested_by: string | null;
   requested_at: string | null;
+  /** Each read request that waits: what taking the switch's request back
+   * withdraws. Absent on an older server. */
+  requests?: { id: number; requested_by: string | null }[];
+  /** Whether this person may take those back, in a room whose permission
+   * service can. */
+  can_take_back?: boolean;
   /** Every read grant on the connection: what turning it off revokes. */
   held: { grant_id: number; name: string; label: string; expires_at: string | null; granted_by: string | null }[];
   /** The earliest end among `held` (RFC 3339), or null when none ends. */
@@ -2973,6 +3009,8 @@ export type AccessGrant = {
   requested_by?: string | null;
   reason?: string | null;
   opens?: AccessOpens[];
+  /** A change no described option covers, as the permission service marks it. */
+  custom?: boolean;
 };
 
 export type AccessRequest = {
@@ -3017,7 +3055,10 @@ export type AccessRequest = {
   /** On a waiting scoped request, from the room: what its change is narrowed by. */
   dimensions?: AccessDimension[];
   /** A change no described option covers, asked for by naming exactly what
-   * it opens. The Review pane marks it. */
+   * it opens. The permission service marks its own row, so the mark stays
+   * once the request is decided; for a waiting request the room adds the
+   * mark of the option it was asked through, where an older service does
+   * not. The Review pane and the Access tab label it. */
   custom?: boolean;
   /** What a waiting change would reach in this room, for its reviewer. */
   reach?: ChangeReachBody | null;
@@ -3160,6 +3201,30 @@ export async function turnOnReadAccess(name: string, connection: string): Promis
 export async function turnOffReadAccess(name: string, connection: string): Promise<ReadAccessOff> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/access/read?connection=${encodeURIComponent(connection)}`, { method: "DELETE" });
   return parse<ReadAccessOff>(res);
+}
+
+/** A request taken back while it still waited: it reads `withdrawn` from
+ * then on, with who took it back, and is never a denial. */
+export type AccessWithdrawn = {
+  id: number;
+  status: string;
+  connection: string;
+  kind: string;
+  permissions: string[];
+  said: string | null;
+  requested_by: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  reason: string | null;
+};
+
+export async function withdrawAccessRequest(name: string, requestId: number, reason?: string): Promise<AccessWithdrawn> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/access/requests/${requestId}/withdraw`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+  return parse<AccessWithdrawn>(res);
 }
 
 export async function fetchAgentLeases(name: string, days: number): Promise<AgentLeases> {

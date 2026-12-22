@@ -7,6 +7,9 @@
   // holds none. A press is one call. Turning it on files one request for
   // everything it lacks, which a reviewer decides like any other request, so
   // the switch then reads Waiting for review and is held until it is decided.
+  // While it waits, whoever filed the request or may ask for the agent can
+  // take it back (Take back), which puts the switch back to off: the room
+  // says whether this person may (`can_take_back`).
   // Turning it off revokes every read permission the agent holds there, at
   // once. Read held for one part of the vendor (asked for through an
   // assistant, by name) is said as that, in words: the switch turns it off,
@@ -18,7 +21,7 @@
   import { createMutation, useQueryClient } from "@tanstack/svelte-query";
   import { listed } from "../lib/accessLevels";
   import { errorMessage, type AccessAccount } from "../lib/api";
-  import { setReadAccessMutation } from "../lib/queries";
+  import { setReadAccessMutation, withdrawAccessRequestMutation } from "../lib/queries";
   import { whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import OnOffSwitch from "./OnOffSwitch.svelte";
@@ -48,6 +51,7 @@
   const uid = $props.id();
   const queryClient = useQueryClient();
   const press = createMutation(() => setReadAccessMutation(queryClient, agentName));
+  const takeBack = createMutation(() => withdrawAccessRequestMutation(queryClient, agentName));
 
   const read = $derived(account.read_access ?? null);
   const state = $derived(read?.state ?? "off");
@@ -56,6 +60,8 @@
   /** What a press of the switch would do, and whether this person may. */
   const disabled = $derived(frozen || !read || state === "waiting" || (held ? !canRevoke : !canTurnOn));
   const word = $derived(state === "part" ? "Part" : state === "waiting" ? "Waiting for review" : null);
+  /** The read requests that wait, when this person may take them back. */
+  const waitingIds = $derived(read?.can_take_back ? (read.requests ?? []).map((r) => r.id) : []);
 
   /** How many names a line spells out before it counts the rest. */
   const NAMED = 4;
@@ -71,7 +77,8 @@
     }
     if (state === "waiting") {
       // The word beside the switch says Waiting for review; this says who asked.
-      return read.requested_by ? `Asked by ${read.requested_by}${read.requested_at ? `, ${whenDate(read.requested_at)}` : ""}.` : "";
+      if (read.requested_by) return `Asked by ${read.requested_by}${read.requested_at ? `, ${whenDate(read.requested_at)}` : ""}.`;
+      return waitingIds.length > 0 ? "A request is waiting." : "";
     }
     if (state === "on") return read.expires_at ? `Ends ${whenDate(read.expires_at)}.` : "";
     return read.why_not ?? "";
@@ -96,6 +103,14 @@
       },
     );
   }
+
+  function withdraw(): void {
+    const where = account.name;
+    takeBack.mutate(waitingIds, {
+      onSuccess: () => toast.success("Request taken back", `Read access on ${where} was not granted. Turn it on to ask again.`),
+      onError: (err: unknown) => toast.error("Could not take the request back", errorMessage(err, "Try again.")),
+    });
+  }
 </script>
 
 <div class="read">
@@ -105,7 +120,7 @@
       checked={held}
       label={label ? `Read access on ${label}` : `Read access on ${account.name}`}
       {disabled}
-      pending={press.isPending}
+      pending={press.isPending || takeBack.isPending}
       {word}
       neutral={state === "waiting" || state === "part"}
       onchange={(on) => set(on)}
@@ -117,6 +132,9 @@
       {status}
       {#if state === "part" && canTurnOn}
         <button type="button" class="btn read__all" disabled={frozen || press.isPending} onclick={() => set(true)}>Turn on fully</button>
+      {/if}
+      {#if waitingIds.length > 0}
+        <button type="button" class="btn btn--quiet read__all read__back" disabled={frozen || takeBack.isPending} onclick={withdraw}>Take back</button>
       {/if}
     </p>
   {/if}
@@ -130,4 +148,6 @@
   .read__line { margin: 0; max-width: 60rem; color: var(--ink); font-size: 0.875rem; line-height: 1.45; }
   .read__status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
   .read__all { font-size: 0.8rem; }
+  /* Quiet, and still in ink. */
+  .read__back { color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em; }
 </style>

@@ -8,7 +8,10 @@
   // Closed: the change with the agent and the connection, then who asked,
   // when, how long it was asked for and what is wider than suggested. A
   // change no described option covers is marked Custom change, from the
-  // room's own word for it (`custom`), never from the text of a flag.
+  // request's own `custom` (the permission service marks its row, and the
+  // room adds the mark of the option it was asked through where an older
+  // service does not), never from the text of a flag. So a request keeps
+  // the mark once it is decided or taken back.
   // Open: what it opens (OpensList, every form the service sends), with one
   // line first when this room would open nothing or only part of it
   // (ReachLine), what it never does, why, and the decision. A
@@ -86,8 +89,10 @@
     onapprove(changed ? narrowing : undefined);
   }
 
+  /** A word or a dimension's name as a label: "Body key" for `body_key`. */
   function title(text: string): string {
-    return text ? `${text.slice(0, 1).toUpperCase()}${text.slice(1)}` : text;
+    const words = text.replace(/_/g, " ");
+    return words ? `${words.slice(0, 1).toUpperCase()}${words.slice(1)}` : words;
   }
   /** What a person calls a value, when the connection gave it a name. */
   function label(dimension: string, value: string): string {
@@ -191,9 +196,10 @@
       </fieldset>
     {:else}
       <p class="change__decided">
-        {title(r.status)} by {r.decided_by ?? "a reviewer"}{#if r.decided_at}, {when(r.decided_at)}{/if}.
+        <!-- Withdrawn is the requester's own end for a request, never a reviewer's denial. -->
+        {title(r.status)} by {r.decided_by ?? (r.status === "withdrawn" ? "the requester" : "a reviewer")}{#if r.decided_at}, {when(r.decided_at)}{/if}.
         {#if r.outcome?.narrowed_from}Narrowed at review.{/if}
-        {#if r.term}{title(r.term)}.{/if}
+        {#if r.term && r.status === "approved"}{title(r.term)}.{/if}
         {#if r.reason}Reason: {r.reason}{/if}
       </p>
     {/if}

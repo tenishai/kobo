@@ -68,7 +68,11 @@ project, location}` (for an organization row the named project, not the
 row's), and the probe lists models in that project at the location, refusing
 the connect when it cannot; the room's model gateway reads that spec.
 `service_account` (act as a narrower account) is no longer on the sheet but
-is still accepted for rows that carry it.
+is still accepted for rows that carry it. A project may name
+`change_service_account`, the account its approved changes run as: the
+service makes a token for it only for a change a reviewer approved, and never
+for a read. It is sent only when named (`_gcp_project_spec`), at connect and,
+for a project already connected, by `set_gcp_change_account`.
 
 Self-hosted models (kobo#390, `kobo_api.self_hosted`) is the provider that is
 only models: an OpenAI-compatible endpoint the person runs, named by them,
@@ -473,6 +477,13 @@ GCP_AUTHS = frozenset({GCP_AUTH, GCP_PARENT_AUTH})
 # A project id as Google issues them: 6 to 30 characters, lowercase letter first, letters,
 # digits and hyphens, no trailing hyphen. A parent is `folders/<number>` or `organizations/<number>`.
 _GCP_PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
+# A Google Cloud service account's email, as the permission service reads one.
+_GCP_SERVICE_ACCOUNT = re.compile(r"^[\w.+-]+@[\w.-]+\.gserviceaccount\.com$")
+# The key of a Google Cloud project's settings, here and in the permission service, that names
+# the service account its approved changes run as. Reads never use it.
+GCP_CHANGE_ACCOUNT = "change_service_account"
+GCP_CHANGE_ACCOUNT_WRONG = ("the service account for changes must be a service account's email address, such as "
+                            "changes@my-project-1234.iam.gserviceaccount.com")
 _GCP_PARENT = re.compile(r"^(folders|organizations)/\d+$")
 # A Vertex AI location: `global` or a region (`us-east5`, `europe-west4`).
 _GCP_LOCATION = re.compile(r"^(global|[a-z]+-[a-z]+\d+)$")
@@ -726,6 +737,11 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
         sa = identity.get("service_account", "").strip()
         if sa and not _EMAIL.match(sa):
             raise ConnectRefused("the service account to act as must be its email address")
+        changes = identity.get(GCP_CHANGE_ACCOUNT, "").strip()
+        if changes and not _GCP_SERVICE_ACCOUNT.match(changes):
+            raise ConnectRefused(GCP_CHANGE_ACCOUNT_WRONG)
+    if auth == GCP_PARENT_AUTH and identity.get(GCP_CHANGE_ACCOUNT, "").strip():
+        raise ConnectRefused("a service account for changes is named on a project, not on a folder or organization")
     if auth == GCP_PARENT_AUTH and not _GCP_PARENT.match(identity.get("parent_resource", "").strip()):
         raise ConnectRefused("a Google Cloud organization is named organizations/<number> (a folder, folders/<number>)")
     if auth in GCP_AUTHS:
@@ -1611,12 +1627,16 @@ CHANGE_NEVER = "The room opens this tool to no agent."
 CHANGE_NO_SET = ("A change on {name} is asked for on the agent's own set of repositories, with the repositories named. "
                  "Pick this agent's repositories first (kobo_set_agent_repositories, or on its Access tab), then "
                  "read its access again for the id to ask on.")
-CHANGE_NO_TOOL_LIST = ("The permission service has no list of {name}'s tools, so a request cannot name one: a room admin "
-                       "connects {name} again on Integrations, which sends the list.")
+CHANGE_NO_TOOL_LIST = ("The permission service has no list of {name}'s tools yet, so a request cannot name one. The room "
+                       "sends the list by itself within a few minutes. If this is still here after that, a room admin "
+                       "connects {name} again on Integrations, which sends it too.")
 CHANGE_OWN_TOKENS = ("{name} issues its own tokens, so the room has no list of its tools: a change there is asked for "
                      "every tool it offers.")
-# The row key that says the permission service was sent the server's tool lists (`service_spec`).
+# The row key that says the permission service was sent the server's tool lists (`service_spec`
+# at connect, `_reconcile_rules` for a server connected before that).
 TOOLS_SENT = "tools_sent"
+# The key the permission service keeps and lists a connection's tools under.
+SERVICE_TOOLS = "tools"
 
 
 def _signed_tools(row: AdminIntegration) -> tuple[str, ...]:
@@ -1861,7 +1881,7 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     if spec.get("auth") == MCP_SERVER_AUTH:
         out, _ = bab_mod.mcp_connection(name=row.name, address=mcp_url(spec),
                                         owner=str((spec.get("identity") or {}).get("owner") or ""))
-        out["tools"] = _tools_for_service(spec)
+        out[SERVICE_TOOLS] = _tools_for_service(spec)
     if spec.get("auth") == WIZ_AUTH:
         data_center, toolset = wiz_settings(row)
         out = {"name": row.name, "data_center": data_center, "toolset": toolset}
@@ -2068,6 +2088,16 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
     from before it listed them: it is not written to, and no connection of
     its is ever confirmed.
 
+    An MCP server connected with one token also has its tools sent, by name
+    (`spec.tools`, `{read, write}`, from the room's own row): a change that
+    names tools is picked from that list. A service that lists `tools` for
+    its connections takes the list on the same write, so a server connected
+    before the room passed the list on is sent it on the next pass, with
+    nobody connecting it again; the row then says so (`TOOLS_SENT`). A
+    service whose listing has no `tools` key is from before that and is sent
+    none here: for it the list still rides a save of the connection. An app
+    that issues its own tokens has no list to send.
+
     Signing first. A connection the room sends sign rules for (`sign_rules`)
     is confirmed when the listing answers those rules; one whose listing
     answers others is written the room's, beside the tool rules it holds, and
@@ -2095,16 +2125,19 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
     rows = [row for row in every if row.state == admin_store.STATE_APPLIED]
     refused: set[str] = set()
 
-    def write(row: AdminIntegration, rules: Any, sign: Any) -> dict | None:
+    def write(row: AdminIntegration, rules: Any, sign: Any, tools: Any = bab_mod.KEEP) -> dict | None:
         try:
-            answer = bab.put_rules(row.id, rules, sign, actor)
+            # The list rides only a write that has one to send: every other write is the
+            # call it always was.
+            answer = (bab.put_rules(row.id, rules, sign, actor) if tools is bab_mod.KEEP
+                      else bab.put_rules(row.id, rules, sign, actor, tools=tools))
         except ClientError as exc:
             counts["failed"] += 1
             refused.add(row.id)
             log.warning("the permission service refused the rules of connection %s: %s", row.id, exc)
             return None
         counts["rules"] += 1
-        listed[row.id].update({TOOL_RULES: rules, SIGN: sign})
+        listed[row.id].update({TOOL_RULES: rules, SIGN: sign, **({} if tools is bab_mod.KEEP else {SERVICE_TOOLS: tools})})
         log.info("the permission service's rules for connection %s were brought in step with the room's", row.id)
         return answer if isinstance(answer, dict) else {}
 
@@ -2128,6 +2161,7 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
 
     lanes: gateway_lane.Lanes | None = None
     offered: dict[str, list[str]] = {}
+    marked: list[str] = []  # the rows that now say the service keeps their tool list
     for row in rows:
         held = listed.get(row.id)
         if held is None or TOOL_RULES not in held or SIGN not in held or row.id in refused:
@@ -2144,8 +2178,43 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
         if wanted is None:
             continue
         rules, sign = wanted.get(TOOL_RULES), wanted.get(SIGN)
-        if _unordered(held[TOOL_RULES]) != _unordered(rules) or _unordered(held[SIGN]) != _unordered(sign):
-            write(row, rules, sign)
+        # The server's tools by name, for a service that lists them (`SERVICE_TOOLS` in its
+        # listing: one that takes the list on this route). Sent when the list it keeps is
+        # not the room's, so a server connected before the room passed its list on gets it
+        # on this pass, and one whose list was sent at connect is left alone.
+        tools = wanted.get(SERVICE_TOOLS) if SERVICE_TOOLS in held else None
+        stale = tools is not None and _kept_tool_names(held[SERVICE_TOOLS]) != tools
+        if stale or _unordered(held[TOOL_RULES]) != _unordered(rules) or _unordered(held[SIGN]) != _unordered(sign):
+            answer = write(row, rules, sign, tools if stale else bab_mod.KEEP)
+            if stale and answer is not None and _kept_tool_names(answer.get(SERVICE_TOOLS)) == tools:
+                marked += _mark_tools_sent(row)
+        elif tools is not None and not (row.spec or {}).get(TOOLS_SENT):
+            # The service already keeps the room's list (a connect that sent it before the
+            # row said so): the row now says so too.
+            marked += _mark_tools_sent(row)
+    if marked:
+        session.commit()
+
+
+def _kept_tool_names(kept: Any) -> dict[str, list[str]] | None:
+    """A connection's tools as the permission service keeps them, by name, in the shape
+    the room sends (`_tools_for_service`): the service takes a tool as its name or as
+    `{name, description}`. None for a connection it keeps no list for."""
+    if not isinstance(kept, dict):
+        return None
+    return {kind: sorted({str(t.get("name") if isinstance(t, dict) else t) for t in kept.get(kind) or []})
+            for kind in ("read", "write")}
+
+
+def _mark_tools_sent(row: AdminIntegration) -> list[str]:
+    """Say on the room's row that the permission service keeps the server's tool list
+    (`TOOLS_SENT`), which is what an agent's access answer reads before it says a
+    request cannot name a tool yet (`with_change_reach`). Answers the row's id when
+    the row changed, for the caller to commit."""
+    if (row.spec or {}).get(TOOLS_SENT):
+        return []
+    row.spec = {**(row.spec or {}), TOOLS_SENT: True}
+    return [row.id]
 
 
 def _scopes(spec: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
@@ -3142,6 +3211,9 @@ def _connect_gcp(
 
     project = identity["project"]
     service_account = identity.get("service_account") or None
+    # The account approved changes run as, when the admin named one. Sent only then, so a
+    # project connected without it is saved exactly as it was before the field was there.
+    change_account = identity.get(GCP_CHANGE_ACCOUNT) or None
     parent_id = identity.get("parent") or None
     if parent_id:
         _org_or_refused(bab, parent_id, actor, vendor="gcp")
@@ -3152,6 +3224,8 @@ def _connect_gcp(
     models_only = str(identity.get("models_only", "")).strip().lower() in ("1", "true", "yes")
     if models_only and not models:
         raise ConnectRefused("a models-only project needs its Vertex AI models ticked; otherwise connect it for its resources")
+    if models_only and change_account:
+        raise ConnectRefused("a models-only project takes no changes, so it names no service account for them")
     body: dict[str, Any] = {"project": project, "service_account": service_account}
     if models and models["project"] == project:
         # The probe reaches Vertex AI at the location too, in the same read.
@@ -3176,6 +3250,8 @@ def _connect_gcp(
         spec["models"] = models
     if models_only:
         spec["models_only"] = True
+    if change_account:
+        spec[GCP_CHANGE_ACCOUNT] = change_account
     row = admin_store.put_integration(
         session, vendor=vendor, name=name, base_access=base_access, spec=spec, credential_ref=None, actor=actor,
         integration_id=row_id,
@@ -3187,7 +3263,7 @@ def _connect_gcp(
     if models:
         detail += _vertex_detail(models, probe)
     try:
-        bab.put_integration(row.id, vendor, {"project": project, "service_account": service_account, "name": name},
+        bab.put_integration(row.id, vendor, _gcp_project_spec(name, spec),
                             [] if models_only else bab_mod.read_permissions(bab, vendor, actor), actor, parent=parent_id)
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
@@ -3195,8 +3271,83 @@ def _connect_gcp(
         return row
     detail += ("; connected in the permission service for its models alone, no agent is offered it" if models_only
                else "; connected in the permission service, agents may ask for its read permissions")
+    if change_account:
+        detail += f"; approved changes run as {change_account}"
     admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
     return row
+
+
+def _gcp_project_spec(name: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """What the permission service is told of one Google Cloud project, from the spec of
+    the room's row: the project, the service account reads act as when the row names
+    one, its name, and the service account changes run as (`GCP_CHANGE_ACCOUNT`) when it
+    names one. The last key is left out otherwise, so a project with none is described
+    as it always was."""
+    identity = spec.get("identity") or {}
+    out: dict[str, Any] = {"project": spec.get("project") or identity.get("project"),
+                           "service_account": identity.get("service_account") or None, "name": name}
+    if spec.get(GCP_CHANGE_ACCOUNT):
+        out[GCP_CHANGE_ACCOUNT] = spec[GCP_CHANGE_ACCOUNT]
+    return out
+
+
+def gcp_takes_changes(bab, actor: str) -> bool:
+    """Whether the permission service offers a change on Google Cloud: its catalogue for
+    the vendor carries a write shape. A service from before it did, or one that cannot be
+    read, is no: the Integrations page then asks for no service account for changes, at
+    connect or on a project's row."""
+    if bab is None:
+        return False
+    try:
+        tree = bab.catalogue("gcp", actor)
+    except ClientError:
+        return False
+    return any(p.get("shape") for g in tree.get("groups", []) for p in g.get("permissions", []))
+
+
+def set_gcp_change_account(session: Session, clients: Clients | None, *, integration_id: str, service_account: str,
+                           actor: str) -> AdminIntegration:
+    """Name, change or clear the service account one connected Google Cloud project's
+    approved changes run as, without connecting the project again. The permission
+    service is told first, with the ceiling and the parent it already holds for the
+    project, so nothing an agent holds there moves; the room's row follows only once it
+    has agreed. An empty `service_account` clears it: a change approved there is then
+    refused until one is named, and the service flags a request for its reviewer."""
+    bab = _bab(clients)
+    if bab is None:
+        raise ConnectRefused("Google Cloud connects through the permission service; turn Access on first")
+    row = session.get(AdminIntegration, integration_id)
+    spec = dict(row.spec or {}) if row is not None else {}
+    if row is None or row.vendor != "gcp" or spec.get("auth") != GCP_AUTH or spec.get("kind") != "account":
+        raise ConnectRefused(f"{integration_id!r} is not a connected Google Cloud project")
+    if spec.get("models_only"):
+        raise ConnectRefused(f"{row.name} serves the room's models only: it takes no changes, so it names no service "
+                             "account for them")
+    wanted = service_account.strip()
+    if wanted and not _GCP_SERVICE_ACCOUNT.match(wanted):
+        raise ConnectRefused(GCP_CHANGE_ACCOUNT_WRONG)
+    try:
+        held = next((i for i in bab.integrations(actor) if i.get("integration") == row.id), None)
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was changed") from exc
+    if held is None:
+        raise ConnectRefused(f"the permission service holds no connection {row.id!r}; connect the project again")
+    if wanted:
+        spec[GCP_CHANGE_ACCOUNT] = wanted
+    else:
+        spec.pop(GCP_CHANGE_ACCOUNT, None)
+    try:
+        bab.put_integration(row.id, row.vendor, _gcp_project_spec(row.name, spec), list(held.get("ceiling") or []),
+                            actor, parent=held.get("parent"))
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was changed") from exc
+    state, detail = row.state, row.state_detail
+    updated = admin_store.put_integration(session, vendor=row.vendor, name=row.name, base_access=row.base_access,
+                                          spec=spec, credential_ref=None, actor=actor, integration_id=row.id)
+    said = f"approved changes run as {wanted}" if wanted else "no service account for changes is named"
+    kept = re.sub(r"; (approved changes run as \S+|no service account for changes is named)$", "", detail or "")
+    admin_store.set_integration_state(session, row.id, state=state, detail=f"{kept}; {said}" if kept else said)
+    return updated
 
 
 # What an Azure connect is told in front of a permission service from before it signed in to Azure.

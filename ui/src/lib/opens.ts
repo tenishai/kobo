@@ -1,13 +1,14 @@
 // What a change opens, in plain and specific words.
 //
 // The permission service says exactly what an approved change would allow as
-// a list (`opens`), and an entry comes in one of three forms: a REST rule
+// a list (`opens`), and an entry comes in one of four forms: a REST rule
 // (`method` and `path`), an AWS statement (`service` `aws` with `actions`,
-// `resources` and `conditions`) or a call to a tool of a carried MCP server
-// (`tool`, `arguments` and `line`). A reviewer reads this before approving,
-// so each form is said as a sentence with the exact thing under it, and an
-// entry in a form this page does not know is listed key by key rather than
-// dropped or shown as JSON.
+// `resources` and `conditions`), a call to a tool of a carried MCP server
+// (`tool`, `arguments` and `line`) or a custom change over REST (`custom`
+// with `service`, `method`, `path`, `body` and `base`). A reviewer reads
+// this before approving, so each form is said as a sentence with the exact
+// thing under it, and an entry in a form this page does not know is listed
+// key by key rather than dropped or shown as JSON.
 import type { AccessOpens, AccessOpensArgument, AccessScope } from "./api";
 
 export type OpensDetail = {
@@ -116,7 +117,39 @@ function restWhere(o: AccessOpens, scope: AccessScope | null | undefined): strin
   return text ? `Where ${text}` : "";
 }
 
+/** How many segments of a path are a `*`: each stands for one whole segment. */
+function wildcards(path: string): number {
+  return path.split("/").filter((part) => part === "*").length;
+}
+
+/** A custom change over REST: one method on one path of one service, with
+ * the keys its body may set, or any body. Said as what it is and no more:
+ * the method is named, never turned into a verb, since what a POST does is
+ * the vendor's to say. The exact call sits under the sentence, then what
+ * holds the body, what a `*` stands for, and the address it is sent to when
+ * the service gave one. */
+function customRestView(o: AccessOpens): OpensView {
+  const method = String(o.method ?? "").toUpperCase();
+  const path = String(o.path ?? "");
+  const service = typeof o.service === "string" ? o.service : "";
+  const keys = typeof o.body === "object" && o.body !== null && Array.isArray(o.body.keys) ? o.body.keys.map(String) : [];
+  const stars = wildcards(path);
+  return {
+    line: `A ${method} call${service ? ` to ${service}` : ""}`,
+    code: `${method} ${path}`,
+    details: [
+      keys.length > 0
+        ? { label: "Body keys", values: keys, exact: true }
+        : { label: "Body", values: ["Any body"], exact: false },
+      ...(stars > 0 ? [{ label: "Path", values: [`${stars === 1 ? "The *" : "Each *"} is any one whole segment`], exact: false }] : []),
+      ...(typeof o.base === "string" && o.base ? [{ label: "Sent to", values: [o.base], exact: true }] : []),
+    ],
+  };
+}
+
 export function opensView(o: AccessOpens, scope?: AccessScope | null): OpensView {
+  // A custom change over REST also has a method and a path, so it is read first.
+  if (o.custom === true && typeof o.method === "string" && typeof o.path === "string") return customRestView(o);
   if (typeof o.tool === "string" && o.tool) {
     const held = (o.arguments ?? []).map(argumentLine);
     return {

@@ -58,8 +58,9 @@ from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skil
 # It was 68,025 with every operation a tool of its own (49 tools), 18,038
 # before the two access tools said where write access is asked for, 18,558
 # before they said what the Read access switch is and what a change reaches in this room,
+# 19,617 before the access read said which waiting request can be taken back,
 # and 19,458 before an agent's page said whether its tools are opened on demand.
-TOOLS_LIST_CHARS = 19_617
+TOOLS_LIST_CHARS = 19_837
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 
@@ -87,7 +88,7 @@ DESTRUCTIVE = {
     "kobo_restart_agent", "kobo_set_agent_env", "kobo_set_agent_secrets", "kobo_set_agent_skills",
     "kobo_decline_invite", "kobo_delete_knowledge", "kobo_remove_access", "kobo_remove_agent_owner",
     "kobo_remove_agent_tool", "kobo_remove_memory_file", "kobo_revoke_invite", "kobo_save_knowledge",
-    "kobo_turn_off_read_access",
+    "kobo_turn_off_read_access", "kobo_withdraw_write_request",
 }
 
 
@@ -499,6 +500,7 @@ SAME: dict[str, dict] = {
     "kobo_remove_agent_tool": {"agent": "asker", "filename": "greeter.py"},
     "kobo_remove_access": {"agent": "asker", "grant_id": 1},
     "kobo_turn_off_read_access": {"agent": "asker", "connection": "datadog"},
+    "kobo_withdraw_write_request": {"agent": "asker", "request_id": 1},
 }
 
 
@@ -611,6 +613,10 @@ PAGE_ACTIONS: list[tuple[str, dict, object, object, object]] = [
     ("kobo_get_write_request", {"agent": "asker", "request_id": 2},
      *[{"agent": "asker", "id": 2, "status": "pending", "connection": "gworkspace", "requested_by": OWNER,
         "reason": "Posts the weekly numbers.", "decided_by": None, "narrowed_from": None}] * 2, NOT_FOUND),
+    # Taking a waiting request back is for whoever filed it or runs the agent. It is never a denial.
+    ("kobo_withdraw_write_request", {"agent": "asker", "request_id": 2},
+     {"agent": "asker", "id": 2, "status": "withdrawn", "connection": "gworkspace", "kind": "scoped",
+      "requested_by": OWNER, "decided_by": OWNER, "reason": "taken back before it was decided"}, NOT_YOURS, NOT_FOUND),
     # Read access, the Access tab's one switch for a connection: off, then on.
     ("kobo_turn_off_read_access", {"agent": "asker", "connection": "gworkspace"},
      {"agent": "asker", "connection": "gworkspace", "changed": False, "revoked": []}, NOT_YOURS, NOT_FOUND),

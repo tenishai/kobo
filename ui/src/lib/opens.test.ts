@@ -44,6 +44,26 @@ describe("what a change opens, in words", () => {
     });
   });
 
+  it("says a custom change over REST by its method and service, the exact call, and any body or the keys it may set", () => {
+    const base = "https://compute.googleapis.com/compute/v1";
+    const call = { service: "compute", method: "POST", path: "projects/example-prod-1234/zones/*/instances/*/reset", custom: true, base };
+    expect(opensView({ ...call, body: "any" })).toEqual({
+      line: "A POST call to compute",
+      code: "POST projects/example-prod-1234/zones/*/instances/*/reset",
+      details: [
+        { label: "Body", values: ["Any body"], exact: false },
+        { label: "Path", values: ["Each * is any one whole segment"], exact: false },
+        { label: "Sent to", values: [base], exact: true },
+      ],
+    });
+    // The keys a body may set, a path with no *, and no address given.
+    expect(opensView({ service: "dns", method: "PATCH", path: "managedZones/example-zone", body: { keys: ["description", "labels"] }, custom: true })).toEqual({
+      line: "A PATCH call to dns",
+      code: "PATCH managedZones/example-zone",
+      details: [{ label: "Body keys", values: ["description", "labels"], exact: true }],
+    });
+  });
+
   it("lists the keys of a form it does not know, never raw JSON and never nothing", () => {
     const view = opensView({ queue: "orders", verbs: ["send", "receive"], limits: { per_minute: 60 } });
     expect(view).toEqual({

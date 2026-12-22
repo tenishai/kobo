@@ -179,6 +179,45 @@ describe("ReviewPane: a request for write access", () => {
     expect(screen.queryByRole("note")).toBeNull();
   });
 
+  it("says a custom change over REST in words, keeps its label once it is taken back, and never reads that as denied", async () => {
+    const base = "https://compute.googleapis.com/compute/v1";
+    const CUSTOM = scopedRequest(11, {
+      integration: "example-prod", shape: "gcp_custom_change", custom: true, dimensions: [],
+      said: "Custom change on compute: POST projects/example-prod-1234/zones/*/instances/*/reset",
+      flags: [
+        { dimension: null, sentence: "custom change: not one of the room's described changes" },
+        { dimension: null, sentence: "this project names no service account for changes (change_service_account) yet, so the change would be refused until it does" },
+      ],
+      opens: [{ service: "compute", method: "POST", path: "projects/example-prod-1234/zones/*/instances/*/reset", body: "any", custom: true, base }],
+      does_not_open: [],
+    });
+    const TAKEN = { ...CUSTOM, id: 12, status: "withdrawn", decided_by: "owner@example.com", decided_at: "2026-12-03T10:00:00Z", reason: "taken back before it was decided" };
+    reviewing([CUSTOM, TAKEN, request(4, "acme-audit", ["aws_ecs_update_service"], { status: "withdrawn", decided_by: "owner@example.com", reason: "taken back before it was decided" })]);
+    renderWithClient(ReviewPane);
+
+    const [waiting, taken] = (await screen.findAllByText(CUSTOM.said as string)).map((line) => within(line.closest("details") as HTMLElement));
+    // The fourth form: the method and the service, the exact call, any body, what a * is, where it goes.
+    expect(waiting.getByText("A POST call to compute")).not.toBeNull();
+    expect(waiting.getByText("POST projects/example-prod-1234/zones/*/instances/*/reset")).not.toBeNull();
+    expect(waiting.getByText("Any body")).not.toBeNull();
+    expect(waiting.getByText("Each * is any one whole segment")).not.toBeNull();
+    expect(waiting.getByText(base)).not.toBeNull();
+    // Both flags read as flags do, the one about the project's service account included.
+    expect(waiting.getByText(/Wider than suggested: custom change; this project names no service account for changes/)).not.toBeNull();
+
+    // Taken back: the label stays, the row says withdrawn and by whom, nothing to decide, and never denied.
+    expect(taken.getByText("Custom change")).not.toBeNull();
+    expect(taken.getByText("withdrawn")).not.toBeNull();
+    expect(taken.getByText(/Withdrawn by owner@example\.com/).textContent?.replace(/\s+/g, " ")).toContain("Reason: taken back before it was decided");
+    expect(taken.queryByRole("button", { name: "Deny" })).toBeNull();
+    const row = within(screen.getByRole("table")).getByText("withdrawn").closest("td") as HTMLElement;
+    expect(row.textContent).toContain("by owner@example.com");
+    expect(screen.queryByText("denied")).toBeNull();
+    // Only the one that still waits counts as waiting, and a withdrawn row cannot be ticked.
+    expect(screen.getByRole("tab", { name: /Waiting/ }).textContent).toContain("1");
+    expect((screen.getByRole("checkbox", { name: "Select request 4" }) as HTMLInputElement).disabled).toBe(true);
+  });
+
   it("tells the reviewer, before approving, when a change would open nothing or only part in this room", async () => {
     const why = "It writes words a person reads, and the room opens it only where the permission service signs them.";
     const note = "This room does not send GitHub's tool calls through the permission service.";

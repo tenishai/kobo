@@ -178,6 +178,9 @@ import {
   deleteTooling,
   destroyAgent,
   disconnectAdminIntegration,
+  setGcpChangeAccount,
+  withdrawAccessRequest,
+  type AccessWithdrawn,
   draftPersona,
   fetchAccessLeases,
   fetchAccessPicker,
@@ -963,6 +966,17 @@ export function connectAdminIntegrationMutation(queryClient: QueryClient) {
   };
 }
 
+/** The service account a Google Cloud project's approved changes run as. */
+export function setGcpChangeAccountMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (input: { id: string; serviceAccount: string }) => setGcpChangeAccount(input.id, input.serviceAccount),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "integrations"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit"] });
+    },
+  };
+}
+
 export function disconnectAdminIntegrationMutation(queryClient: QueryClient) {
   return {
     mutationFn: (id: string) => disconnectAdminIntegration(id),
@@ -1334,6 +1348,24 @@ export function setReadAccessMutation(queryClient: QueryClient, name: string) {
     mutationFn: (input: { connection: string; on: boolean }): Promise<ReadAccessOn | ReadAccessOff> =>
       input.on ? turnOnReadAccess(name, input.connection) : turnOffReadAccess(name, input.connection),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
+    },
+  };
+}
+
+/** Take back requests that still wait, one after the other (a Read switch
+ * may wait on more than one). The agent's access and the Review pane are
+ * read again whatever happened: one may have been taken back before another
+ * was refused. */
+export function withdrawAccessRequestMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: async (ids: number[]): Promise<AccessWithdrawn[]> => {
+      const taken: AccessWithdrawn[] = [];
+      for (const id of ids) taken.push(await withdrawAccessRequest(name, id));
+      return taken;
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
     },
