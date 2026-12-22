@@ -40,6 +40,15 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- Connecting Okta, or replacing its API token, hands the token to the
+  permission service when that service serves Okta's tools itself, the way an
+  Atlassian connection's email and token already are. The connection's row
+  says so. A service that does not keep Okta's credential is sent nothing, and
+  the first gateway reads its own copy as before.
+- A room that stops naming its first tool gateway takes that gateway's block
+  out of the agents it had already moved. The nightly pass visits each such
+  agent once, writes its bundle without the block, and records it; an agent
+  scaled to nothing is visited when it runs again.
 - **A room starts on the verified sources.** `skill_sources` now defaults to them, where it
   was three of Anthropic's repositories. **Upgrading:** a room that never changed its sources,
   or whose own list is still exactly those three, reads the verified sources from its next

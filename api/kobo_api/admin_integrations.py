@@ -2926,13 +2926,18 @@ def _connect_okta(
     writes = base_access == "write"
     try:
         ceiling = bab_mod.all_permissions(bab, OKTA_VENDOR, actor) if writes else bab_mod.read_permissions(bab, OKTA_VENDOR, actor)
-        bab.put_integration(row.id, OKTA_VENDOR, {"domain": domain, "name": name}, ceiling, actor)
+        for_service = {"domain": domain, "name": name}
+        bab.put_integration(row.id, OKTA_VENDOR, for_service, ceiling, actor)
+        # A service that serves Okta's tools itself makes each call with the token, so it is
+        # handed it here: on the first connect and on every Replace, which is this same path.
+        kept = _keep_basic_credential(bab, row.id, OKTA_VENDOR, for_service, ceiling, actor, {"token": token},
+                                      what="the API token")
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
                                           detail=f"{detail}; the permission service refused: {exc}")
         return row
     detail += ("; connected in the permission service, agents may ask to look people and groups up"
-               + (" and to change group membership and assignments" if writes else ""))
+               + (" and to change group membership and assignments" if writes else "")) + kept
     admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
     return row
 
@@ -3337,13 +3342,14 @@ def connect(session: Session, clients: Clients | None, config: Config, **fields)
 
 
 def _keep_basic_credential(bab, integration_id: str, vendor: str, spec: dict[str, Any], ceiling: list[str], actor: str,
-                           pair: dict[str, str]) -> str:
-    """Hand an Atlassian connection's email and API token to the permission
-    service to keep, and say so for the row's detail. The service needs the
-    pair to carry the connection's calls for a second gateway
-    (`carried_target`); the first gateway reads its own copy from the secrets
-    service as before, so a room that runs both serves the connection from
-    either.
+                           pair: dict[str, str], what: str = "the email and API token") -> str:
+    """Hand a connection's own credential to the permission service to keep,
+    and say so for the row's detail: an Atlassian connection's email and API
+    token, or Okta's API token (`what` names it in the detail). The service
+    needs it to make the connection's calls itself: carried for a second
+    gateway (`carried_target`) or as tools it serves. The first gateway reads
+    its own copy from the secrets service as before, so a room that runs both
+    serves the connection from either.
 
     Saving the connection is the only hand-over there is: the secrets service
     never gives a value back, so the room cannot pass on a pair it was given
@@ -3363,7 +3369,7 @@ def _keep_basic_credential(bab, integration_id: str, vendor: str, spec: dict[str
     if listed.get("credential_kept") is None:
         return ""
     bab.put_integration(integration_id, vendor, spec, ceiling, actor, credential=dict(pair))
-    return "; the permission service keeps the email and API token as well"
+    return f"; the permission service keeps {what} as well"
 
 
 def bedrock_models_spec(identity: dict[str, str]) -> dict[str, str] | None:

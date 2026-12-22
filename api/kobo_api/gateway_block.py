@@ -12,7 +12,11 @@ What it changes in an agent's `tools` block, and nothing else:
 - `gateway` becomes the room's: its address and where the agent reads its
   own identity token.
 - `liminal`, the block of the gateway before it, is taken out when the room
-  no longer names that gateway. A room that still names both keeps both.
+  no longer names that gateway. A room that still names both keeps both, and
+  an agent moved while it did is visited once more, on the first pass after
+  the room stops naming that gateway, to have the block taken out then. The
+  other way is not written: a room that names that gateway again gets its
+  block back in a bundle only by composing the agent again.
 
 An agent is moved only once its pod holds the identity token the block
 names: the runtime fails every turn on a token file it cannot read. So the
@@ -32,9 +36,9 @@ must not count as moved.
 
 A room that names no such gateway does nothing here. Each agent is moved
 once per address: which agents were moved, which were asked for their token,
-and for which address, is kept as one settings value (`gateway.adopted`), so
-the pass clones a repository only for an agent it still has something to
-write to.
+which no longer carry the block of the gateway before, and for which address,
+is kept as one settings value (`gateway.adopted`), so the pass clones a
+repository only for an agent it still has something to write to.
 """
 
 from __future__ import annotations
@@ -118,7 +122,8 @@ def ask_for_token(github: GitHubClient, repo: str) -> None:
         delivery.push(github, workdir, "kobo: mount the agent's token for the room's gateway", restart=False)
 
 
-def commit_gateway(github: GitHubClient, repo: str, config: Config) -> bool:
+def commit_gateway(github: GitHubClient, repo: str, config: Config,
+                   message: str = "kobo: reach tools through the room's gateway") -> bool:
     """Write the room's gateway block into `repo`'s bundle and deliver it.
     False when the bundle already says so, which pushes nothing."""
     with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +133,7 @@ def commit_gateway(github: GitHubClient, repo: str, config: Config) -> bool:
             workdir / "bundle", agentgateway_url=config.agentgateway_url, keep_liminal=bool(config.liminal_url),
         ):
             return False
-        delivery.push(github, workdir, "kobo: reach tools through the room's gateway")
+        delivery.push(github, workdir, message)
         return True
 
 
@@ -141,7 +146,12 @@ def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contr
     runtime is too old to know the gateway; `stopped`, agents scaled to
     nothing, which are left alone. A contract
     agent keeps no gojira.yaml to ask in: its token is asked for by sending
-    its contract again (`resend_contract(agent)`, `steps.resend_contract`)."""
+    its contract again (`resend_contract(agent)`, `steps.resend_contract`).
+
+    An agent moved while the room still named the gateway before keeps that
+    gateway's block. Once the room names it no longer, the agent is visited
+    one more time and the block is taken out (counted as `moved`); one scaled
+    to nothing waits until it runs again."""
     out = {"moved": 0, "already": 0, "failed": 0, "waiting": 0, "stopped": 0}
     url = config.agentgateway_url
     if not url:
@@ -151,6 +161,8 @@ def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contr
     done = set(kept.get("agents") or []) if same else set()
     asked = set(kept.get("asked") or []) if same else set()
     was_stopped = set(kept.get("stopped") or []) if same else set()
+    # Agents whose bundle is known not to carry the block of the gateway before.
+    let_go = set(kept.get("let_go") or []) if same else set()
     stopped: set[str] = set()
     written = {"stopped": was_stopped}
 
@@ -161,7 +173,7 @@ def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contr
         admin_store.put_setting(
             session, KEY,
             {"url": url, "agents": sorted(done), "asked": sorted(asked - done),
-             "stopped": sorted(written["stopped"])},
+             "stopped": sorted(written["stopped"]), "let_go": sorted(let_go & done)},
             actor="room", recorded=False,
         )
 
@@ -172,12 +184,32 @@ def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contr
         .all()
     )
     for agent in rows:
-        if agent.name in done or not owns_repo(agent):
+        if not owns_repo(agent):
             continue
         name = agent.name
+        if name in done and (config.liminal_url or name in let_go):
+            continue
         try:
             # None is a room that cannot read deployments: it moves as it always did.
             dep = delivery.agent_deployment(name)
+            if name in done:
+                # Moved while the room named the gateway before, which it has stopped naming.
+                if delivery.scaled_to_nothing(dep):
+                    continue
+                changed = commit_gateway(github, agent.repo_full_name, config,
+                                         "kobo: the room no longer names its first tool gateway")
+                let_go.add(name)
+                keep()
+                if changed:
+                    audit.record(
+                        session, action="agent.gateway", target_kind="agent", target_id=name, agent_name=name,
+                        actor=audit.ROOM_ACTOR, actor_kind=audit.ACTOR_ROOM, source=audit.SOURCE_ROOM,
+                        summary=f"The room took the tool gateway it no longer names out of agent {name}'s bundle",
+                        detail={"gateway": url},
+                    )
+                    out["moved"] += 1
+                session.commit()
+                continue
             if delivery.scaled_to_nothing(dep):
                 stopped.add(name)
                 out["stopped"] += 1
@@ -200,6 +232,8 @@ def adopt_gateway(session, config: Config, github: GitHubClient, *, resend_contr
                 continue
             moved = commit_gateway(github, agent.repo_full_name, config)
             done.add(name)
+            if not config.liminal_url:
+                let_go.add(name)
             keep()
             if moved:
                 audit.record(
