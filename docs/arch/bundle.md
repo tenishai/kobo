@@ -1,12 +1,12 @@
 ---
 card: arch-card:kobo-bundle
-updated: 2026-12-21
-anchor: api/kobo_api/composer.py sha=a330551e341339672fbbcd42e45d25f51a7d1b6c
-anchor: api/kobo_api/vendor/bundle.schema.json sha=d27a915df4c3e91a888c49cc458c80fc44f6b22f
+updated: 2026-12-22
+anchor: api/kobo_api/composer.py sha=9eb1795e3b190abf52a506e306a18f1fe5316660
+anchor: api/kobo_api/vendor/bundle.schema.json sha=48792cb8032bd10e23af5fc00055a65297758ea9
 ---
 # bundle — the daedalus agent bundle kobo writes into each agent repo
 
-The vendored schema is the `docs/bundle.schema.json` of daedalus v0.16.1 (copied 2026-12-19), the first published release that describes `tools.gateway` (which the room writes when it has an agentgateway); v0.15.0's copy (2026-12-09) is the release whose `ask` built-in group lets an agent stop and ask a person a question (`tools.builtin.ask`, which the room writes); v0.13.0's copy (2026-12-08) reads who an agent keeps things in mind for (`memory.trusted`, which the room writes); v0.12.0's copy brought memory in conversation (tenishai/kobo#615): the `memory.*` switches the room writes, and `memory.upkeep` with `memory.upkeep_minutes`, which the room does not write yet. `tests/test_wire_bundle.py::test_vendored_schema_is_the_current_copy` pins which copy it is.
+The vendored schema is the `docs/bundle.schema.json` of daedalus v0.18.0 (copied 2026-12-22), which adds `model.cache` (the room writes none; the runtime's `auto` decides) and the `pi` and Claude Code engines' `env` lists (the room writes no engine block); v0.16.1's copy (2026-12-19) is the first published release that describes `tools.gateway` (which the room writes when it has an agentgateway); v0.15.0's copy (2026-12-09) is the release whose `ask` built-in group lets an agent stop and ask a person a question (`tools.builtin.ask`, which the room writes); v0.13.0's copy (2026-12-08) reads who an agent keeps things in mind for (`memory.trusted`, which the room writes); v0.12.0's copy brought memory in conversation (tenishai/kobo#615): the `memory.*` switches the room writes, and `memory.upkeep` with `memory.upkeep_minutes`, which the room does not write yet. `tests/test_wire_bundle.py::test_vendored_schema_is_the_current_copy` pins which copy it is.
 
 WHAT / SEAM: api/kobo_api/composer.py. `BundleSpec` (dataclass) → `compose(spec, dest)` writes the tree; `validate_agent_yaml(bundle_dir)` checks it against api/kobo_api/vendor/bundle.schema.json, a verbatim copy of daedalus `docs/bundle.schema.json` (never hand-edit; re-copy from daedalus). Called by RepoStep (steps.py) for composed agents only; connected agents bring their own repo.
 OPS / FLOW: `compose` writes `Dockerfile` (single `FROM {runtime_image}` + `COPY bundle/ /bundle`), `bundle/agent.yaml`, `bundle/agent-card.json`, `bundle/persona.md`, `bundle/knowledge/self.md`, `bundle/knowledge/colleagues.md` (not when `colleague_mode` is `none`), `bundle/skills/<id>/**`, and `litestream.yml` + `entrypoint.sh` only when `memory_replica_bucket` is set. WireStep then adds `k8s/base/*` and edits `gojira.yaml` (steps.py); later lanes append `bundle/intake/*` (teach archive), tooling, and Slack transports.
