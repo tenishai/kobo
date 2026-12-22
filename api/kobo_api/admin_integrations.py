@@ -108,6 +108,21 @@ Nothing is synced to a gateway and no target is written by the connect: the
 target is the one the service's card asks for (`_reconcile_service_targets`).
 It needs the permission service, at a version that knows Fastly.
 
+Wiz (`wiz_service_account`) is Wiz's own hosted MCP server, carried by the
+permission service: the service tries the client ID and secret of a "Wiz MCP"
+integration with Wiz before anything is kept (`POST /probe/wiz`), keeps the
+pair, and signs every call it carries in with it and the tenant's data
+center. The room stores nothing of the credential. One row, id `wiz`, one
+target, `wiz-mcp`, and read only. Every agent's call is the one integration's
+at Wiz, so what an agent may call is decided by tool name: each read
+permission opens its own area's tools (`gateway_lane.WIZ_AREAS`), a tool no
+area names is open to nobody, and the rules go to the service with the
+connection (`shares_one_credential`). The pair is leased to the service's
+carrier alone, so only a gateway that reaches servers through the service can
+serve the connection: a room that names no such gateway is refused before
+Wiz is asked anything. It needs the permission service, at a version that
+knows Wiz.
+
 A room that names a second tool gateway (`kobo_api.gateway_pair`) serves from
 it every MCP server the permission service carries: the service adds the
 connection's credential to each call, so that gateway holds none.
@@ -319,6 +334,11 @@ AUTH_KINDS = {
     # Amplitude (2026-12-02): a service account (client id and secret) the permission service
     # exchanges for a short-lived token per agent. Read-only at the vendor.
     "amplitude_service_account": "an Amplitude service account the permission service exchanges for short-lived read tokens",
+    # Wiz (2026-12-22): the client ID and secret of a "Wiz MCP" integration and the tenant's data
+    # center. The permission service keeps the pair and signs each call to Wiz's hosted MCP
+    # server in with it; nothing is leased to a gateway and the room stores no secret.
+    "wiz_service_account": "a Wiz MCP integration's client ID and secret, kept by the permission service, which "
+                           "signs each call to Wiz's MCP server in with them",
 }
 DATADOG_AUTH = "datadog_service_account"
 DATADOG_VENDOR = "datadog"
@@ -476,7 +496,18 @@ MCP_SERVER_AUTH = "mcp_server"
 # listing does not hand them back.
 MCP_CLIENT_SECRET_KEY = "CLIENT_SECRET"
 AMPLITUDE_AUTH = "amplitude_service_account"
-LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH})
+# Wiz: the kind, the vendor (also the row id), the key its client secret travels under, its
+# hosted MCP server's address, the toolsets that server can be asked for (the first is the
+# default, and reads only) and what a tenant's data center looks like (us17, eu1). Its
+# credential is kept by the permission service like the two above, and is leased to the
+# service's own carrier and nobody else.
+WIZ_AUTH = "wiz_service_account"
+WIZ_VENDOR = gateway_lane.WIZ_VENDOR
+WIZ_SECRET_KEY = "CLIENT_SECRET"
+WIZ_ADDRESS = "https://mcp.app.wiz.io/"
+WIZ_TOOLSETS = ("devops", "core")
+_WIZ_DATA_CENTER = re.compile(r"^[a-z]{2,8}[0-9]{1,3}$")
+LEASED_AUTHS = frozenset({MCP_SERVER_AUTH, AMPLITUDE_AUTH, WIZ_AUTH})
 LEASED_CREDENTIAL_KEY = "TOKEN"
 LEASE_CATALOG_PREFIX = "lease:"
 MCP_VENDOR = gateway_lane.MCP_VENDOR
@@ -584,8 +615,9 @@ def gateway_holds(vendor: str, auth: str) -> bool:
     a vendor's plain token, a named key pair, an Azure app registration.
     Atlassian's token is not one: the permission service keeps a service
     account's key (`_keep_credential`). Nor is a vendor with a kind of its own
-    that the permission service serves (Okta, Fastly): only the plain `token`
-    kind is, whatever vendor it names."""
+    that the permission service serves or carries (Okta, Fastly, Wiz): only
+    the plain `token` kind is, whatever vendor it names, and a key pair made
+    the way an earlier version connected Wiz."""
     return auth in ("api_keys", "azure_federated") or (auth == "token" and vendor != ATLASSIAN_VENDOR)
 
 
@@ -715,6 +747,14 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
         region = identity.get("region", "").strip()
         if region and region not in AMPLITUDE_ADDRESSES:
             raise ConnectRefused(f"{region!r} is not an Amplitude data region; one of {', '.join(sorted(AMPLITUDE_ADDRESSES))}")
+    if auth == WIZ_AUTH:
+        if not (identity.get("client_id", "").strip() and secrets.get(WIZ_SECRET_KEY, "").strip()):
+            raise ConnectRefused("Wiz needs the client ID and the client secret of a Wiz MCP integration")
+        if not _WIZ_DATA_CENTER.match(identity.get("data_center", "").strip().lower()):
+            raise ConnectRefused("Wiz needs the tenant's data center, the short name under Tenant Info, such as us17 or eu1")
+        toolset = identity.get("toolset", "").strip().lower()
+        if toolset and toolset not in WIZ_TOOLSETS:
+            raise ConnectRefused(f"{toolset[:16]!r} is not a Wiz toolset; one of {', '.join(WIZ_TOOLSETS)}")
     if auth == SLACK_AUTH:
         try:
             room_credentials.values_from_form(room_credentials.SLACK_VENDOR, identity, secrets)
@@ -1454,6 +1494,31 @@ def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
     return out
 
 
+def wiz_settings(row: AdminIntegration) -> tuple[str, str]:
+    """The data center and the toolset a Wiz connection was made for."""
+    identity = (row.spec or {}).get("identity") or {}
+    return str(identity.get("data_center") or ""), str(identity.get("toolset") or WIZ_TOOLSETS[0])
+
+
+def wiz_address(toolset: str) -> str:
+    """Wiz's hosted MCP server, asked for one toolset. What the row shows; the permission
+    service works the address out by itself for every call it carries."""
+    return f"{WIZ_ADDRESS}?toolset={toolset}"
+
+
+def wiz_target_spec(row: AdminIntegration) -> dict[str, Any]:
+    """The target for Wiz's hosted MCP server: each named tool behind its
+    area's scope and every other tool, one Wiz adds later included, behind a
+    scope no permission earns (`gateway_lane.wiz_tool_scopes`). It is shaped
+    as the other targets whose credential the permission service keeps, so a
+    gateway that reaches servers through the service takes it
+    (`carried_target`)."""
+    out = _leased_target_spec(row, wiz_address(wiz_settings(row)[1]))
+    out["required_scope"] = gateway_lane.WIZ_CLOSED_SCOPE
+    out["tool_scopes"] = gateway_lane.wiz_tool_scopes()
+    return out
+
+
 def amplitude_region(row: AdminIntegration) -> str:
     """The data region an Amplitude connection was made for."""
     return str(((row.spec or {}).get("identity") or {}).get("region") or AMPLITUDE_DEFAULT_REGION)
@@ -1501,6 +1566,8 @@ def live_target_spec(row: AdminIntegration) -> dict[str, Any] | None:
         return mcp_server_target_spec(row)
     if auth == AMPLITUDE_AUTH:
         return amplitude_target_spec(row)
+    if auth == WIZ_AUTH:
+        return wiz_target_spec(row)
     if auth in TOKEN_AUTHS:
         return target_spec(row)
     return None
@@ -1509,7 +1576,8 @@ def live_target_spec(row: AdminIntegration) -> dict[str, Any] | None:
 def shares_one_credential(row: AdminIntegration) -> bool:
     """Whether every agent's call on this connection carries the same
     credential: Atlassian, by an account's email and API token or by a service
-    account's key, and an MCP server connected with a single token. For these
+    account's key, an MCP server connected with a single token, and Wiz, by
+    its one integration. For these
     the permission service is told which permissions open which tools
     (`service_spec`) and decides each call by them. A connection whose
     credential is made for each agent (GitHub, Datadog, Amplitude, the clouds,
@@ -1518,6 +1586,8 @@ def shares_one_credential(row: AdminIntegration) -> bool:
     auth = (row.spec or {}).get("auth", "token")
     if auth == MCP_SERVER_AUTH:
         return not issues_its_own_tokens(row)
+    if auth == WIZ_AUTH:
+        return True
     return row.vendor == ATLASSIAN_VENDOR and auth in TOKEN_AUTHS
 
 
@@ -1529,7 +1599,8 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     Atlassian credential (`_keep_credential`).
 
     It is what the service is told of the connection (an MCP server's name,
-    address and owner, `bab.mcp_connection`; nothing for Atlassian) plus
+    address and owner, `bab.mcp_connection`; Wiz's name, data center and
+    toolset; nothing for Atlassian) plus
     `tool_rules`, read off the target the gateway gets for the same row
     (`gateway_lane.tool_rules`). `permissions` is every permission the
     service offers the vendor. Never a credential.
@@ -1548,6 +1619,9 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     if spec.get("auth") == MCP_SERVER_AUTH:
         out, _ = bab_mod.mcp_connection(name=row.name, address=mcp_url(spec),
                                         owner=str((spec.get("identity") or {}).get("owner") or ""))
+    if spec.get("auth") == WIZ_AUTH:
+        data_center, toolset = wiz_settings(row)
+        out = {"name": row.name, "data_center": data_center, "toolset": toolset}
     out[TOOL_RULES] = gateway_lane.tool_rules(live_target_spec(row) or {}, gateway_lane.connection_vendor(row.vendor, row.id) or "",
                                               permissions, lanes)
     if sign is not None:
@@ -1837,7 +1911,11 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
     The rules go to the service first and the target after, and a connection
     counts as signed only once the service is known to hold its sign rules
     (`_reconcile_rules`), so the service signs before a tool it signs opens.
-    A connection that is not signed keeps its target as it is. Best effort:
+    A Wiz target is put again the same way when its tools sit behind other
+    scopes than the room's table names today (`gateway_lane.WIZ_AREAS`): the
+    table is the room's own, so a corrected one reaches the gateway, as it
+    reaches the service's rules, without the connection being saved again.
+    Any other connection that is not signed keeps its target as it is. Best effort:
     one row's refusal never stops the rest, and no admin plane means no
     target to put.
 
@@ -1861,10 +1939,10 @@ def reconcile_targets(session: Session, clients: Clients | None) -> dict[str, in
         if spec is None:
             continue
         owed = {gateway_target_name(row): spec, **extra_live_targets(row)}
-        signed = signs_writes(row)
+        follows = signs_writes(row) or (row.spec or {}).get("auth") == WIZ_AUTH
         for name, target_spec_ in owed.items():
             there = name in live
-            if there and not (signed and _scopes(live[name]) != _scopes(target_spec_)):
+            if there and not (follows and _scopes(live[name]) != _scopes(target_spec_)):
                 counts["present"] += 1
                 continue
             try:
@@ -3374,6 +3452,69 @@ def _connect_amplitude(
                               label="Amplitude's MCP server")
 
 
+# What a Wiz connect is told in a room where no gateway reaches servers through the service.
+WIZ_NEEDS_CARRIER = ("Wiz is reached through the permission service, which signs each call in itself, and this room's "
+                     "tool gateway does not reach servers that way yet, so no agent could use the connection and "
+                     "nothing was saved.")
+
+
+def _connect_wiz(
+    session: Session, clients: Clients | None, config: Config, bab, *, name: str, actor: str,
+    identity: dict[str, str], secrets: dict[str, str],
+) -> AdminIntegration:
+    """Wiz through the permission service: the service tries the Wiz MCP
+    integration's client ID and secret with Wiz once (a pair Wiz refuses is
+    kept nowhere), then keeps the pair and signs each call it carries to Wiz's
+    hosted MCP server in with it and the tenant's data center. One row, id
+    `wiz`; read only. The connection goes to the service with its tool rules
+    (`service_spec`), so no tool is open there before the rules are. The room
+    stores nothing of the credential."""
+    if bab is None:
+        raise ConnectRefused("Wiz needs the permission service, which keeps the integration's client ID and secret and "
+                             "decides what each agent may read; turn Access on first")
+    if not tool_gateway_on(config):
+        # The pair is leased to the service's own carrier alone: a gateway that holds a
+        # connection's credential itself would be handed none.
+        raise ConnectRefused(WIZ_NEEDS_CARRIER)
+    held = session.get(AdminIntegration, WIZ_VENDOR)
+    if held is not None and (held.spec or {}).get("auth") != WIZ_AUTH:
+        # A row of the key pair kind has a stored pair and a gateway target of its own,
+        # which only its Remove takes back.
+        raise ConnectRefused(f"{held.name} is connected here the way an earlier version did it; remove that "
+                             "connection first, then add Wiz again")
+    _service_knows(bab, WIZ_VENDOR, "a Wiz connection", actor)
+    client_id, secret = identity["client_id"], secrets[WIZ_SECRET_KEY].strip()
+    data_center = identity["data_center"].lower()
+    toolset = identity.get("toolset", "").lower() or WIZ_TOOLSETS[0]
+    try:
+        bab.probe_wiz(client_id, secret, data_center, toolset, actor)
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; check the client ID and secret of the Wiz MCP integration and the data center "
+                             "under Tenant Info; nothing was connected") from exc
+    spec: dict[str, Any] = {
+        "url": wiz_address(toolset),
+        "trust": "untrusted",
+        "auth": WIZ_AUTH,
+        "identity": {"client_id": client_id, "data_center": data_center, "toolset": toolset},
+        "secret_keys": [WIZ_SECRET_KEY],
+    }
+    row = admin_store.put_integration(session, vendor=WIZ_VENDOR, name=name, base_access="read", spec=spec,
+                                      credential_ref=None, actor=actor)
+    detail = f"Wiz accepted the client ID {client_id} for the {data_center} data center"
+    try:
+        bab.put_integration(row.id, WIZ_VENDOR, _spec_for_service(session, clients, bab, row, actor) or {},
+                            bab_mod.read_permissions(bab, WIZ_VENDOR, actor), actor,
+                            credential={"client_id": client_id, "client_secret": secret})
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{detail}; the permission service refused: {exc}")
+        return row
+    detail += ("; the permission service keeps it, and agents may ask to read issues, vulnerabilities, configuration, "
+               "inventory, code, runtime events and cost")
+    return _attach_mcp_target(session, clients, config, row, detail=detail, waiting=False, actor=actor,
+                              label="Wiz's MCP server")
+
+
 def _connect(
     session: Session,
     clients: Clients | None,
@@ -3430,6 +3571,8 @@ def _connect(
                                    groups=_server_groups(session, name, groups, room_groups))
     if auth == AMPLITUDE_AUTH:
         return _connect_amplitude(session, clients, config, bab, name=name, actor=actor, identity=identity, secrets=secrets)
+    if auth == WIZ_AUTH:
+        return _connect_wiz(session, clients, config, bab, name=name, actor=actor, identity=identity, secrets=secrets)
     if auth == DATADOG_AUTH:
         return _connect_datadog(session, clients, config, bab, vendor=vendor, name=name, base_access=base_access,
                                 address=address, trust=trust, actor=actor, identity=identity, secrets=secrets)
@@ -4011,7 +4154,7 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
         # under the same name must inherit nobody.
         # The connection's own lane: removing one Amplitude region leaves the other's alone.
         lane = (gateway_lane.server_lane(row.id, gateway_lane.MCP_WRITE) if auth == MCP_SERVER_AUTH
-                else gateway_lane.amplitude_lane(row.id))
+                else gateway_lane.wiz_lane() if auth == WIZ_AUTH else gateway_lane.amplitude_lane(row.id))
         try:
             swept = gateway_lane.withdraw_lane(clients, lane) if lane is not None else []
         except ClientError as exc:

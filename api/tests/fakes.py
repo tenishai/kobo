@@ -2743,6 +2743,8 @@ class FakeBab:
         # The toolsets the service serves itself, as `GET /tools/cards` lists them.
         self.own_tools: list[dict] = []
         self.amplitude_probes: list[tuple[str, str]] = []
+        self.wiz_probes: list[tuple[str, str, str]] = []
+        self.wiz_mcp_closed = False
         self.signed_identity = True
         self.mcp_probes: list[dict] = []
         self._requests: dict[int, dict] = {}
@@ -3049,6 +3051,20 @@ class FakeBab:
             out["projects"] = self.amplitude_projects
             if not self.amplitude_projects:
                 out["warnings"] = ["Amplitude shows this service account no projects, so agents will get empty answers."]
+        return out
+
+    def probe_wiz(self, client_id, client_secret, data_center, toolset, actor):
+        """`POST /probe/wiz` (bab 0.4.52). A client id with "refuse" in it is a pair Wiz turns
+        down; `wiz_mcp_closed` is a tenant whose MCP server does not open, which is a
+        warning and not a refusal. The secret is never recorded."""
+        self._guard()
+        self.wiz_probes.append((client_id, data_center, toolset))
+        if "refuse" in client_id:
+            raise ClientError(f"the permission service refused the Wiz client ID {client_id}: Wiz refused the client ID "
+                              f"and secret: HTTP 401 access_denied")
+        out = {"ok": True, "subject": client_id, "data_center": data_center, "toolset": toolset}
+        if self.wiz_mcp_closed:
+            out |= {"mcp": False, "warnings": ["Wiz took the client ID and secret, and its MCP server did not open for them."]}
         return out
 
     def mcp_identity(self, actor):

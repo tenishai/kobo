@@ -376,11 +376,12 @@ describe("AdminPanel", () => {
     expect(await screen.findByRole("heading", { name: "Add an integration" })).toBeTruthy();
     // The catalog is this room's vendors, one line each; Slack is one of them and GitHub,
     // already connected, is not offered twice.
-    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Azure", "Wiz", "Okta", "Slack"]) {
+    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Azure", "Okta", "Slack"]) {
       expect(screen.getByText(vendor)).toBeTruthy();
     }
-    // Fastly needs the permission service, which this room has off.
+    // Fastly and Wiz need the permission service, which this room has off.
     expect(screen.queryByRole("button", { name: "Add Fastly" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add Wiz" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add GitHub" })).toBeNull();
     expect(screen.queryByText("PagerDuty")).toBeNull();
     // AWS is its own sheet: what agents may read, the role three ways, paste the ARN. No key anywhere.
@@ -422,7 +423,7 @@ describe("AdminPanel", () => {
       expect(screen.queryByRole("button", { name: `Add ${vendor}` })).toBeNull();
     }
     expect(catalogFor(true, false).filter(gatewayHolds)).toEqual([]);
-    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure", "wiz"]);
+    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure"]);
     expect(catalogFor(false, false).some((c) => c.id === "datadog")).toBe(false);
     // Fastly is a kind the permission service serves: offered wherever that service is on,
     // whichever tool gateway the room names, and not without it. The entry a row of the
@@ -430,6 +431,51 @@ describe("AdminPanel", () => {
     expect(catalogFor(true, false).find((c) => c.id === "fastly")?.auth).toBe("fastly_token");
     expect(catalogFor(false).some((c) => c.id === "fastly")).toBe(false);
     expect(catalogEntry(FASTLY.vendor)?.auth).toBe("fastly_token");
+    // Wiz is carried by the permission service, so it is offered on the same terms, and a
+    // row an earlier version saved as a key pair opens the new kind's form.
+    expect(catalogFor(true, false).find((c) => c.id === "wiz")?.auth).toBe("wiz_service_account");
+    expect(catalogFor(false).some((c) => c.id === "wiz")).toBe(false);
+    expect(catalogEntry("wiz")?.auth).toBe("wiz_service_account");
+  });
+
+  it("Wiz asks for a client ID, a client secret and the data center, and says the four steps in Wiz", async () => {
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [], gateway_credentials: false },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Wiz" }));
+    expect((await screen.findByLabelText("Client secret") as HTMLInputElement).type).toBe("password");
+    expect((screen.getByLabelText("Client ID") as HTMLInputElement).type).toBe("text");
+    expect((screen.getByLabelText("Data center") as HTMLInputElement).placeholder).toBe("us17");
+    expect(document.querySelectorAll("#integration-form input[type=password]").length).toBe(1);
+    // Wiz's own server, read only: no address to type and no read or write choice.
+    expect(screen.queryByLabelText(/address/i)).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    const note = screen.getByText(/Four steps in Wiz/).textContent ?? "";
+    expect(note).toContain("Settings, Tenant, AI Features, Remote MCP Server");
+    expect(note).toContain("an integration of the type Wiz MCP");
+    expect(note).toContain("\"create penetration test findings\" unticked");
+    expect(note).toContain("limit it to Projects");
+    expect(note).toContain("the data center shown under Tenant Info");
+    expect(note).toContain("allow the room's outbound address");
+    expect(note).not.toContain("\u2014");
+    expect(screen.getByText(/The client secret is kept by the permission service alone/)).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("Client ID"), { target: { value: "wiz-client-1" } });
+    await fireEvent.input(screen.getByLabelText("Client secret"), { target: { value: "wiz-secret" } });
+    await fireEvent.input(screen.getByLabelText("Data center"), { target: { value: "us17" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(JSON.parse(String(posts()[0]?.[1]?.body))).toMatchObject({
+      vendor: "wiz", name: "Wiz", auth: "wiz_service_account", base_access: "read",
+      identity: { client_id: "wiz-client-1", data_center: "us17" }, secrets: { CLIENT_SECRET: "wiz-secret" },
+    });
   });
 
   it("Fastly asks for the API token alone and says how to make it", async () => {

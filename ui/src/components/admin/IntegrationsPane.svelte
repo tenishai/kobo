@@ -29,7 +29,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -211,8 +211,11 @@
     // Replace opens on the way the server signs the room in today; a row from before the choice is a fixed token.
     mcpSignIn = entry.preset ? "token" : server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
     mcpGroups = server && replacing ? [...(replacing.spec.groups ?? [])] : [];
+    // Replacing Wiz keeps what is not secret: only the client secret is typed again.
+    const wizKept = entry.auth === WIZ_AUTH && replacing?.spec.auth === WIZ_AUTH;
     const kept: Record<string, string | undefined> = server && replacing
       ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
+      : wizKept ? { client_id: replacing.spec.identity?.client_id, data_center: replacing.spec.identity?.data_center }
       : {};
     // Amplitude's second connection is the other data region, named for it.
     const second = entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
@@ -488,6 +491,7 @@
                     {#if i.spec.url}<span class="quiet addr">{i.spec.url}</span>{/if}
                     {#if i.spec.auth === OKTA_AUTH && i.spec.identity?.domain}<span class="quiet addr">{i.spec.identity.domain}</span>{/if}
                     {#if i.spec.auth === AMPLITUDE_AUTH}<span class="addr">Data region: {amplitudeRegion(i).toUpperCase()}</span>{/if}
+                    {#if i.spec.auth === WIZ_AUTH && i.spec.identity?.data_center}<span class="addr">Data center: {i.spec.identity.data_center}</span>{/if}
                     <!-- Connected, and reaching nothing: what the permission service's check warned of. -->
                     {#each i.spec.warnings ?? [] as warning (warning)}<span class="addr fail">{warning}</span>{/each}
                     {#if i.spec.auth === MCP_SERVER_AUTH}
@@ -745,6 +749,8 @@
         <!-- Only models: nothing is leased, so no address for the gateway and no read/write choice. -->
       {:else if form.entry.auth === AMPLITUDE_AUTH}
         <!-- Amplitude's own server for the data region, read-only: no address and no read/write choice. -->
+      {:else if form.entry.auth === WIZ_AUTH}
+        <!-- Wiz's own server, read only: no address and no read/write choice. -->
       {:else if form.entry.auth === MCP_SERVER_AUTH}
         {#if !form.entry.preset}
           <label class="field">
@@ -815,6 +821,7 @@
           {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn !== "token"}Asking the app for a token, then adding the server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === MCP_SERVER_AUTH}Asking the server for its tools, then adding it to the gateway. This can take up to a minute.
           {:else if form.entry.auth === AMPLITUDE_AUTH}Checking the service account with Amplitude, then adding its MCP server to the gateway. This can take up to a minute.
+          {:else if form.entry.auth === WIZ_AUTH}Checking the client ID and secret with Wiz, then adding its MCP server to the gateway. This can take up to a minute.
           {:else if form.vendor === "aws"}Checking the role with AWS.
           {:else}Storing the credential and adding the target to the gateway. This can take a moment.{/if}
         </p>
@@ -825,7 +832,7 @@
         <p class="page__foot">The values are kept by the room itself and never shown again{#if form.entry.auth === GITHUB_AUTH && accessOn}; the permission service checks the app with GitHub before anything is saved{/if}.</p>
       {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "identity"}
         <p class="page__foot">No secret is kept anywhere: the app trusts this room's identity. Each agent asks for this connection on its Access tab.</p>
-      {:else if form.entry.auth === MCP_SERVER_AUTH || form.entry.auth === AMPLITUDE_AUTH}
+      {:else if form.entry.auth === MCP_SERVER_AUTH || form.entry.auth === AMPLITUDE_AUTH || form.entry.auth === WIZ_AUTH}
         <p class="page__foot">The {form.entry.preset ? "key" : form.entry.auth === MCP_SERVER_AUTH && mcpSignIn === "token" ? "token" : "client secret"} is kept by the permission service alone and never shown again. Each agent asks for this connection on its Access tab.</p>
       {:else if SERVICE_AUTHS.has(form.entry.auth)}
         <p class="page__foot">The keys are kept for the permission service alone and never shown again; it checks them with {VENDOR_OF_AUTH[form.entry.auth]} before anything is saved.</p>
@@ -837,7 +844,7 @@
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (form = null)}>Cancel</button>
     <button type="submit" form="integration-form" class="btn btn--primary" disabled={connect.isPending}>
-      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.entry.preset ? `Checking with ${form.entry.preset.name}…` : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
+      {#if connect.isPending}<span class="spin spin--btn" aria-hidden="true"></span>{form?.vendor === "aws" ? "Checking with AWS…" : form?.vendor === "gcp" ? "Checking with Google Cloud…" : form?.vendor === SELF_HOSTED ? "Checking the models…" : form?.entry.preset ? `Checking with ${form.entry.preset.name}…` : form?.vendor === MCP_SERVER ? "Checking the server…" : form?.entry.auth === AMPLITUDE_AUTH ? "Checking with Amplitude…" : form?.entry.auth === WIZ_AUTH ? "Checking with Wiz…" : form && SERVICE_AUTHS.has(form.entry.auth) && (form.entry.auth !== GITHUB_AUTH || accessOn) ? `Checking with ${VENDOR_OF_AUTH[form.entry.auth]}…` : "Saving…"}
       {:else}{form?.vendor === "aws" || form?.vendor === "gcp" || form?.vendor === SELF_HOSTED || (form?.vendor === MCP_SERVER && form.mode !== "replace") ? "Connect" : form?.mode === "replace" ? "Replace" : "Add"}{/if}
     </button>
   {/snippet}

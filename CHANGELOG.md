@@ -6,6 +6,45 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Wiz connects through the permission service, read only.** Admin, Integrations, **Wiz**
+  asks for three things: the client ID and the client secret of a Wiz MCP integration, and
+  the tenant's data center (for example `us17`). The permission service tries the pair
+  with Wiz before anything is saved, then keeps it and signs each call an agent makes to
+  Wiz's own MCP server in with it. The room stores no secret, and every agent shares the
+  one integration.
+  - Four steps in Wiz first, and the form lists them: turn on Settings, Tenant, AI
+    Features, Remote MCP Server; add an integration of the type Wiz MCP with its default
+    permissions, "create penetration test findings" left unticked, limited to Projects if
+    agents should see only some; copy the client ID, the client secret and the data center
+    shown under Tenant Info; and allow the room's outbound address if the tenant restricts
+    IP addresses.
+  - On an agent's Access tab Wiz offers **Full read access**, or its areas one by one:
+    issues and threats, vulnerabilities, cloud configuration and compliance, inventory
+    and the security graph, code and pipelines, Kubernetes and runtime events, and cost.
+    An agent can call the tools of the areas it holds and no others.
+  - A tool the room has no area for is open to nobody, one Wiz adds later included. The
+    tools about secret findings, sensitive-data findings, users, service accounts and
+    roles, the system activity log and tenant contacts are never opened, and nothing is
+    written: no write permission is offered.
+  - If Wiz takes the pair and its MCP server does not open for it, the connection is
+    saved and its row says so, with where in Wiz to turn the server on.
+  - **Remove** takes the pair back from the permission service and the tools off every
+    agent.
+  - This needs the permission service at 0.4.52 or later, and a room whose tool gateway
+    reaches vendors through that service (`agentgateway_url`). In front of an older
+    service, or in a room that names only the first tool gateway, the connect is refused
+    in a sentence before Wiz is asked anything; with the permission service off Wiz is
+    not on the list.
+  - A Wiz row made by an earlier version as a key pair stays in the table as it is.
+    Remove it, then add Wiz again from its tile.
+
+### Changed
+
+- **Wiz is offered wherever the permission service is on**, and no longer as a key pair
+  the first tool gateway holds. With the permission service off it is not offered.
+
 ## [0.3.127] - 2026-12-22
 
 ### Added
