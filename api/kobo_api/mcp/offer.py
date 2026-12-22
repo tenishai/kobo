@@ -717,16 +717,18 @@ def _from_route(app: Any, route: Any, offer: Offer) -> Callable[..., Any]:
             if session_param:
                 call[session_param] = session
             answer = await _off_loop(endpoint, **call)
-            if after is not None:
-                # The route has answered and its change is made. What it left
-                # for afterwards failing is logged, as it is for a page, and
-                # the answer stands.
-                try:
-                    await after()
-                except Exception:
-                    log.exception("%s: the work its route left for after the answer failed", offer.name)
         finally:
             session.close()
+        if after is not None:
+            # The route has answered, its change is made and its session is
+            # closed, which is when a page's request runs this work too: it
+            # can be slow (a commit to an agent's repository), and a database
+            # session is never held across that. What it left for afterwards
+            # failing is logged, as it is for a page, and the answer stands.
+            try:
+                await after()
+            except Exception:
+                log.exception("%s: the work its route left for after the answer failed", offer.name)
         if not isinstance(answer, Response):
             body = answer
         elif refusal is Refusal.HIDES_AGENT:
