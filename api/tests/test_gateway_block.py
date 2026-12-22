@@ -95,3 +95,30 @@ def test_an_agent_is_pointed_at_the_gateway_only_once_its_pod_holds_the_token(se
         session.commit()
         assert gateway_block.adopt_gateway(session, config, object())["moved"] == 1
         assert written[-1] == "acme/agent-barney" and gateway_block.everyone_moved(session, config) is True
+
+
+def test_the_block_of_the_gateway_before_is_taken_out_once_the_room_stops_naming_it(session_factory, tmp_path, monkeypatch):
+    """An agent moved while the room named both gateways keeps the first one's block. When the
+    room stops naming that gateway the agent is visited once more, its bundle is written without
+    the block, and it never stops counting as moved in between."""
+    contract: dict = {}
+    wire_gateway_token(contract)
+    written = []
+    monkeypatch.setattr(delivery, "agent_deployment", lambda name: _deployment(contract))
+    monkeypatch.setattr(
+        gateway_block, "commit_gateway",
+        lambda github, repo, config, message="": written.append((repo, bool(config.liminal_url), message)) or True)
+    both = Config(workdir=tmp_path / "work", agentgateway_url=URL, liminal_url="http://first.gateway.svc:8080")
+    alone = Config(workdir=tmp_path / "work", agentgateway_url=URL)
+    with session_factory() as session:
+        session.add(Agent(name="fred", persona="p", model_id="m", status=AgentStatus.READY, repo_full_name="acme/agent-fred"))
+        session.commit()
+        assert gateway_block.adopt_gateway(session, both, object())["moved"] == 1
+        assert gateway_block.adopt_gateway(session, both, object())["moved"] == 0 and len(written) == 1
+
+        assert gateway_block.everyone_moved(session, alone) is True
+        assert gateway_block.adopt_gateway(session, alone, object())["moved"] == 1
+        assert written[-1] == ("acme/agent-fred", False, "kobo: the room no longer names its first tool gateway")
+        assert gateway_block.everyone_moved(session, alone) is True
+        nothing = {"moved": 0, "already": 0, "failed": 0, "waiting": 0, "stopped": 0}
+        assert gateway_block.adopt_gateway(session, alone, object()) == nothing and len(written) == 2

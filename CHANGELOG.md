@@ -13,6 +13,10 @@ All notable changes to kobo are documented here. The format follows
   Atlassian connection's email and token already are. The connection's row
   says so. A service that does not keep Okta's credential is sent nothing, and
   the first gateway reads its own copy as before.
+- A room that stops naming its first tool gateway takes that gateway's block
+  out of the agents it had already moved. The nightly pass visits each such
+  agent once, writes its bundle without the block, and records it; an agent
+  scaled to nothing is visited when it runs again.
 
 ## [0.3.120] - 2026-12-22
 
