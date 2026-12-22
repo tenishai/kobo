@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.124] - 2026-12-22
+
 ### Added
 
 - **An assistant can do 31 more of the things a person does on the room's pages, by name.**
