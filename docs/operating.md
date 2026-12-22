@@ -515,7 +515,11 @@ each key stands alone.
   alone until it runs again. If the room named the gateway before the deploy platform was upgraded, press Update
   every agent after the upgrade so each Deployment is rendered again. The settings
   `agentgateway_url`, `agentgateway_namespace`, `agentgateway_gateway`, `agentgateway_listener`
-  and `agentgateway_hostname` may be set in `org.yaml`.
+  and `agentgateway_hostname` may be set in `org.yaml`. So may `agentgateway_ui_url`: the
+  `https://` address where an admin opens the gateway's own UI, for a deployment that put it
+  behind a sign-in. The room only links to it, from the Tool gateway row of Admin > Services,
+  and offers no link for any other kind of address. The gateway's admin port also takes
+  requests that stop it, so give this address only to a front that passes reads.
 - *Model gateway.* `agentgateway_admin_url` beside `models_gateway_url` makes the same
   gateway the model gateway. Limits follow the calendar month. The Usage page reads the
   gateway's request log, so keep that log for as long as the page should look back.
