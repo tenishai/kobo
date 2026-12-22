@@ -571,8 +571,9 @@ _AWS_REGION = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
 # The vendors whose connect sheet asks whether agents may "read", or "read and write": the
 # choice lifts the connection's ceiling to the vendor's write permissions and does nothing
 # else. Once a vendor's write is only asked for one change at a time (`bab.write_by_request`),
-# the sheet stops asking and `bab.connect_ceiling` decides. An MCP server's sheet asks too,
-# and keeps asking: there the choice also says which tools sit behind which permission.
+# the sheet stops asking and `bab.connect_ceiling` keeps what was granted before under the
+# ceiling. An MCP server's sheet asks too, and keeps asking: there the choice also says which
+# tools sit behind which permission, so its ceiling is worked out as it always was.
 WRITE_CHOICE_VENDORS: tuple[str, ...] = (ATLASSIAN_VENDOR, OKTA_VENDOR, GWORKSPACE_VENDOR, FASTLY_VENDOR)
 
 
@@ -1698,6 +1699,24 @@ def with_change_reach(session: Session, vendors: list[dict], lanes: gateway_lane
                     tools = list(opened.get((kind, change.get(key)), ()))
                     change["reach"] = change_reach(row, lanes, tools) if row is not None and tools else None
     return vendors
+
+
+def with_request_reach(session: Session, requests: list[dict], lanes: gateway_lane.Lanes,
+                       connection_of: dict[str, str]) -> list[dict]:
+    """The Review pane's requests with what each waiting change would reach in this
+    room, so a reviewer is told before approving: a scoped request that opens tools
+    of a vendor's own MCP server gains `reach` (`held`, `closed`, `notes`, as
+    `change_reach` says them for those tools), the same answer the agent's access
+    gives for it under `pending_changes`. Null for every other request.
+    `connection_of` names the room's connection an integration sits under (an
+    agent's own repository set is under its GitHub connection)."""
+    rows = {row.id: row for row in admin_store.list_integrations(session)}
+    for request in requests:
+        tools = list(gateway_lane.opened_tools(request)) if request.get("kind") == bab_mod.SCOPED_KIND else []
+        where = str(request.get("integration") or "")
+        row = rows.get(connection_of.get(where, where))
+        request["reach"] = change_reach(row, lanes, tools) if row is not None and tools else None
+    return requests
 
 
 def amplitude_target_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -3674,7 +3693,7 @@ def _connect_mcp_server(
     detail = (f"{name} accepted the token and lists {len(tools)} tool{'' if len(tools) == 1 else 's'}: "
               f"{len(read)} marked read-only, {len(write)} not")
     try:
-        ceiling = bab_mod.connect_ceiling(bab, MCP_VENDOR, actor, writes=writes)
+        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
         _, credential = bab_mod.mcp_connection(name=name, address=address, owner=owner, token=token)
         # Every agent's call carries this one token, so the service is told which permission opens
         # which tool, from the target the gateway gets below.
@@ -3740,7 +3759,7 @@ def _connect_mcp_app(
     detail = f"{name} issued the permission service a token ({who})"
     writes = base_access == "write"
     try:
-        ceiling = bab_mod.connect_ceiling(bab, MCP_VENDOR, actor, writes=writes)
+        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
         for_service, credential = bab_mod.mcp_connection(
             name=name, address=address, owner=owner, sign_in=sign_in, token_url=token_url, resource=resource,
             client_id=client_id, client_secret=client_secret)

@@ -924,6 +924,27 @@ def write_rows(vendor: dict, account: dict, grants: list[dict], pending: list[di
             and p.get("level") not in (LEVEL_ALL, LEVEL_AREA)]
 
 
+def _other_reads(vendor: dict) -> list[dict]:
+    """The read-tier permissions of a vendor that its Read switch does not stand for: at a
+    vendor with an `all` level, every offered read permission that is neither a level nor
+    covered by that one. None at a vendor with no `all` level, where the read permissions
+    are the read access."""
+    offered = [p for g in vendor.get("groups", []) for p in g.get("permissions", [])
+               if p.get("tier") == READ_TIER and not p.get("hidden") and not p.get("shape")]
+    full = next((p for p in offered if p.get("level") == LEVEL_ALL), None)
+    if full is None:
+        return []
+    covered = set(full.get("covers") or [])
+    return [p for p in offered if p.get("level") not in (LEVEL_ALL, LEVEL_AREA) and p["name"] not in covered]
+
+
+def other_rows(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> list[dict]:
+    """One row per read-tier permission the Read switch does not stand for (`_other_reads`),
+    asked for one by one like a write permission: the Access tab's Other permissions."""
+    held, waiting = _standing(account, grants, pending)
+    return [_row(account, held, waiting, p) for p in _other_reads(vendor)]
+
+
 # ---- one connection's read access, as the Access tab's one switch ----------
 
 SWITCH_ON, SWITCH_OFF, SWITCH_PART, SWITCH_WAITING = "on", "off", "part", "waiting"
@@ -958,20 +979,22 @@ def read_switch(vendor: dict, account: dict, grants: list[dict], pending: list[d
     """One connection's read access as one switch, for the Access tab and an assistant:
     where the agent stands, what turning it on would ask for, and what read covers there.
 
-    Read access is on when the agent holds every read permission the connection allows.
-    What that takes is `targets`, the fewest permissions that reach all of it, each one a
-    person could tick and ask for themselves: the vendor's `all` level when the ceiling
-    carries it, with the read permissions it does not cover; else the `area` levels the
-    ceiling carries, with the read permissions none of them covers. A permission no tool
-    uses, one above the ceiling and one no longer offered (`hidden`) are never asked for.
+    Read means read. At a vendor with an `all` level, read access is exactly that level:
+    on asks for it and nothing else, and a read-tier permission the level does not cover
+    (using a project's models, which spends money and reads nothing) is no part of the
+    switch. It is asked for by itself (`other_rows`), is never revoked by turning read off,
+    and does not move the switch. At a vendor with no `all` level, or whose ceiling does not
+    carry it, `targets` are the `area` levels the ceiling carries with the read permissions
+    none of them covers. A permission no tool uses, one above the ceiling and one no longer
+    offered (`hidden`) are never asked for.
 
     `state` is `on` (every target held, or reached through a held level), `part` (some read
     permission held, not all of it: narrower read asked for through an assistant, or
     permissions no longer offered), `waiting` (nothing held, a read request waits for a
     reviewer) or `off`. `asks` is what turning it on would request now, by name: the targets
     not reached and not already waiting. `waiting` says whether a read request waits, with
-    who asked and when. `held` is every read grant on the connection, which is what turning
-    it off revokes. `part` says what is held in a few words, `covers` what read access is
+    who asked and when. `held` is every read grant on the connection that the switch stands
+    for, which is what turning it off revokes. `part` says what is held in a few words, `covers` what read access is
     here, from the catalogue's own descriptions, and `why_not` why it cannot be turned on
     when `asks` is empty and it is not on or waiting: the ceiling carries no read permission,
     no tool uses the ones it carries, or (GitHub) no repository set is saved yet. Nothing
@@ -987,22 +1010,23 @@ def read_switch(vendor: dict, account: dict, grants: list[dict], pending: list[d
     def allowed(p: dict) -> bool:
         return p["name"] in ceiling and p.get("tool") is not False
 
+    outside = {p["name"] for p in _other_reads(vendor)}
     if full is not None and allowed(full):
-        wide = [full]
-        covered = set(full.get("covers") or [])
+        targets = [full]
     else:
         wide = [p for p in areas if allowed(p)]
         covered = {c for a in wide for c in a.get("covers") or []}
-    targets = [*wide, *[p for p in plain if p["name"] not in covered and allowed(p)]]
+        targets = [*wide, *[p for p in plain if p["name"] not in covered and p["name"] not in outside and allowed(p)]]
 
     here = account["id"]
     held = [g for g in grants
             if g.get("integration") == here and g.get("state", "active") != "expired" and g.get("kind") != SCOPED_KIND
-            and (by_name.get(g.get("permission")) or g).get("tier") == READ_TIER]
+            and (by_name.get(g.get("permission")) or g).get("tier") == READ_TIER and g.get("permission") not in outside]
     have = {g.get("permission") for g in held}
     asked_rows = [r for r in pending if r.get("integration") == here and r.get("kind") not in ("repositories", SCOPED_KIND)
-                  and any((by_name.get(p) or {}).get("tier") == READ_TIER for p in r.get("permissions") or [])]
-    asked = {p for r in asked_rows for p in r.get("permissions") or []}
+                  and any((by_name.get(p) or {}).get("tier") == READ_TIER and p not in outside
+                          for p in r.get("permissions") or [])]
+    asked = {p for r in asked_rows for p in r.get("permissions") or []} - outside
 
     def reached(p: dict) -> bool:
         if p["name"] in have:
@@ -1032,19 +1056,11 @@ def read_switch(vendor: dict, account: dict, grants: list[dict], pending: list[d
         else:
             why_not = NO_READ_TOOL if any(p["name"] in ceiling for p in offered) else NO_READ_HERE
 
-    if full is not None and full["name"] in have and missing:
-        part = [f"all but {_listed([permission_words(p) for p in missing])}"]
-    else:
-        part = [permission_words(by_name.get(g.get("permission")) or g) for g in held] if state == SWITCH_PART else []
-    extras = [permission_words(p) for p in targets if p is not full]
-    if full is not None and full in targets:
-        covers = str(full.get("description") or "Every read permission on this connection.")
-        if extras:
-            covers = f"{covers.rstrip('.')}. Also: {_listed(extras)}."
-    elif len(targets) == 1:
+    part = [permission_words(by_name.get(g.get("permission")) or g) for g in held] if state == SWITCH_PART else []
+    if len(targets) == 1:
         covers = str(targets[0].get("description") or permission_words(targets[0]))
     else:
-        covers = _listed(extras) or None
+        covers = _listed([permission_words(p) for p in targets]) or None
     first = min(asked_rows, key=lambda r: str(r.get("created_at") or ""), default=None)
     ends = sorted(str(g["expires_at"]) for g in held if g.get("expires_at"))
     return {
@@ -1195,7 +1211,8 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
 
 def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[dict], *, known: bool) -> list[dict]:
     """`vendors` with, on every connected account: its read access as one switch
-    (`read_switch`: `read_access`, always), the write permissions still offered to tick
+    (`read_switch`: `read_access`, always), the read-tier permissions the switch does not
+    stand for (`other_rows`: `other`, always), the write permissions still offered to tick
     (`write_rows`: `write`, always), the changes it carries (`scoped_changes`:
     `approved_changes` and `pending_changes`, always) and `read` (`connection_access`) for
     every vendor that block fits, when the permission service knows levels (`known`, from
@@ -1209,6 +1226,7 @@ def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[di
                 continue
             blocks = connection_access(v, a, grants, pending) if known else None
             accounts.append({**a, "read_access": read_switch(v, a, grants, pending),
+                             "other": other_rows(v, a, grants, pending),
                              "write": write_rows(v, a, grants, pending), **(blocks or {}),
                              **scoped_changes(v, a, grants, pending)})
         out.append({**v, "accounts": accounts})
@@ -1268,12 +1286,14 @@ def write_by_request(bab: BabClient, vendors: tuple[str, ...], actor: str) -> li
 
 
 def connect_ceiling(bab: BabClient, vendor: str, actor: str, *, writes: bool) -> list[str]:
-    """The ceiling a connection gets at connect. With `writes` ("read and write" on the
-    sheet), or at a vendor whose write is only asked for one change at a time
-    (`write_by_request`), every permission the catalogue has, as before: the ones no longer
-    offered stay under it so a grant made before keeps working until it ends. Otherwise the
-    read tier and the vendor's write shapes: a connection made for reading takes a scoped
-    write request like any other, and no write permission can be ticked on it."""
+    """The ceiling the room sends when it saves a connection. With `writes` ("read and
+    write" on the sheet): every permission the catalogue has, as before. Without: the read
+    tier, as before, with one exception. At a vendor whose write is only asked for one
+    change at a time (a shape and nothing left to tick) the sheet no longer asks, so every
+    save says read; such a save still sends every permission, so a write permission the
+    service no longer offers stays under the ceiling and a grant made under it keeps
+    working until it ends. The vendor's shapes are not the room's to add: the permission
+    service puts them in every ceiling that grants anything, at save and at start."""
     try:
         tree = bab.catalogue(vendor, actor)
     except ClientError:
@@ -1282,8 +1302,7 @@ def connect_ceiling(bab: BabClient, vendor: str, actor: str, *, writes: bool) ->
     ticked, shapes = _write_stands(tree)
     if writes or (shapes and not ticked):
         return sorted(p["name"] for p in every)
-    shaped = {p["name"] for p in shapes}
-    return sorted(p["name"] for p in every if p.get("tier") == READ_TIER or p["name"] in shaped)
+    return sorted(p["name"] for p in every if p.get("tier") == READ_TIER)
 
 
 def all_permissions(bab: BabClient, vendor: str, actor: str) -> list[str]:

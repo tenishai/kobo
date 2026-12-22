@@ -5840,10 +5840,11 @@ def create_app(
         return JSONResponse(out)
 
     # ---- Read access, one switch for each connection ---------------------------
-    # Read is on or off. On asks for every read permission the connection allows, in
-    # one request, by the route and the review a person ticking each of them gets;
-    # off revokes every read permission the agent holds there, by the revoke every
-    # grant is removed by. A narrower read stays a request for single permissions
+    # Read is on or off. On asks for the connection's read access in one request (the
+    # vendor's `all` read level where it has one), by the route and the review a
+    # person asking for it by name gets; off revokes every read permission the switch
+    # stands for, by the revoke every grant is removed by. A read-tier permission that
+    # level does not cover is asked for by itself and is not the switch's. A narrower read stays a request for single permissions
     # (`kobo_request_access`), and shows on the switch as part.
 
     def _read_standing(session: Session, request: Request, name: str, connection: str):
@@ -5892,9 +5893,11 @@ def create_app(
         Read access switch. `connection` is the `id` of one of a vendor's
         `accounts` in `kobo_get_agent_access`, whose `read_access` says
         where it stands and, under `asks`, what this would request. One
-        request is filed for every read permission the connection allows
-        that the agent does not hold, and it waits for a reviewer in Admin,
-        Review like any other (`status` is the request's). `note` tells
+        request is filed for the connection's read access (the vendor's
+        full read level where it has one), and it waits for a reviewer in
+        Admin, Review like any other (`status` is the request's). A
+        read-tier permission that is not reading, listed under the
+        account's `other`, is no part of it: ask for that by name. `note` tells
         the reviewer why. `changed` false means there was nothing to ask:
         it is on already, or a request waits. For one part of a vendor instead of all of it, use
         `kobo_request_access`. Write access is never part of this. The
@@ -5904,9 +5907,9 @@ def create_app(
     def agent_read_on(
         name: str, payload: ReadAccessBody, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """The Read access switch, on: one request for every read permission the
-        connection's ceiling allows that the agent neither holds nor has asked for
-        (`bab.read_switch` `asks`), sent as the Access tab's own request is and decided
+        """The Read access switch, on: one request for the connection's read access
+        that the agent neither holds nor has asked for (`bab.read_switch` `asks`: the
+        vendor's `all` read level where it has one), sent as the Access tab's own request is and decided
         the same way. Nothing to ask is no request and no audit row."""
         bab, agent, standing, _, refusal = _read_standing(session, request, name, payload.connection)
         if refusal is not None:
@@ -6527,7 +6530,10 @@ def create_app(
         and its filing reason as `note`. One still waiting also gets
         `dimensions`, what its change is narrowed by, so the pane can offer
         a reviewer the ones the request left open, and `custom`: whether it
-        was asked through an option for a change no described option covers."""
+        was asked through an option for a change no described option covers.
+        A scoped request that opens tools of a vendor's own MCP server carries
+        `reach`: whether this room holds it to its scope, and the tools the
+        room keeps closed, with why."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6569,6 +6575,16 @@ def create_app(
                 for d in option.get("dimensions") or []]
             # A change no described option covers, said by the option it was asked through.
             r["custom"] = bool(r.get("custom") or option.get("custom"))
+        # What a change would reach in this room, said before it is approved: the answer
+        # the agent's access gives for it (`admin_integrations.change_reach`). Never a
+        # reason to fail the pane.
+        try:
+            under = {i["integration"]: str(i.get("parent") or i["integration"])
+                     for i in bab.integrations(_bab_actor(request))}
+            admin_integrations_flow.with_request_reach(
+                session, rows, gateway_lane.current(session, app.state.clients), under)
+        except ClientError as exc:
+            log.warning("what the waiting changes reach could not be read: %s", exc)
         return JSONResponse({"requests": rows})
 
     @app.post("/api/admin/access/decide")

@@ -58,7 +58,7 @@ from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skil
 # It was 68,025 with every operation a tool of its own (49 tools), 18,038
 # before the two access tools said where write access is asked for, and 18,558
 # before they said what the Read access switch is and what a change reaches in this room.
-TOOLS_LIST_CHARS = 19_350
+TOOLS_LIST_CHARS = 19_458
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 

@@ -735,8 +735,9 @@ def register(offers: Registry, app: Any) -> None:
         `areas` or single `permissions`), `read.other` are read permissions
         no level includes, and `read.individual` are permissions no longer
         offered that the agent still holds. `write`, on every connected
-        account, is one row per write permission still asked for by name.
-        Each row has the `name` to ask for, a `label`, a
+        account, is one row per write permission still asked for by name,
+        and `other` one per read-tier permission the Read access switch
+        does not cover (using a project's models). Each row has the `name` to ask for, a `label`, a
         `description` and a `status`: `granted` (with `expires_at`),
         `pending` (waiting for a reviewer), `included` (reached through the
         held level named in `included_in`), `not_permitted` (the connection
