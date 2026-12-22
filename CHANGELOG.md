@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.131] - 2026-12-22
+
 ### Changed
 
 - **An agent made before the room had its model gateway takes a helper model too.** Such
