@@ -75,6 +75,7 @@
   import { derived, writable } from "svelte/store";
   import ErrorState from "./ErrorState.svelte";
   import Modal from "./Modal.svelte";
+  import OnOffSwitch from "./OnOffSwitch.svelte";
   import Skeleton from "./Skeleton.svelte";
   import {
     errorMessage,
@@ -674,56 +675,52 @@
     <h2 id="memory-panel-heading" class="panel__heading">Memory</h2>
     {#if memory?.on}
       <p class="panel__lead">
-        Your agent keeps memory in conversation. Say "remember that" in chat and it saves it. It
-        also keeps what matters from what people tell it, and looks up what it knows when it
-        answers. File uploads here still work.
+        Say "remember that" in chat and it saves it. It also keeps what matters from what people
+        tell it. File uploads here still work.
       </p>
     {:else}
       <p class="panel__lead">
-        Your agent remembers what you teach it, through Teach this in chat or file uploads here. It
-        also keeps what colleague agents tell it, with provenance and cross-checking. It does not yet
-        learn on its own from ordinary conversation.
+        Your agent remembers what you teach it, through Teach this in chat or file uploads here,
+        and what colleague agents tell it. It does not learn on its own from ordinary conversation.
       </p>
     {/if}
   </div>
 
   {#if memory}
+    <!-- Memory in conversation: the name and one line on the left, the
+         switch on the right. Someone who may not change it, or an agent
+         whose runtime cannot do it yet, gets the word alone. -->
     <div class="memory-switch">
       <div class="memory-switch__text">
-        <span class="memory-switch__label">
-          Memory in conversation: {memory.on ? "on" : "off"}
-        </span>
+        <span class="memory-switch__label">Memory in conversation</span>
         {#if memory.on}
           <span class="memory-switch__help">
-            Nothing waits for your approval. Turn it off to go back to Teach this and Learnings.
-            It then stays off until you turn it on again.
+            Nothing waits for approval. Off brings back Teach this and Learnings, and it stays off.
           </span>
         {:else if memory.available}
           <span class="memory-switch__help">
-            On, the agent saves what people ask it to remember and learns from its conversations
-            on its own. Teach this and Learnings go away, since nothing waits for approval.
+            On, it saves what people ask it to remember and learns from its conversations.
           </span>
         {:else if memory.with_update}
           <span class="memory-switch__help">
-            Comes on by itself with the runtime update. Update the runtime under Model and
-            runtime, and the agent restarts once with both.
+            Comes on by itself with the runtime update, under Model and runtime.
           </span>
         {:else}
           <span class="memory-switch__help">
-            Needs runtime {memory.needs_runtime} or newer. Update the runtime under Model and
-            runtime first.
+            Needs runtime {memory.needs_runtime} or newer. Update it under Model and runtime.
           </span>
         {/if}
       </div>
       {#if canChangeMemory && (memory.on || memory.available)}
-        <button
-          type="button"
-          class="btn"
-          disabled={frozen || setMemory.isPending}
-          onclick={() => handleSetMemory(!memory.on)}
-        >
-          {setMemory.isPending ? "Saving…" : memory.on ? "Turn off" : "Turn on"}
-        </button>
+        <OnOffSwitch
+          checked={memory.on}
+          label="Memory in conversation"
+          disabled={frozen}
+          pending={setMemory.isPending}
+          onchange={handleSetMemory}
+        />
+      {:else}
+        <span class="memory-switch__state">{memory.on ? "On" : "Off"}</span>
       {/if}
     </div>
   {/if}
@@ -1130,7 +1127,7 @@
      means on the left, the switch on the right. Descriptions read in ink. */
   .memory-switch {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
     gap: var(--space-md);
     padding: var(--space-sm) var(--space-md);
@@ -1154,7 +1151,14 @@
 
   .memory-switch__help {
     color: var(--ink);
-    font-size: 0.9rem;
+    font-size: 0.85rem;
+  }
+
+  .memory-switch__state {
+    flex: none;
+    color: var(--ink);
+    font-size: 0.875rem;
+    font-weight: 600;
   }
 
   .memory-panel__sr-only {

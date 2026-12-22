@@ -60,7 +60,6 @@
   import ToolingPanel from "./ToolingPanel.svelte";
   import { errorMessage, KIND_COMPOSED, KIND_CONNECTED, versionOf, type ColleagueMode } from "../lib/api";
   import {
-    colleagueModeMutation,
     modelsQuery,
     updateAgentModelMutation,
     updateAgentRuntimeMutation,
@@ -122,8 +121,9 @@
      * same flag the Convert row reads. The route's own owner-or-operator
      * gate stays the real enforcement. */
     canUpdateRuntime?: boolean;
-    /** Whether the agent may consult its colleagues (issue #131). `undefined`
-     * on a room whose API predates the field: the row is then not shown. */
+    /** Whether the agent may consult its colleagues (issue #131), set in the
+     * Agent to agent section. `undefined` on a room whose API predates the
+     * field: the choice is then not shown. */
     colleagueMode?: ColleagueMode;
     /** Memory in conversation (issue #615). On, the Learnings section goes
      * and the Memory section says how the agent learns now. `undefined` on
@@ -212,7 +212,7 @@
     harnessSections(kind, { accessOn, canAdminister, memoryOn: memory?.on === true }),
   );
 
-  // The state line compares what the agent is BUILT on with what the room
+  // The Runtime row compares what the agent is BUILT on with what the room
   // builds on now. Not `runtimeImage`: for an agent that follows the room
   // that is the room's pin itself, and comparing the pin with itself said
   // "up to date" to every agent through a whole runtime move (2026-11-01).
@@ -223,6 +223,11 @@
   const behind = $derived(
     Boolean(builtRuntimeImage) && builtRuntimeImage !== roomRuntimeImage,
   );
+  // What the row names: what the agent is built on where the room can say,
+  // else the runtime the room resolved for it. The row prints the version
+  // alone; the whole reference is behind Details.
+  const runsOn = $derived(runtimeStated ? (builtRuntimeImage ?? null) : (runtimeImage ?? null));
+  let runtimeDetails = $state(false);
   const moveLabel = $derived(runtimePinned ? "Move to the room's runtime" : "Update to current");
 
   const queryClient = useQueryClient();
@@ -257,46 +262,6 @@
       },
       onError: (err: unknown) => {
         toast.error("Couldn't change the model", errorMessage(err, "Try again."));
-      },
-    });
-  }
-
-  // Colleague mode (issue #131): the same select-then-Change shape and the
-  // same gate as the model row.
-  // Labels read as a choice an owner can make, not as mode names (#264);
-  // the default says so, so a first look needs no change.
-  const COLLEAGUE_MODE_LABELS: Record<ColleagueMode, string> = {
-    default: "Yes, when it helps (default)",
-    "roster-only": "No, but knows who they are",
-    none: "No",
-  };
-  // What each mode does, under the row (issue #133): roster-only also turns
-  // off general knowledge, which the label alone doesn't say.
-  const COLLEAGUE_MODE_NOTES: Record<ColleagueMode, string> = {
-    default: "Asks the colleague whose field a question is in before answering from general knowledge.",
-    "roster-only":
-      "Knows who is in the room but can't ask them. Answers only from its own tools and memory, not general knowledge; otherwise says it doesn't know and asks you.",
-    none: "No colleague tools and no roster.",
-  };
-  // True in every mode: the mode is about what this agent may ask, not what
-  // it may be asked.
-  const COLLEAGUE_MODE_ALWAYS = "Other agents can still ask it.";
-  let pickedColleagueMode = $state<ColleagueMode | null>(null);
-  const colleagueModeChoice = $derived(pickedColleagueMode ?? colleagueMode);
-  // svelte-ignore state_referenced_locally
-  const updateColleagueMode = createMutation(() => colleagueModeMutation(queryClient, agentName));
-
-  function handleChangeColleagueMode(): void {
-    if (!colleagueModeChoice || colleagueModeChoice === colleagueMode || updateColleagueMode.isPending) {
-      return;
-    }
-    updateColleagueMode.mutate(colleagueModeChoice, {
-      onSuccess: () => {
-        pickedColleagueMode = null;
-        toast.success("Colleague mode changed", `${agentName} rebuilds with it now.`);
-      },
-      onError: (err: unknown) => {
-        toast.error("Couldn't change the colleague mode", errorMessage(err, "Try again."));
       },
     });
   }
@@ -377,108 +342,82 @@
                   {modelLabel}
                 {/if}
               </dd>
+              <!-- The helper model's radio group goes here, directly under
+                   Model, as a row of its own. -->
               <dt>Runtime</dt>
-              <dd class="harness__ref">{runtimeImage ?? "Not reported."}</dd>
-              {#if !connected}
-                <!-- Where a long task is trimmed: the room's share of the
-                     model's limit, or this agent's own. Same gate as the
-                     model row. An agent that runs its own code has none. -->
-                <dt>Long tasks</dt>
-                <dd><LongTaskSetting {agentName} canEdit={canChangeModel} {frozen} /></dd>
-              {/if}
-              {#if colleagueMode && !connected}
-                <dt>Asks other agents</dt>
-                <dd>
-                  {#if canChangeModel}
-                    <span class="harness__model-change">
-                      <select
-                        class="field__input harness__model-select"
-                        aria-label="Colleague mode"
-                        disabled={frozen || updateColleagueMode.isPending}
-                        value={colleagueModeChoice}
-                        onchange={(event) =>
-                          (pickedColleagueMode = event.currentTarget.value as ColleagueMode)}
-                      >
-                        {#each Object.entries(COLLEAGUE_MODE_LABELS) as [value, label] (value)}
-                          <option {value}>{label}</option>
-                        {/each}
-                      </select>
-                      <button
-                        type="button"
-                        class="btn"
-                        disabled={frozen ||
-                          updateColleagueMode.isPending ||
-                          colleagueModeChoice === colleagueMode}
-                        onclick={handleChangeColleagueMode}
-                      >
-                        {updateColleagueMode.isPending ? "Changing…" : "Change"}
-                      </button>
-                    </span>
-                  {:else}
-                    {COLLEAGUE_MODE_LABELS[colleagueMode]}
-                  {/if}
-                  {#if colleagueModeChoice}
-                    <p class="panel__note">{COLLEAGUE_MODE_NOTES[colleagueModeChoice]} {COLLEAGUE_MODE_ALWAYS}</p>
-                  {/if}
-                </dd>
-              {/if}
-            </dl>
-            {#if runtimeStated && roomRuntimeImage}
-              {#if !builtRuntimeImage}
-                <p class="harness__status harness__status--quiet">Checking what it runs on.</p>
-              {:else if behind}
+              <dd>
+                <!-- The version, its state and the one action, on one row. -->
                 <div class="harness__state">
-                  {#if runtimePinned}
-                    <p class="harness__status harness__status--pinned">
-                      <PushPin size={15} weight="fill" aria-hidden="true" />
-                      Pinned to {versionOf(builtRuntimeImage)}. The room builds on {versionOf(roomRuntimeImage)}.
-                    </p>
-                  {:else}
-                    <p class="harness__status harness__status--warn">
-                      <WarningCircle size={15} weight="fill" aria-hidden="true" />
-                      Runs on {versionOf(builtRuntimeImage)}. The room now builds on {versionOf(roomRuntimeImage)}.
-                    </p>
-                  {/if}
-                  {#if canUpdateRuntime}
+                  {#if runtimeStated && !builtRuntimeImage}
+                    <span class="harness__status harness__status--quiet">Checking what it runs on.</span>
+                  {:else if runsOn}
+                    <span class="harness__version" title={runsOn}>{versionOf(runsOn)}</span>
+                    {#if runtimeStated && roomRuntimeImage}
+                      {#if behind}
+                        {#if runtimePinned}
+                          <span class="harness__status harness__status--pinned">
+                            <PushPin size={15} weight="fill" aria-hidden="true" />
+                            Pinned. The room builds on {versionOf(roomRuntimeImage)}.
+                          </span>
+                        {:else}
+                          <span class="harness__status harness__status--warn">
+                            <WarningCircle size={15} weight="fill" aria-hidden="true" />
+                            The room builds on {versionOf(roomRuntimeImage)}.
+                          </span>
+                        {/if}
+                      {:else}
+                        <span class="harness__status">
+                          <CheckCircle size={15} weight="fill" aria-hidden="true" />
+                          Up to date
+                        </span>
+                        {#if runtimePinned}
+                          <!-- Current today, but held: it stays here when the
+                               room moves. The same move clears the hold. -->
+                          <span class="harness__status harness__status--pinned">
+                            <PushPin size={15} weight="fill" aria-hidden="true" />
+                            Pinned. It stays here when the room moves.
+                          </span>
+                        {/if}
+                      {/if}
+                      {#if canUpdateRuntime && (behind || runtimePinned)}
+                        <button
+                          type="button"
+                          class="btn"
+                          disabled={frozen || updateRuntime.isPending}
+                          onclick={handleUpdateRuntime}
+                        >
+                          {updateRuntime.isPending ? "Updating…" : moveLabel}
+                        </button>
+                      {/if}
+                    {/if}
                     <button
                       type="button"
-                      class="btn btn--quiet"
-                      disabled={frozen || updateRuntime.isPending}
-                      onclick={handleUpdateRuntime}
+                      class="btn--link btn--link-quiet"
+                      aria-label="Runtime details"
+                      aria-expanded={runtimeDetails}
+                      aria-controls="harness-runtime-image"
+                      onclick={() => (runtimeDetails = !runtimeDetails)}
                     >
-                      {updateRuntime.isPending ? "Updating…" : moveLabel}
+                      Details
                     </button>
+                  {:else}
+                    Not reported.
                   {/if}
                 </div>
-              {:else}
-                <div class="harness__state">
-                  <p class="harness__status">
-                    <CheckCircle size={15} weight="fill" aria-hidden="true" />
-                    Runtime is up to date
-                  </p>
-                  {#if runtimePinned}
-                    <!-- Current today, but held: it stays here when the room
-                         moves. The same move clears the hold. -->
-                    <p class="harness__status harness__status--pinned">
-                      <PushPin size={15} weight="fill" aria-hidden="true" />
-                      Pinned to {versionOf(builtRuntimeImage)}. It stays here when the room moves.
-                    </p>
-                    {#if canUpdateRuntime}
-                      <button
-                        type="button"
-                        class="btn btn--quiet"
-                        disabled={frozen || updateRuntime.isPending}
-                        onclick={handleUpdateRuntime}
-                      >
-                        {updateRuntime.isPending ? "Updating…" : moveLabel}
-                      </button>
-                    {/if}
-                  {/if}
-                </div>
+                {#if runtimeDetails && runsOn}
+                  <code id="harness-runtime-image" class="harness__ref">{runsOn}</code>
+                {/if}
+              </dd>
+              {#if !connected}
+                <!-- Where the agent trims old tool results: the room's share
+                     of the model's limit, or this agent's own. Same gate as
+                     the model row. An agent that runs its own code has none. -->
+                <dt>Auto compact</dt>
+                <dd><LongTaskSetting {agentName} canEdit={canChangeModel} {frozen} /></dd>
               {/if}
-            {/if}
+            </dl>
             {#if connected}
-              <p class="panel__note">
+              <p class="harness__own">
                 This agent brings its own harness. The room shows what it runs on
                 and nothing more.
               </p>
@@ -562,7 +501,14 @@
           <GuardrailsPanel {agentName} {frozen} />
           <ToolingPanel {agentName} {frozen} />
         {:else if id === "a2a"}
-          <AgentToAgentPanel {agentName} {frozen} />
+          <!-- Asks other agents (issue #131) is set here, with the same gate
+               as the model row. An agent that runs its own code has none. -->
+          <AgentToAgentPanel
+            {agentName}
+            {frozen}
+            colleagueMode={connected ? undefined : colleagueMode}
+            canChangeColleagueMode={canChangeModel}
+          />
         {:else if id === "memory"}
           <MemoryPanel {agentName} {frozen} {memory} canChangeMemory={canChangeModel} />
         {:else if id === "learnings"}
@@ -722,8 +668,9 @@
 
   .harness__facts dt {
     padding-right: var(--space-md);
-    color: var(--muted);
-    font-size: 0.85rem;
+    color: var(--ink);
+    font-size: 0.875rem;
+    font-weight: 600;
     line-height: 2.25rem;
   }
 
@@ -740,9 +687,17 @@
     min-height: 2.25rem;
   }
 
-  .harness__facts dd :global(.panel__note) {
-    max-width: 40rem;
-    line-height: 1.55;
+  /* The one word the Runtime row is for. */
+  .harness__version {
+    font-family: var(--font-display-mono);
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  .harness__own {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.9rem;
   }
 
   .harness__status {
@@ -779,18 +734,13 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-sm);
+    gap: var(--space-xs) var(--space-md);
   }
   .harness__model-change {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-xs);
-  }
-
-  .harness__model-select {
-    width: auto;
-    min-width: 14rem;
   }
 
   .harness__model-picker {

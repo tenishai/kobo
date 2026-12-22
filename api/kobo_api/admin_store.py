@@ -219,9 +219,9 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
                 return f"Took the typed-in limit off model {object_id}"
             return f"Set model {object_id}'s limit to {int(after['size']):,} tokens"
         if object_id != "room" and not after.get("custom"):
-            return f"Put {object_id} back on the room's setting for long tasks"
+            return f"Put {object_id} back on the room's auto compact"
         whose = "the room's" if object_id == "room" else f"{object_id}'s"
-        return f"Set {whose} long tasks to be trimmed at {after.get('percent')}% of the model's limit"
+        return f"Set {whose} auto compact to {after.get('percent')}% of the model's limit"
     if object_type == "groups":
         body = body or {}
         if action == "groups.read":

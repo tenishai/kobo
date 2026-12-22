@@ -6891,9 +6891,9 @@ def test_a_long_task_is_trimmed_at_a_share_of_the_models_limit(tmp_path):
     with session_factory() as session:
         summaries = [r.summary for r in session.query(AuditLog).filter(AuditLog.action == "context_use.set").order_by(AuditLog.id)]
     assert summaries[:3] == [
-        "Set the room's long tasks to be trimmed at 70% of the model's limit",
-        "Set the room's long tasks to be trimmed at 65% of the model's limit",
-        "Set clio's long tasks to be trimmed at 50% of the model's limit",
+        "Set the room's auto compact to 70% of the model's limit",
+        "Set the room's auto compact to 65% of the model's limit",
+        "Set clio's auto compact to 50% of the model's limit",
     ]
 
 

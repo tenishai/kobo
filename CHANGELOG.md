@@ -6,6 +6,32 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **An agent's Model and runtime section reads at a glance.** Each row is a name, its value
+  or control, and at most one short line. **Runtime** prints the version the agent is built
+  on, with its state and the one action on the same row: **Up to date**, or **The room
+  builds on** the newer version beside **Update to current**; a held agent reads
+  **Pinned**. The whole image reference is behind **Details** and no longer printed in
+  full, and the status line at the foot of the section is gone.
+- **Long tasks is now Auto compact.** The row's value is the percentage, typed in place and
+  saved with one **Save**, which restarts the agent once as before. Beside it the row says
+  **Its own value** or **The room's value**, and **Use the room's** is the way back. The
+  section under the spend limits on **Admin, Usage** and its dialog carry the same name,
+  and so do the audit sentence for a change, the refusal for a percentage out of range and
+  the summaries of `kobo_get_long_task_limit` and `kobo_set_long_task_limit`. The route,
+  the operations' names and the stored setting are unchanged.
+- **Asks other agents is set under Agent to agent.** The choice left Model and runtime: it
+  is a radio per mode at the top of the **Agent to agent** section, each with one line
+  under it, and one **Save** that is live only when the choice differs. Who may change it
+  is unchanged, and an agent that runs its own code still has none. Someone who can see an
+  agent and may not administer it no longer reads the mode, since that section is shown
+  only to those who may. The rest of the section sits under **Pairs and requests**.
+- **Memory in conversation is a switch.** Green and **On**, red and **Off**, in place of
+  the Turn on and Turn off button; a press does what the button did. Someone who may not
+  change it reads the word alone. The switch component takes `tone="state"` for these
+  colours, from the room's `--ok` and `--fail`, and a switch without it looks as it did.
+
 ## [0.3.126] - 2026-12-22
 
 ### Changed
