@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.125] - 2026-12-22
+
 ### Added
 
 - **An assistant can list, read and add vendor skills.** `kobo_list_vendor_skills` reads the
@@ -30,6 +32,9 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The admin Skills page's publisher table is three columns.** How many skills a
+  publisher holds, its licence in a word and when the room last read it sit on one line
+  under its name, so the column that opens a row stays in view in an ordinary window.
 - **The room's MCP operations run on Python 3.14 as they do on 3.12.** An operation
   declared on a route carries its argument types where the MCP SDK reads them on both, so
   the room's request context is filled in by the server and is not asked of the caller.
