@@ -2701,6 +2701,55 @@ export type AccessPermission = {
   covers?: string[];
   /** True for a permission that is no longer offered but may still be held. */
   hidden?: boolean;
+  /** True for a change that is requested for exactly what it is for, through
+   * an assistant connected to the room. It is never a row to tick. */
+  shape?: boolean;
+};
+
+/** What a scoped request or grant is for: for each thing its change is
+ * narrowed by, the values named (`where`), with what a person calls a value
+ * where the connection gave it a name (`labels`). */
+export type AccessScope = {
+  where: Record<string, string[]>;
+  labels?: Record<string, Record<string, string>>;
+  widened_because?: string | null;
+  days?: number | null;
+};
+/** One thing a reviewer is shown as wider than suggested. `dimension` is
+ * null for a flag about the request as a whole. */
+export type AccessFlag = { dimension: string | null; sentence: string; value?: string };
+/** One exact thing a change opens, as the permission service says it. */
+export type AccessOpens = { service?: string; method?: string; path?: string; text?: string[]; about?: string };
+/** One thing a change is narrowed by, as the Review pane needs it. */
+export type AccessDimension = { name: string; about?: string | null; values?: string; when_absent?: string | null; example?: string | null };
+
+/** Write access an agent holds on one connection for exactly what it is for
+ * (a scoped grant), or, with `legacy`, a write permission granted whole
+ * before changes were scoped. `said` is the line to show. */
+export type ApprovedChange = {
+  grant_id: number;
+  said: string;
+  shape: string | null;
+  approved_by: string | null;
+  /** RFC 3339. */
+  approved_at: string | null;
+  term: string;
+  days: number | null;
+  /** RFC 3339, or null for a change with no end date. */
+  expires_at: string | null;
+  flags: AccessFlag[];
+  legacy: boolean;
+};
+/** A scoped request that waits for a reviewer. */
+export type PendingChange = {
+  request_id: number;
+  said: string;
+  shape: string | null;
+  requested_by: string | null;
+  requested_at: string | null;
+  term: string;
+  days: number | null;
+  flags: AccessFlag[];
 };
 
 /** One account, project or subscription of a cloud vendor, or the single
@@ -2730,6 +2779,10 @@ export type AccessAccount = {
    * the vendor; absent otherwise, and the Access tab draws its earlier list. */
   read?: AccessRead;
   write?: AccessRow[];
+  /** The write access held here for exactly what it is for, and the requests
+   * for more that wait for a reviewer. Absent on an older server. */
+  approved_changes?: ApprovedChange[];
+  pending_changes?: PendingChange[];
 };
 
 /** Where one row of a connection stands, the first that applies:
@@ -2818,6 +2871,17 @@ export type AccessGrant = {
   created_at: string;
   request_id: number | null;
   state: "active" | "expired" | string;
+  /** `scoped` for write access held for exactly what it is for, with the
+   * permission service's own account of it. Absent on any other grant. */
+  kind?: "scoped" | string;
+  shape?: string;
+  said?: string;
+  scope?: AccessScope | null;
+  flags?: AccessFlag[];
+  days?: number | null;
+  term?: string;
+  requested_by?: string | null;
+  reason?: string | null;
 };
 
 export type AccessRequest = {
@@ -2829,7 +2893,7 @@ export type AccessRequest = {
   /** `repositories` is an owner's pick on a GitHub set the agent already
    * holds a level on: `proposal` is what it would change, `permissions` the
    * levels the new repositories would be reached with. */
-  kind: "standing" | "lease" | "repositories" | string;
+  kind: "standing" | "lease" | "repositories" | "scoped" | string;
   status: "pending" | "approved" | "refused" | "denied" | "withdrawn" | string;
   requested_by: string;
   note: string | null;
@@ -2846,6 +2910,21 @@ export type AccessRequest = {
   /** The request's set is every repository, for Read alone. */
   all_repositories?: boolean;
   proposal?: { added: string[]; removed: string[]; all?: boolean } | null;
+  /** A scoped request (`kind` `scoped`) is one change for exactly what it is
+   * for, in the permission service's own words: the line a reviewer reads
+   * (`said`), the exact things it opens and what it never does, what is
+   * flagged as wider than suggested, and how long it would last. `note` is
+   * why it was asked, as the requester's assistant wrote it. */
+  shape?: string;
+  said?: string;
+  scope?: AccessScope | null;
+  opens?: AccessOpens[];
+  does_not_open?: string[];
+  flags?: AccessFlag[];
+  days?: number | null;
+  term?: string;
+  /** On a waiting scoped request, from the room: what its change is narrowed by. */
+  dimensions?: AccessDimension[];
 };
 
 export type AgentAccess = {
@@ -2986,15 +3065,22 @@ export async function fetchAccessPicker(): Promise<AccessVendor[]> {
 
 export type AccessDecision = { id: number; status: string; outcome?: Record<string, string>; reason?: string | null };
 
+/** What a reviewer changes when approving one scoped request. `scope` is the
+ * request's own with values taken away, or with values for a dimension it
+ * left open. `days` is how long the grant lasts, null for no end date. A key
+ * left out keeps what the request asked for. */
+export type AccessNarrowing = { scope?: Record<string, string[]>; days?: number | null };
+
 export async function decideAccessRequests(
   ids: number[],
   verdict: "approve" | "deny",
   reason?: string | null,
+  narrowing?: AccessNarrowing,
 ): Promise<AccessDecision[]> {
   const res = await fetch("/api/admin/access/decide", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids, verdict, reason: reason ?? null }),
+    body: JSON.stringify({ ids, verdict, reason: reason ?? null, ...(narrowing ?? {}) }),
   });
   const body = await parse<{ results: AccessDecision[] }>(res);
   return body.results;

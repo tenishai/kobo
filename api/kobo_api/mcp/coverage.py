@@ -103,7 +103,11 @@ STAND_INS: dict[str, StandIn] = {
 
 # An operation whose kind is right though its routes say otherwise, with the
 # reason. A read that is a POST (a search with a body) would go here.
-HINT_EXEMPT: dict[str, str] = {}
+HINT_EXEMPT: dict[str, str] = {
+    "kobo_check_write_request": (
+        "checks a write request and writes nothing; what it checks is an object, so it travels as a body"
+    ),
+}
 
 
 # What a person can do on a page and an assistant cannot. The note is the

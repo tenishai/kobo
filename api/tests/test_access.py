@@ -46,7 +46,12 @@ from kobo_api.groups import OktaGroupResolver
 from kobo_api.iap import ASSERTION_HEADER, IAP_ISSUER
 from kobo_api.kinds import KIND_COMPOSED, KIND_CONNECTED, RUN_MODE_HTTP
 from kobo_api.liminal_admin import TARGETS_UNSUPPORTED, GatewayGrant, TargetNotFound
-from kobo_api.main import _flatten_conversation_entries, _is_admin, create_app
+from kobo_api.main import (
+    WRITE_WAITS,
+    _flatten_conversation_entries,
+    _is_admin,
+    create_app,
+)
 from kobo_api.mcp import audit, rate_limit
 from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.authz import (
@@ -89,9 +94,13 @@ from kobo_api.steps import (
 )
 from tests.fakes import (
     AZURE_CATALOGUE,
+    BUDGET_SHEET,
+    FORECAST_SHEET,
     GCP_CATALOGUE,
+    GWORKSPACE_SCOPED_CATALOGUE,
     HOUSE_RULES,
     HOUSE_WHAT_THEY_DO,
+    SHEET_WRITE,
     FakeAgent,
     FakeBab,
     FakeCabal,
@@ -8717,7 +8726,9 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     gh = next(v for v in page["vendors"] if v["id"] == "github")
     assert gh["connected"] is True  # a parentless connection exists (kobo#371)
     assert gh["accounts"] == [{"id": "github", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS, "organization": None,
-                               "account_id": None, "repositories": [], "has_repo_set": False, "all_repositories": False}]
+                               "account_id": None, "repositories": [], "has_repo_set": False, "all_repositories": False,
+                               # Every connection says the changes it carries, here none.
+                               "approved_changes": [], "pending_changes": []}]
     assert {p["name"]: p["label"] for g in gh["groups"] for p in g["permissions"]} == {
         "github_repos_read": "Read", "github_pulls_review": "Review pull requests", "github_pulls_write": "Open pull requests"}
     assert all("label" in p for v in page["vendors"] for g in v["groups"] for p in g["permissions"])
@@ -8740,7 +8751,8 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     gh = next(v for v in page["vendors"] if v["id"] == "github")
     assert gh["accounts"] == [{"id": "github-ledger", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS,
                                "organization": None, "account_id": None, "repositories": ["acme/infra", "acme/web"],
-                               "has_repo_set": True, "all_repositories": False}]
+                               "has_repo_set": True, "all_repositories": False,
+                               "approved_changes": [], "pending_changes": []}]
     # Another agent's child is nobody else's business; the room-wide picker shows the connection.
     bab.put_integration("github-other", "github", {"repositories": ["acme/web"], "name": "GitHub for other"}, GITHUB_LEVELS, "x",
                         parent="github")
@@ -9915,3 +9927,253 @@ def test_a_listing_of_the_apps_groups_that_stops_part_way_is_no_answer():
     assert source.names() is None
     second[0] = httpx.Response(200, json=[{"id": "x"}])
     assert source.names() is None
+
+
+# --- write access, requested for exactly what it is for ---
+
+
+def _write_room(tmp_path, fake_storage):
+    """A room connected to Google Workspace for reading, whose permission service offers one
+    change there (cells of the spreadsheets a request names). `ledger` is owned by
+    owner@example.com and managed by manager@example.com; ops@example.com runs the room.
+    Answers the client, a sign-in for any address, the permission service and the sessions."""
+    from kobo_api.models import GRANT_ROLE_MANAGE
+
+    engine = create_engine(f"sqlite:///{tmp_path}/kobo.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    config = Config(workdir=tmp_path / "work", iap_audience=WHOAMI_AUDIENCE, admin_panel=True,
+                    operators=["ops@example.com", "agent-ledger@room-project.iam.gserviceaccount.com"],
+                    bab_url="http://bab.bab.svc:8080")
+    private_key, jwk = _generate_jwk__api_org_status()
+    bab = FakeBab(integrations=[{"integration": "gworkspace", "vendor": "gworkspace", "name": "Google Workspace",
+                                 "ceiling": ["gworkspace_files_read", "gworkspace_files_write", SHEET_WRITE],
+                                 "created_at": "2026-10-29T12:00:00", "updated_at": "2026-10-29T12:00:00"}])
+    bab._catalogue["gworkspace"] = GWORKSPACE_SCOPED_CATALOGUE
+    clients = Clients(github=FakeGitHub(), gojira=FakeGojira(), cloud=FakeCloud(), agent=FakeAgent(),
+                      kubectl=FakeKubectl(), storage=fake_storage)
+    clients.bab = bab
+    app = create_app(session_factory, config=config, clients=clients, iap_jwks_fetcher=_fetcher__api_org_status(jwk))
+    with session_factory() as s:
+        s.add(Agent(name="ledger", persona="helpful-generalist", model_id="vertex_ai/claude-sonnet-4-5", skills=[],
+                    status=AgentStatus.READY, repo_full_name="example-org/agent-ledger", team="shared",
+                    created_by="owner@example.com"))
+        s.add(AgentUserGrant(agent_name="ledger", email="manager@example.com", role=GRANT_ROLE_MANAGE))
+        s.commit()
+
+    def as_(email):
+        return {ASSERTION_HEADER: _sign_whoami(private_key, email=email)}
+
+    return TestClient(app), as_, bab, session_factory
+
+
+_SHEET_ASK = {"connection": "gworkspace", "shape": SHEET_WRITE, "reason": "Posts the weekly numbers.",
+              "scope": {"spreadsheet": [BUDGET_SHEET, FORECAST_SHEET], "range": ["Totals", "Notes!A:B"]}}
+
+
+def test_write_access_is_asked_for_by_whoever_runs_the_agent_and_never_by_the_agent_itself(tmp_path, fake_storage):
+    """Gate (authorization): write access is asked for one change at a time, for exactly what it
+    is for. The agent's owner, a person who manages it or a room operator lists the real values,
+    checks and files; a person who only sees the agent reads what could be asked for and no
+    more; the agent's own account is refused whatever else it was made (here a room operator).
+    The permission service's check is passed on as it answered it, a request that is no real
+    request is refused in the service's own sentence, and filing writes the audit row. The
+    earlier request route refuses a change that is asked for this way, and names the way."""
+    from kobo_api.models import AuditLog
+
+    c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
+    base = "/api/agents/ledger/access/write"
+    where = {"connection": "gworkspace"}
+    values = {**where, "shape": SHEET_WRITE, "dimension": "spreadsheet"}
+
+    # What could be asked for is anyone's to read who sees the agent.
+    seen = c.get(f"{base}/options", params=where, headers=as_("stranger@example.com"))
+    assert seen.status_code == 200, seen.text
+    (option,) = seen.json()["options"]
+    assert (option["shape"], option["label"], option["say"], option["offered"], option["why_not"]) == (
+        SHEET_WRITE, "Change cells in a Sheet", "Change cells of {range} in {spreadsheet}", True, None)
+    assert option["dimensions"] == [{"name": "spreadsheet", "required": True, "values": "listed", "max": 3},
+                                    {"name": "range", "required": False, "values": "pattern", "max": 5}]
+    whole = c.get(f"{base}/options/{SHEET_WRITE}", params=where, headers=as_("stranger@example.com")).json()
+    assert whole["dimensions"][0]["when_absent"] == "every spreadsheet the agent can edit"
+    assert whole["does_not_open"] and whole["days"] == {"default": None, "min": 1, "max": 365} and "365" in whole["term"]
+    assert c.get(f"{base}/options/nope", params=where, headers=as_("owner@example.com")).status_code == 404
+    assert c.get(f"{base}/options", params={"connection": "nope"}, headers=as_("owner@example.com")).status_code == 404
+
+    # The real values, the check and the request: not for a person who only sees the agent,
+    # and never for the agent's own account.
+    its_own = "agent-ledger@room-project.iam.gserviceaccount.com"
+    for email, says in (("stranger@example.com", "Only this agent's owner or a room operator can change it."),
+                        (its_own, ("An agent cannot ask for its own write access. Its owner, a person who manages it "
+                                   "or a room operator asks."))):
+        for refused in (c.get(f"{base}/values", params=values, headers=as_(email)),
+                        c.post(f"{base}/check", json=_SHEET_ASK, headers=as_(email)),
+                        c.post(f"{base}/requests", json=_SHEET_ASK, headers=as_(email))):
+            assert (refused.status_code, refused.json()) == (403, {"error": says}), (email, refused.text)
+    assert bab.scoped_calls == [] and bab.requests("all", None, "x") == []
+
+    # Its owner, a manager and an operator may. The values are the service's, by label.
+    for email in ("owner@example.com", "manager@example.com", "ops@example.com"):
+        listed = c.get(f"{base}/values", params={**values, "search": "budget"}, headers=as_(email))
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {"connection": "gworkspace", "shape": SHEET_WRITE, "dimension": "spreadsheet",
+                                 "values": [{"value": BUDGET_SHEET, "label": "Budget 2027"}], "truncated": False}
+    assert bab.scoped_calls[-1] == ("values", "ops@example.com", {
+        "agent": "ledger", "integration": "gworkspace", "shape": SHEET_WRITE, "dimension": "spreadsheet",
+        "within": None, "search": "budget"})
+
+    # The check is the permission service's answer, unchanged: a wide request is guided and flagged.
+    wide = {**_SHEET_ASK, "scope": {}}
+    checked = c.post(f"{base}/check", json=wide, headers=as_("owner@example.com"))
+    assert checked.status_code == 200, checked.text
+    assert checked.json() == bab._checked("gworkspace", SHEET_WRITE, {}, _SHEET_ASK["reason"], None, None)
+    assert checked.json()["ok"] is True and [f["dimension"] for f in checked.json()["flags"]] == ["spreadsheet", None]
+    assert checked.json()["suggestions"][0]["values"][0] == {"value": BUDGET_SHEET, "label": "Budget 2027"}
+    assert bab.requests("all", None, "x") == []  # a check files nothing
+
+    # What is no real request is refused in the service's own sentence, and the refusal is on record.
+    gone = c.post(f"{base}/requests", json={**_SHEET_ASK, "scope": {"spreadsheet": ["1Gone"]}}, headers=as_("owner@example.com"))
+    assert (gone.status_code, gone.json()["error"]) == (422, (
+        "1Gone is not a spreadsheet this agent's access on gworkspace can change: list them and pick from the list"))
+
+    # Filed: it waits for a reviewer, the answer says so, and the audit row names who asked and for what.
+    filed = c.post(f"{base}/requests", json={**wide, "widened_because": "It keeps a sheet in every team's file.", "days": 30},
+                   headers=as_("manager@example.com"))
+    assert filed.status_code == 201, filed.text
+    out = filed.json()
+    assert (out["status"], out["said"], out["term"], out["waits"]) == (
+        "pending", "Change cells of any sheet in every spreadsheet the agent can edit",
+        "30 days from the day it is approved", WRITE_WAITS)
+    assert [f["sentence"] for f in out["flags"]] == ["no spreadsheet named: this request is for every spreadsheet the agent can edit"]
+    assert bab.grants("ledger", "x") == []  # asking grants nothing
+    with session_factory() as s:
+        refused, row = s.query(AuditLog).filter_by(action="access.request").order_by(AuditLog.id).all()
+        assert (refused.outcome, refused.actor) == ("refused", "owner@example.com")
+        assert (row.actor, row.agent_name, row.outcome, row.detail["request_id"], row.detail["kind"]) == (
+            "manager@example.com", "ledger", "ok", out["id"], "scoped")
+        assert row.summary == ("manager asked for a change for agent ledger on gworkspace: Change cells of any sheet in "
+                               "every spreadsheet the agent can edit; pending review (wider than suggested: no "
+                               "spreadsheet named)")
+    read = c.get(f"{base}/requests/{out['id']}", headers=as_("stranger@example.com")).json()
+    assert (read["status"], read["requested_by"], read["reason"], read["decided_by"]) == (
+        "pending", "manager@example.com", _SHEET_ASK["reason"], None)
+    assert c.get(f"{base}/requests/999", headers=as_("owner@example.com")).status_code == 404
+
+    # The change is never asked for whole: the earlier route refuses it and names the way.
+    whole = c.post("/api/agents/ledger/access/requests", headers=as_("owner@example.com"),
+                   json={"integration": "gworkspace", "permissions": ["gworkspace_files_read", SHEET_WRITE]})
+    assert whole.status_code == 422 and "kobo_list_write_options" in whole.json()["error"], whole.text
+    assert whole.json()["error"].startswith("Change cells in a Sheet is a change that is requested for exactly what it is for")
+    assert len(bab.requests("all", None, "x")) == 1
+
+
+def test_a_reviewer_approves_a_change_as_filed_or_narrows_it_and_sets_how_long_it_lasts(tmp_path, fake_storage):
+    """Gate (authorization): a scoped request is decided by a person on Admin, Review. The
+    reviewer's narrowing (`scope`: values taken away) and term (`days`) reach the permission
+    service as given, and only when given; what it refuses about them is said in its own
+    sentence; the audit row says what was approved and what the reviewer changed. A waiting
+    change is listed with what it is narrowed by, so the page can offer what was left open."""
+    from kobo_api.models import AuditLog
+
+    c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
+    ops = as_("ops@example.com")
+    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=as_("owner@example.com"),
+                                 json={**_SHEET_ASK, **more}).json()["id"]
+    first, second = file(days=30), file()
+
+    rows = {r["id"]: r for r in c.get("/api/admin/access/requests", headers=ops).json()["requests"]}
+    row = rows[first]
+    assert (row["kind"], row["said"], row["note"], row["term"], row["owner"]) == (
+        "scoped", "Change cells of Totals and Notes!A:B in Budget 2027 and Forecast", _SHEET_ASK["reason"],
+        "30 days from the day it is approved", "owner@example.com")
+    assert row["opens"] and row["does_not_open"] and row["scope"]["labels"]["spreadsheet"][BUDGET_SHEET] == "Budget 2027"
+    assert [(d["name"], d["values"], d["when_absent"]) for d in row["dimensions"]] == [
+        ("spreadsheet", "listed", "every spreadsheet the agent can edit"), ("range", "pattern", "any sheet")]
+
+    # Deciding is the reviewers': the person who asked is not one.
+    assert c.post("/api/admin/access/decide", headers=as_("owner@example.com"),
+                  json={"ids": [first], "verdict": "approve"}).status_code == 403
+
+    # A reviewer never adds a value: the service's sentence comes back, and nothing is granted.
+    added = c.post("/api/admin/access/decide", headers=ops, json={
+        "ids": [first], "verdict": "approve", "scope": {"spreadsheet": [BUDGET_SHEET], "range": ["Totals!A1:B2"]}})
+    assert (added.status_code, added.json()["error"]) == (
+        422, "a reviewer removes values and adds none: Totals!A1:B2 was not asked for as range")
+    assert bab.grants("ledger", "x") == []
+
+    # Narrowed and given seven days: both reach the service as sent.
+    narrowed = {"spreadsheet": [BUDGET_SHEET], "range": ["Totals"]}
+    out = c.post("/api/admin/access/decide", headers=ops,
+                 json={"ids": [first], "verdict": "approve", "scope": narrowed, "days": 7}).json()["results"][0]
+    assert out["status"] == "approved" and out["outcome"]["narrowed_from"]["where"] == _SHEET_ASK["scope"]
+    assert bab.scoped_calls[-1] == ("decide", "ops@example.com", {
+        "ids": [first], "verdict": "approve", "reason": None, "scope": narrowed, "days": 7})
+    # As filed: neither key is sent, so the request's own scope and term stand.
+    c.post("/api/admin/access/decide", headers=ops, json={"ids": [second], "verdict": "approve"})
+    assert bab.scoped_calls[-1] == ("decide", "ops@example.com", {"ids": [second], "verdict": "approve", "reason": None})
+    # The end that was asked for is cleared with a null, which is not the same as saying nothing.
+    third = file(days=30)
+    c.post("/api/admin/access/decide", headers=ops, json={"ids": [third], "verdict": "approve", "days": None})
+    assert bab.scoped_calls[-1][2] == {"ids": [third], "verdict": "approve", "reason": None, "days": None}
+
+    with session_factory() as s:
+        one, two, three = s.query(AuditLog).filter_by(action="access.approve").order_by(AuditLog.id).all()
+        assert one.summary == ("Approved a change (Change cells of Totals and Notes!A:B in Budget 2027 and Forecast) "
+                               "for ledger on gworkspace; narrowed at review; ends after 7 days")
+        assert (one.detail["scope"], one.detail["days"], one.actor) == (narrowed, 7, "ops@example.com")
+        assert two.summary == ("Approved a change (Change cells of Totals and Notes!A:B in Budget 2027 and Forecast) "
+                               "for ledger on gworkspace")
+        assert three.summary.endswith("for ledger on gworkspace; no end date")
+    read = c.get(f"/api/agents/ledger/access/write/requests/{first}", headers=as_("owner@example.com")).json()
+    assert (read["status"], read["said"], read["decided_by"], read["narrowed_from"]["where"]) == (
+        "approved", "Change cells of Totals in Budget 2027", "ops@example.com", _SHEET_ASK["scope"])
+
+
+def test_an_agents_access_lists_its_approved_and_pending_changes_and_offers_no_tick_for_one(tmp_path, fake_storage):
+    """Wire shape (`GET /api/agents/{name}/access`, which the Access tab and `kobo_get_agent_access`
+    both read): each connection carries `approved_changes` (a scoped grant in the permission
+    service's own line, who approved it and when, its term, its flags and the grant Revoke takes)
+    and `pending_changes`. The change itself is never a row to tick, nor is the write permission
+    it replaces: a grant of that one, made before changes were scoped, is listed as approved
+    before scoped changes and can be revoked like any other."""
+    c, as_, bab, _ = _write_room(tmp_path, fake_storage)
+    owner, ops = as_("owner@example.com"), as_("ops@example.com")
+    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=owner,
+                                 json={**_SHEET_ASK, **more}).json()["id"]
+    approved = file(scope={"spreadsheet": [BUDGET_SHEET], "range": ["Totals!A1:D50"]}, days=90)
+    c.post("/api/admin/access/decide", headers=ops, json={"ids": [approved], "verdict": "approve"})
+    waiting = file(scope={}, widened_because="It keeps a sheet in every team's file.")
+    bab._grants[40] = {"id": 40, "agent": "ledger", "integration": "gworkspace", "permission": "gworkspace_files_write",
+                       "tier": "mutate", "gated": False, "expires_at": "2027-01-10T09:00:00", "granted_by": "ops@example.com",
+                       "created_at": "2026-12-11T09:00:00", "request_id": None, "state": "active"}
+
+    page = c.get("/api/agents/ledger/access", headers=owner).json()
+    (workspace,) = [v for v in page["vendors"] if v["id"] == "gworkspace"]
+    (account,) = workspace["accounts"]
+    scoped, legacy = account["approved_changes"]
+    assert {k: scoped[k] for k in ("said", "approved_by", "term", "days", "flags", "legacy", "shape", "request_id")} == {
+        "said": "Change cells of Totals!A1:D50 in Budget 2027", "approved_by": "ops@example.com",
+        "term": "90 days, until 2027-01-27T12:05:00", "days": 90, "flags": [], "legacy": False, "shape": SHEET_WRITE,
+        "request_id": approved}
+    assert scoped["grant_id"] and scoped["approved_at"] and scoped["expires_at"] == "2027-01-27T12:05:00"
+    assert {k: legacy[k] for k in ("grant_id", "said", "approved_by", "term", "legacy", "permission")} == {
+        "grant_id": 40, "said": "Approved before scoped changes: Change shared files", "approved_by": "ops@example.com",
+        "term": "until 2027-01-10T09:00:00", "legacy": True, "permission": "gworkspace_files_write"}
+    (pending,) = account["pending_changes"]
+    assert (pending["request_id"], pending["said"], pending["requested_by"], pending["term"]) == (
+        waiting, "Change cells of any sheet in every spreadsheet the agent can edit", "owner@example.com", "no end date")
+    assert [f["dimension"] for f in pending["flags"]] == ["spreadsheet"]
+
+    # Nothing to tick for either write permission, and neither is counted as a read permission.
+    assert account["write"] == [] and account["read"]["individual"] == []
+    assert [r["name"] for r in account["read"]["other"]] == ["gworkspace_files_read"]
+    # The catalogue still says what each is, for an assistant: a change, and one no longer offered.
+    rows = {p["name"]: p for g in workspace["groups"] for p in g["permissions"]}
+    assert rows[SHEET_WRITE]["shape"] is True and rows["gworkspace_files_write"]["hidden"] is True
+
+    # Revoke is the route it always was, for a change and for the grant made before.
+    assert c.delete(f"/api/agents/ledger/access/grants/{scoped['grant_id']}", headers=owner).status_code == 200
+    assert c.delete("/api/agents/ledger/access/grants/40", headers=owner).status_code == 200
+    after = c.get("/api/agents/ledger/access", headers=owner).json()
+    (left,) = [a for v in after["vendors"] if v["id"] == "gworkspace" for a in v["accounts"]]
+    assert left["approved_changes"] == [] and len(left["pending_changes"]) == 1

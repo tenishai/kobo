@@ -94,6 +94,8 @@ Give it access:
 - **set agent repositories**: which GitHub repositories the agent may work with. One taken out stops at once. One added to a set the agent already uses waits for a reviewer.
 - **request access**: ask for a permission on something the room is connected to. Where a connection offers full read access, or one area of it, your assistant asks for that by name in place of the permissions it includes. Nothing is granted by asking; a reviewer decides in Admin, under Review.
 - **remove access**: give back a permission the agent holds. It needs no review, and the agent stops being given it at once.
+- **list write options**, **get write option**, **list write scope values**, **check write request**, **request write access**: write access, which is asked for here and nowhere on a page. Say what the agent must change. Your assistant reads which changes the connection can be asked to allow and what narrows each one, lists the real things to choose from (the spreadsheets the agent can edit, by name) so you pick and it never guesses, checks the request, reads back the one line a reviewer will see, and files it when you agree. It aims for the narrowest request that does the job. When you need something wider it asks you first and writes down why, and the reviewer sees it marked as wider than suggested. One request is one change. You can do this for an agent you own or manage, or as a room operator.
+- **get write request**: where a write request stands: waiting, approved, approved for less than was asked, or denied with the reviewer's reason. A request that waits ends when a reviewer decides it. To change one, ask a reviewer to deny it, then file the one you want.
 - **request group**: ask a room admin to add a group the room does not list yet.
 
 Operators only: **move agent** between groups. An agent's owner or an operator can **set runtime image**.
@@ -104,6 +106,6 @@ An agent that runs its team's own code can be read, moved, given access and give
 
 ## What it will not do
 
-Your assistant cannot allow a Slack app into your workspace or approve what an app may do there; Slack asks a person, so it hands you the link. It cannot approve an access request; a reviewer does that in the room. It cannot read a secret's value back. And it cannot destroy an agent; that stays a button on the page, for an operator, with the name typed by hand.
+Your assistant cannot allow a Slack app into your workspace or approve what an app may do there; Slack asks a person, so it hands you the link. It cannot approve an access request or a write request; a reviewer does that in the room, on the Review page. It cannot read a secret's value back. And it cannot destroy an agent; that stays a button on the page, for an operator, with the name typed by hand.
 
 Every call is recorded with your identity, the same as a click in the room.

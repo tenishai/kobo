@@ -165,6 +165,7 @@ import {
   createInvite,
   createPersona,
   createThread,
+  type AccessNarrowing,
   decideAccessRequests,
   decideGroupRequest,
   decideLearning,
@@ -1385,8 +1386,8 @@ export function revokeAgentConnectionMutation(queryClient: QueryClient) {
 
 export function decideAccessMutation(queryClient: QueryClient) {
   return {
-    mutationFn: ({ ids, verdict, reason }: { ids: number[]; verdict: "approve" | "deny"; reason?: string | null }) =>
-      decideAccessRequests(ids, verdict, reason),
+    mutationFn: ({ ids, verdict, reason, narrowing }: { ids: number[]; verdict: "approve" | "deny"; reason?: string | null; narrowing?: AccessNarrowing }) =>
+      decideAccessRequests(ids, verdict, reason, narrowing),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
       queryClient.invalidateQueries({ queryKey: ["agents"] });

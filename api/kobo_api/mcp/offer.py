@@ -160,7 +160,14 @@ INSTRUCTIONS = (
     "(section what-kobo-is) and kobo_whoami. A few things are tools of their own. Everything "
     "else is an operation whose name starts with kobo_: find it with kobo_operations, then run "
     "it by name with kobo_read, kobo_change or kobo_change_destructive, as its entry says. A "
-    "kobo_ name in a description that is not in your tool list is an operation."
+    "kobo_ name in a description that is not in your tool list is an operation.\n\n"
+    "Write access is never chosen on a page. To let an agent change something outside the room: "
+    "kobo_list_write_options, kobo_get_write_option, kobo_list_write_scope_values, "
+    "kobo_check_write_request, then kobo_request_write_access. Ask the person which exact thing "
+    "the agent must change and pick it from the listed values, never from memory. File the "
+    "narrowest request that does the job; when the check suggests something narrower, ask the "
+    "person before filing the wider one, and say why in widened_because if they need it wide. A "
+    "reviewer in the room approves it. You cannot."
 )
 
 # More matches than this are answered in brief, so an answer stays small.
