@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.130] - 2026-12-22
+
 ### Changed
 
 - **An agent uses the room's default helper model until its owner picks another.** The
