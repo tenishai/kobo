@@ -36,16 +36,20 @@ describe("ModelPicker", () => {
     expect(screen.getByText("Ask a kobo admin to connect AWS with Bedrock")).not.toBeNull();
   });
 
-  it("offers a first row that picks no model, and marks a helper the room no longer offers", () => {
+  it("offers a last row that picks no model, marks the room's default, and marks a helper the room no longer offers", () => {
     const onchange = vi.fn();
     const models = [MODELS[3], { id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", withdrawn: true }];
-    render(ModelPicker, { props: { models, value: "", onchange, name: "helper", none: "None. Use the agent's own model." } });
+    render(ModelPicker, {
+      props: { models, value: "", onchange, name: "helper", none: "No helper. Its own model does these tasks.", marked: "vertex_ai/claude-sonnet-4-5" },
+    });
 
     const rows = screen.getAllByRole("radio") as HTMLInputElement[];
-    expect(rows.map((r) => r.value)).toEqual(["", "vertex_ai/claude-sonnet-4-5", "vertex_ai/claude-haiku-4-5"]);
-    expect(rows[0].checked).toBe(true);
+    expect(rows.map((r) => r.value)).toEqual(["vertex_ai/claude-sonnet-4-5", "vertex_ai/claude-haiku-4-5", ""]);
+    expect(rows[2].checked).toBe(true);
+    expect((rows[0].closest("label") as HTMLElement).textContent).toContain("Room default");
+    expect(screen.getAllByText("Room default")).toHaveLength(1);
     expect(screen.getByText("No longer offered as a helper")).not.toBeNull();
-    rows[1].click();
+    rows[0].click();
     expect(onchange).toHaveBeenCalledWith("vertex_ai/claude-sonnet-4-5");
   });
 });

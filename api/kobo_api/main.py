@@ -14461,7 +14461,7 @@ def create_app(
             if not helper_model.keeps_after_model_change(cfg, agent, model_id):
                 return JSONResponse(
                     {"error": "This agent's helper model is not served where that model is. "
-                              "Set its helper model to none first, then change the model."},
+                              "Choose No helper for it first, then change the model."},
                     status_code=409,
                 )
             location = vertex_location_for(cfg, model_id)
