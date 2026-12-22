@@ -10,6 +10,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
 import yaml
@@ -261,6 +262,34 @@ class SignInConfig(BaseModel):
     # that gets no name still works. Turn it off for an application that is
     # not allowed the `profile` scope.
     ask_name: bool = True
+    # Log out ends the person's session at the provider too, and with it their
+    # sign-in to every other app that shares it. For a provider that belongs to
+    # this room's own box. Leave it off for a company-wide one. The provider
+    # must publish an `end_session_endpoint` and have
+    # `<room_url>/auth/signed-out` registered as a post-logout address.
+    end_provider_session: bool = False
+
+
+class SidebarLink(BaseModel):
+    """One extra entry in the room's left rail: another app that runs beside
+    this room (a chat page, a work board). The room only draws the link; the
+    app keeps its own sign-in."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=24)
+    # An http(s) address. It opens in a new tab.
+    url: str
+    icon: Literal["chat", "work", "link"] = "link"
+
+    @field_validator("url")
+    @classmethod
+    def _url_is_http(cls, url: str) -> str:
+        # The value becomes an href, so a `javascript:` address must not get in.
+        parts = urlparse(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"sidebar_links: {url!r} is not an http(s) address")
+        return url
 
 
 class SkillsFrontmatterConfig(BaseModel):
@@ -686,6 +715,10 @@ class Config(BaseModel):
     # path (for Google's proxy, `/_gcp_iap/clear_login_cookie`). None hides
     # the item, since the room itself holds no session to end.
     logout_url: str | None = None
+    # Extra entries in the left rail, after the room's own, in this order.
+    # Empty (the default) leaves the rail as it is. The addresses belong to this
+    # deployment, so the key is deliberately absent from org.py's ORG_KEYS.
+    sidebar_links: list[SidebarLink] = Field(default_factory=list)
     # Where an integration lands when connected from the admin panel: the
     # tool gateway's config repository (its `targets.toml` gets the vendor's
     # `[[target]]` as a pull request) and the Kubernetes namespace the

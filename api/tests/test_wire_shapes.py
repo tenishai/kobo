@@ -750,6 +750,7 @@ def test_whoami_with_iap_operator_email_reports_email_and_operator_true(tmp_path
         "groups_unavailable": False,
         "admin_panel": False,
         "logout_url": None,
+        "sidebar_links": [],
         # The room's runtime does not read guardrails (issue #524).
         "guardrails": False,
         "access_on": False,
@@ -761,6 +762,30 @@ def test_whoami_with_iap_operator_email_reports_email_and_operator_true(tmp_path
         # since this test seeds no GroupRequest rows.
         "pending_group_requests": 0,
     }
+
+
+def test_whoami_carries_the_sidebar_links_in_order(tmp_path):
+    """Wire shape: Whoami carries the config's sidebar links, icon defaulted."""
+    config = Config(
+        workdir=tmp_path / "work",
+        allow_unauthenticated=True,
+        sidebar_links=[
+            {"label": "Ergon", "url": "https://box.example.com:1/", "icon": "work"},
+            {"label": "Wiki", "url": "http://wiki.example.com"},
+        ],
+    )
+    _, jwk = _generate_jwk()
+    response = _iap_client(config, tmp_path, jwk=jwk).get("/api/whoami")
+    assert response.json()["sidebar_links"] == [
+        {"label": "Ergon", "url": "https://box.example.com:1/", "icon": "work"},
+        {"label": "Wiki", "url": "http://wiki.example.com", "icon": "link"},
+    ]
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "/chat", "https://", "data:text/html,x"])
+def test_a_sidebar_link_that_is_not_an_http_address_is_refused(url):
+    with pytest.raises(ValueError, match="not an http"):
+        Config(sidebar_links=[{"label": "Chat", "url": url}])
 
 
 # --- from test_api_people.py ---

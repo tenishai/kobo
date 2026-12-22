@@ -13,7 +13,7 @@ Three parts:
 * `OidcProvider`: discovery, the authorization address, the code exchange and
   the ID token check. The MCP server's sign-in uses the same class when
   `mcp.oauth_issuer` is set (`kobo_api.mcp.oauth_as`).
-* `/auth/login`, `/auth/callback`, `/auth/logout` (`router`).
+* `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/signed-out` (`router`).
 * `SessionMiddleware`: every request outside the exempt roots carries a valid
   session or is turned away. It stamps `request.state.iap_email`, the one
   identity attribute every gate already reads, so nothing downstream knows
@@ -55,7 +55,14 @@ log = logging.getLogger(__name__)
 LOGIN_PATH = "/auth/login"
 CALLBACK_PATH = "/auth/callback"
 LOGOUT_PATH = "/auth/logout"
-_AUTH_PATHS = frozenset({LOGIN_PATH, CALLBACK_PATH, LOGOUT_PATH})
+# Where the provider sends a browser back once it has ended its own session.
+SIGNED_OUT_PATH = "/auth/signed-out"
+_AUTH_PATHS = frozenset({LOGIN_PATH, CALLBACK_PATH, LOGOUT_PATH, SIGNED_OUT_PATH})
+
+# Where `exchange` puts the ID token itself when the caller asks to keep it.
+_ID_TOKEN = "_id_token"
+# A browser drops a cookie over 4096 bytes, name and attributes included.
+_ID_TOKEN_COOKIE_MAX = 3800
 
 # The audience and types of the two tokens this module signs, so neither can
 # stand in for the other or for one of the MCP server's.
@@ -179,6 +186,20 @@ class OidcProvider:
         separator = "&" if urlparse(endpoint).query else "?"
         return f"{endpoint}{separator}{urlencode(params)}"
 
+    def end_session_url(self, *, id_token: str | None, return_to: str) -> str | None:
+        """Where to send a browser to end its session at the provider, or
+        None when the provider has no such page. The ID token names the
+        session to end; without one the provider asks the person first, and
+        it may refuse a return address, so none is sent."""
+        endpoint = self._discovery().get("end_session_endpoint")
+        if not endpoint:
+            return None
+        params = {"client_id": self._client_id}
+        if id_token:
+            params |= {"id_token_hint": id_token, "post_logout_redirect_uri": return_to}
+        separator = "&" if urlparse(endpoint).query else "?"
+        return f"{endpoint}{separator}{urlencode(params)}"
+
     def exchange(
         self,
         *,
@@ -187,11 +208,13 @@ class OidcProvider:
         nonce: str | None = None,
         code_verifier: str | None = None,
         name: bool = False,
+        keep_id_token: bool = False,
     ) -> dict:
         """Trade an authorization `code` for the person's verified claims.
         Raises `OidcError` for every way that can fail. With `name` the
         person's name is looked for as well, and not finding one is never a
-        failure."""
+        failure. With `keep_id_token` the verified token itself comes back
+        beside the claims, under `_ID_TOKEN`."""
         document = self._discovery()
         try:
             tokens = self._token_request(document, code, redirect_uri, code_verifier)
@@ -209,7 +232,7 @@ class OidcProvider:
                     claims = {**claims, **info}
             elif name and not person_name(claims):
                 claims = {**self._name_from_userinfo(document, tokens, claims["sub"]), **claims}
-            return claims
+            return {**claims, _ID_TOKEN: tokens["id_token"]} if keep_id_token else claims
         except OidcError:
             raise
         except Exception as exc:  # network, bad JSON, bad key set, bad signature
@@ -332,6 +355,10 @@ def session_cookie_name(cfg: Config) -> str:
 
 def _login_cookie_name(cfg: Config) -> str:
     return "__Host-kobo-sign-in" if _secure(cfg) else "kobo-sign-in"
+
+
+def _id_token_cookie_name(cfg: Config) -> str:
+    return "__Host-kobo-id-token" if _secure(cfg) else "kobo-id-token"
 
 
 def mint_session(cfg: Config, email: str, name: str | None = None) -> str:
@@ -493,6 +520,7 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
             nonce=pending["nonce"],
             code_verifier=pending["verifier"],
             name=cfg.sign_in.ask_name,
+            keep_id_token=cfg.sign_in.end_provider_session,
         )
     except OidcError as exc:
         log.warning("sign-in: %s", exc)
@@ -510,6 +538,10 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
     response = RedirectResponse(_safe_next(pending.get("next")), status_code=302)
     session = mint_session(cfg, email, person_name(claims) if cfg.sign_in.ask_name else None)
     _set_cookie(response, cfg, session_cookie_name(cfg), session, cfg.sign_in.session_days * 86400)
+    id_token = claims.get(_ID_TOKEN)
+    if id_token and len(id_token) <= _ID_TOKEN_COOKIE_MAX:
+        # Only `logout` reads it, to tell the provider which session to end.
+        _set_cookie(response, cfg, _id_token_cookie_name(cfg), id_token, cfg.sign_in.session_days * 86400)
     _drop_cookie(response, cfg, _login_cookie_name(cfg))
     return response
 
@@ -517,13 +549,37 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
 @router.get(LOGOUT_PATH)
 def logout(request: Request) -> Response:
     """End the room's own session. The provider's session is left alone (it
-    is the person's sign-in to everything else too), so this answers with a
-    page instead of the room: sending a browser straight back would sign it
-    in again without a word."""
+    is the person's sign-in to everything else too) unless
+    `sign_in.end_provider_session` is set, so this answers with a page
+    instead of the room: sending a browser straight back would sign it in
+    again without a word."""
     cfg: Config = request.app.state.config
-    response = _page("You are signed out", "Your session in this room has ended.", link="Sign in again")
+    location = None
+    body = "Your session in this room has ended."
+    if cfg.sign_in.end_provider_session:
+        try:
+            location = _provider(request).end_session_url(
+                id_token=request.cookies.get(_id_token_cookie_name(cfg)),
+                return_to=f"{cfg.sign_in.room_url.rstrip('/')}{SIGNED_OUT_PATH}",
+            )
+        except OidcError as exc:
+            log.warning("sign-out: %s", exc)
+        if location is None:
+            log.warning("sign-out: the provider's session was not ended")
+            body += f" You may still be signed in to {cfg.sign_in.provider}."
+    if location:
+        response: Response = RedirectResponse(location, status_code=302, headers={"Cache-Control": "no-store"})
+    else:
+        response = _page("You are signed out", body, link="Sign in again")
     _drop_cookie(response, cfg, session_cookie_name(cfg))
+    _drop_cookie(response, cfg, _id_token_cookie_name(cfg))
     return response
+
+
+@router.get(SIGNED_OUT_PATH)
+def signed_out() -> Response:
+    """Where the provider sends a browser back after ending its session."""
+    return _page("You are signed out", "Your session has ended here and at the sign-in page.", link="Sign in again")
 
 
 def _still_here(request: Request, email: str) -> bool | None:

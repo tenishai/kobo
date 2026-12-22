@@ -256,7 +256,13 @@ for `openid email` alone. What then happens:
   still there (the same lookup the MCP refresh uses). Gone ends the session at once; a directory
   that cannot answer changes nothing; a room with no directory wired asks nobody.
 - A request that changes something is refused unless it comes from the room's own address.
-- **Log out** ends the room's session. The provider's own session is left alone.
+- **Log out** ends the room's session. The provider's own session is left alone, unless
+  `sign_in.end_provider_session: true` is set: then the browser is sent to the provider's
+  `end_session_endpoint` with the ID token of this sign-in, and the person's sign-in to every app
+  that shares the provider's session ends too. Use it when the provider belongs to this room, not
+  for a company-wide one, and register `<room_url>/auth/signed-out` with the provider as a
+  post-logout address. The room then keeps the ID token in a cookie of its own, which only log out
+  reads. People who signed in before it was turned on are asked by the provider to confirm.
 - `/api/healthz`, `/metrics`, `/mcp`, `/oauth`, `/.well-known` and the two `/slack` roots carry
   their own authentication or none, exactly as behind a proxy. `/assistant/authorize`, where a
   person allows their assistant, is not one of them: it needs the session like any page.
@@ -339,7 +345,9 @@ agent's Activity view; the room authenticates there with a token the switchboard
 persona `kobo-room`, so the switchboard must be wired and the gateway's trust registry must list
 `kobo-room` as an admin persona. Without it, lanes land only as the pull request on the grants
 file and Activity says the admin plane is not wired. `logout_url` gives the account menu a Log
-out item (for Google's proxy, `/_gcp_iap/clear_login_cookie`).
+out item (for Google's proxy, `/_gcp_iap/clear_login_cookie`). `sidebar_links` adds entries to the
+left rail for apps that run beside the room, each a `label`, an http(s) `url` that opens in a new
+tab, and an `icon` (`chat`, `work` or `link`); each app keeps its own sign-in.
 
 **Cutting off one person's MCP access**: `POST /api/admin/mcp/revocations` (admin panel on, admins
 only) revokes every refresh family the person holds and refuses access tokens issued before that

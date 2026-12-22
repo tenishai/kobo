@@ -2280,6 +2280,55 @@ def test_a_room_with_its_own_sign_in_lets_in_only_a_session(session_factory, sig
     assert client.get("/api/whoami").status_code == 401
 
 
+def _ending_room(session_factory, cfg, *, endpoint=True):
+    cfg = Config.model_validate({
+        **cfg.model_dump(), "sign_in": {**cfg.sign_in.model_dump(), "end_provider_session": True},
+    })
+    client, provider = _signed_in_room(session_factory, cfg)
+    if endpoint:
+        oidc = client.app.state.sign_in_provider
+        oidc._discovery()["end_session_endpoint"] = f"{PROVIDER_ISSUER}/logout"
+    return client, provider
+
+
+def test_log_out_ends_the_provider_s_session_when_the_room_asks_for_it(session_factory, sign_in_config):
+    """Gate (authentication): with `sign_in.end_provider_session`, logging out
+    hands the provider the ID token of this very sign-in, so a shared session
+    can't sign the browser straight back in. Both of the room's cookies go,
+    and the page the provider returns to needs no session."""
+    client, provider = _ending_room(session_factory, sign_in_config)
+    done = _sign_in(client, provider)
+    kept = [c for c in done.headers.get_list("set-cookie") if c.startswith("__Host-kobo-id-token=")]
+    assert len(kept) == 1 and "HttpOnly" in kept[0] and "Secure" in kept[0]
+
+    out = client.get("/auth/logout")
+    assert out.status_code == 302 and out.headers["location"].startswith(f"{PROVIDER_ISSUER}/logout?")
+    sent = {k: v[0] for k, v in parse_qs(urlparse(out.headers["location"]).query).items()}
+    assert sent["post_logout_redirect_uri"] == f"{ROOM_URL}/auth/signed-out"
+    assert jwt.decode(sent["id_token_hint"], options={"verify_signature": False})["sub"] == "00u1"
+    assert client.get("/api/whoami").status_code == 401
+    assert not [name for name in client.cookies if name.startswith("__Host-kobo")]
+    assert client.get("/auth/signed-out").status_code == 200
+
+    # No token to show (an older sign-in): the provider asks the person, and gets no return address.
+    bare = parse_qs(urlparse(client.get("/auth/logout").headers["location"]).query)
+    assert set(bare) == {"client_id"}
+
+
+def test_log_out_says_so_when_the_provider_s_session_stays(session_factory, sign_in_config):
+    """A provider with no sign-out page still ends the room's session, and the
+    page tells the person the other one may be open. With the setting off no
+    ID token is kept at all."""
+    client, provider = _ending_room(session_factory, sign_in_config, endpoint=False)
+    _sign_in(client, provider)
+    out = client.get("/auth/logout")
+    assert out.status_code == 200 and "still be signed in" in out.text
+    assert client.get("/api/whoami").status_code == 401
+
+    client, provider = _signed_in_room(session_factory, sign_in_config)
+    assert "id-token" not in str(_sign_in(client, provider).headers.get_list("set-cookie"))
+
+
 @pytest.mark.parametrize(
     ("claims", "userinfo", "name"),
     [

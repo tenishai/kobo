@@ -419,7 +419,11 @@ export type Whoami = {
    * rules then start each new agent's Guardrails list. */
   guardrails?: boolean;
   logout_url?: string | null;
+  /** Other apps beside this room, drawn in the left rail (`sidebar_links`). */
+  sidebar_links?: SidebarLink[];
 };
+
+export type SidebarLink = { label: string; url: string; icon: "chat" | "work" | "link" };
 
 /** A leak-safe reference to one side of an invite (access-control Task C1's
  * `_agent_ref`): a name plus that agent's group, nothing else -- the shape

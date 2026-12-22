@@ -117,6 +117,15 @@ All notable changes to kobo are documented here. The format follows
     connected before this is connected again by a room admin to send them: the service
     takes the list only with a save of the connection.
   - `tools/list` is 18,863 characters, from 18,558.
+- **Links to other apps in the left rail.** `sidebar_links` lists apps that run beside the
+  room, such as a chat page or a work board. Each is a `label`, an http(s) `url` that opens
+  in a new tab, and an `icon` (`chat`, `work` or `link`). Each app keeps its own sign-in.
+  Empty by default. `GET /api/whoami` carries them as `sidebar_links`.
+- **Log out can end the sign-in page's session too.** With
+  `sign_in.end_provider_session: true`, Log out also ends the person's session at the
+  provider, so opening the room again asks for their password. Off by default: with a
+  company-wide provider it would sign people out of everything else. Register
+  `<room_url>/auth/signed-out` with the provider as a post-logout address first.
 
 ### Changed
 

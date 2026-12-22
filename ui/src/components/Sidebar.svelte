@@ -9,7 +9,7 @@
   // there is one, and the question of which station a person wants is asked
   // once, inside the chooser it opens.
   import { createQuery } from "@tanstack/svelte-query";
-  import { BookOpen, Plus, SquaresFour } from "phosphor-svelte";
+  import { BookOpen, ChatCircle, Kanban, LinkSimple, Plus, SquaresFour } from "phosphor-svelte";
   import { formatHash } from "../lib/router.svelte";
   import AccountMenu from "./AccountMenu.svelte";
   import Wordmark from "./Wordmark.svelte";
@@ -27,6 +27,8 @@
   // just displays what `/api/whoami` already decided, never derives
   // authority itself.
   const whoami = createQuery(() => (whoamiQuery()));
+
+  const LINK_ICONS = { chat: ChatCircle, work: Kanban, link: LinkSimple };
 
   // The Kobo identity ruling ("the pulse"): the wordmark pulses while
   // any agent is under construction. Same `["agents"]` query key Dashboard
@@ -99,6 +101,22 @@
           <span class="sidebar__label">Getting started</span>
         </a>
       </li>
+      {#each whoami.data?.sidebar_links ?? [] as link}
+        {@const Icon = LINK_ICONS[link.icon] ?? LinkSimple}
+        <li>
+          <a
+            class="sidebar__link"
+            href={link.url}
+            target="_blank"
+            rel="noopener"
+            aria-label={`${link.label} (opens in a new tab)`}
+            title={link.label}
+          >
+            <Icon class="sidebar__icon" size={18} aria-hidden="true" />
+            <span class="sidebar__label">{link.label}</span>
+          </a>
+        </li>
+      {/each}
     </ul>
   </div>
 

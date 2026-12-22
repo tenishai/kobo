@@ -4572,6 +4572,8 @@ def create_app(
             # deployment names a sign-out path.
             "admin_panel": bool(app.state.config.admin_panel),
             "logout_url": LOGOUT_PATH if app.state.config.sign_in_enabled else app.state.config.logout_url,
+            # Other apps beside this room, drawn in the left rail.
+            "sidebar_links": [link.model_dump() for link in app.state.config.sidebar_links],
             # Whether the room's runtime reads guardrails (issue #524): the
             # persona builder then calls a persona's rules what they become,
             # each new agent's starter guardrails.
