@@ -65,6 +65,9 @@ class AddonCard:
     version: str | None = None
     """The release the service runs, as it states it (less a leading "v");
     None when it is off, states none or did not answer."""
+    url: str | None = None
+    """Where an admin opens the service's own UI in a browser, when the
+    deployment names one; the pane links to it. None: no link."""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -76,6 +79,7 @@ class AddonCard:
             "keys": list(self.keys),
             "owner": self.owner,
             "version": self.version,
+            "url": self.url,
         }
 
 
@@ -263,11 +267,15 @@ def _tool_gateway(config: Config) -> AddonCard:
         "id": "tool-gateway",
         "name": "Tool gateway",
         "summary": "Gives agents their tools behind one door, scoped per agent by grants.",
-        "keys": ["liminal_url", "agentgateway_url"],
+        "keys": ["liminal_url", "agentgateway_url", "agentgateway_ui_url"],
         "owner": "gateway team",
     }
     if config.agentgateway_url:
-        return AddonCard(state="on", detail=f"agentgateway at {_place(config.agentgateway_url)}.", **base)
+        # The gateway's own UI is linked only at an https address: the deployment puts it
+        # behind a sign-in there, and a link to anything else is not one to offer.
+        ui = config.agentgateway_ui_url.strip()
+        return AddonCard(state="on", detail=f"agentgateway at {_place(config.agentgateway_url)}.",
+                         url=ui if ui.startswith("https://") else None, **base)
     if not config.liminal_url:
         return AddonCard(state="off", detail="Not configured; agents are composed with no gateway block.", **base)
     return AddonCard(state="on", detail=f"Gateway at {_place(config.liminal_url)}.", **base)

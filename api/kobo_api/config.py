@@ -469,6 +469,10 @@ class Config(BaseModel):
     agentgateway_gateway: str = ""
     agentgateway_listener: str = ""
     agentgateway_hostname: str = ""
+    # Where an admin opens that gateway's own UI in a browser, when the deployment gives it
+    # an address behind a sign-in (`https://...`). The room only links to it, from
+    # Admin > Services; it never calls it. Empty: no link.
+    agentgateway_ui_url: str = ""
     # The same gateway as the room's model gateway (`kobo_api.agentgateway_models`):
     # its admin address inside the cluster, where the room reads what was
     # metered and what each key has spent. Set it with `models_gateway_url`,

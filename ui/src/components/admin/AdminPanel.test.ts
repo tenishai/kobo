@@ -277,10 +277,12 @@ describe("AdminPanel", () => {
 
   it("Services says which release each service runs, and the rail says the room's", async () => {
     const silent = { id: "observability", name: "Observability", summary: "Dashboards for every agent.", state: "on", detail: "Dashboards at http://noto.internal.", keys: ["noto_url"], owner: "this team", version: null };
+    // A service whose own UI the deployment gave an address: the row links to it.
+    const linked = { id: "tool-gateway", name: "Tool gateway", summary: "Gives agents their tools.", state: "on", detail: "agentgateway at gateway.internal:8080/mcp.", keys: ["agentgateway_url"], owner: "gateway team", version: "1.8.1", url: "https://gateway-ui.example.com/ui/" };
     vi.unstubAllGlobals();
     stubFetch({
       "/api/whoami": ADMIN_WHOAMI,
-      "/api/admin/addons": { addons: [...ADDONS.addons, silent] },
+      "/api/admin/addons": { addons: [...ADDONS.addons.filter((a) => a.id !== "tool-gateway"), silent, linked] },
       "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0", behind: [], held: [], running: false },
       "/api/admin/room": { version: "0.3.126", org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
       "/api/group-requests": { requests: REQUESTS },
@@ -294,6 +296,10 @@ describe("AdminPanel", () => {
     expect(cells("Secrets")[3]).toBe("0.1.5");
     // A service that states no release, is off or did not answer.
     expect(cells("Observability")[3]).toBe("Not reported");
+    const open = within(within(table).getByText("Tool gateway").closest("tr") as HTMLTableRowElement).getByRole("link", { name: "Open" });
+    expect([open.getAttribute("href"), open.getAttribute("target"), open.getAttribute("rel")]).toEqual(["https://gateway-ui.example.com/ui/", "_blank", "noopener noreferrer"]);
+    // A row with no such address has no link.
+    expect(within(within(table).getByText("Observability").closest("tr") as HTMLTableRowElement).queryByRole("link")).toBeNull();
     const room = (await screen.findByText("This room")).parentElement as HTMLElement;
     expect(room.querySelector("dl > div")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Room 0.3.126");
   });

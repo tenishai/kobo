@@ -1496,6 +1496,8 @@ export type AdminAddon = {
   /** The release the service says it runs; null when it is off, states
    * none or did not answer. */
   version: string | null;
+  /** Where an admin opens the service's own UI; null or absent: no link. */
+  url?: string | null;
 };
 
 /** One integration: a vendor the room holds a base credential for, with how

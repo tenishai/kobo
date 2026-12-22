@@ -139,7 +139,7 @@
               <td class="version">
                 {#if a.version}<span class="version__value">{a.version}</span>{:else}<span class="quiet">Not reported</span>{/if}
               </td>
-              <td class="quiet detail" class:fail={a.state === "error"}>{#each pieces(a.detail) as piece, i (i)}{#if i > 0}<wbr />{/if}{piece}{/each}</td>
+              <td class="quiet detail" class:fail={a.state === "error"}>{#each pieces(a.detail) as piece, i (i)}{#if i > 0}<wbr />{/if}{piece}{/each}{#if a.url}{" "}<a class="open" href={a.url} target="_blank" rel="noopener noreferrer">Open</a>{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -223,6 +223,7 @@
   .quiet { color: var(--muted); font-size: 0.85rem; }
   /* The release a service runs: one short word, never wrapped. */
   .version { white-space: nowrap; }
+  .open { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
   /* The two sentence columns share what the short ones leave, by a set
      share, so a long address in Detail cannot squeeze What it does. The
      address wraps inside its cell instead. */

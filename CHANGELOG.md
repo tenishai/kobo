@@ -8,6 +8,11 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **Admin > Services can open the tool gateway's own UI.** A room whose deployment gives
+  that UI an address behind a sign-in names it in `org.yaml` as `agentgateway_ui_url`
+  (`https://` only), and the **Tool gateway** row ends in **Open**, a link in a new tab.
+  The room only links to it. `GET /api/admin/addons` gains `url` on a row; no address, no
+  link.
 - **Fastly connects with an API token, and agents reach it through the permission
   service.** Admin, Integrations, **Fastly** asks for the API token alone. The room checks
   it with Fastly before anything is saved, stores it, and hands it to the permission
