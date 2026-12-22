@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogEntry } from "./api";
-import { indexSkills, searchSkills, skillTeams } from "./skillSearch";
+import { forConnections, indexSkills, searchSkills, skillTeams } from "./skillSearch";
 
 function skill(id: string, name: string, description: string, team = "sre", tags: string[] = []): CatalogEntry {
   return { id, name, description, team, tags };
@@ -35,5 +35,17 @@ describe("searching the skills catalogue in the page", () => {
   it("keeps to one team when asked, and offers the teams that publish a skill", () => {
     expect(ids(searchSkills(INDEX, "cost", "finops"))).toEqual(["billing-digest"]);
     expect(skillTeams(CATALOGUE)).toEqual(["finops", "sre"]);
+  });
+
+  it("keeps to the room's connections: a connected vendor's own skills first, then the ones named for one", () => {
+    const listed: CatalogEntry[] = [
+      { ...skill("aws-costs", "AWS costs", "Reads the bill."), about: ["aws"] },
+      { ...skill("dd-monitors", "Monitors", "Manage monitors."), publisher: "datadog" },
+      { ...skill("jira-sync", "Jira sync", "Mentions Datadog and AWS."), publisher: "stripe", about: ["atlassian"] },
+      skill("standup", "Standup", "Posts to Datadog."),
+    ];
+    expect(ids(forConnections(listed, ["aws", "datadog"]))).toEqual(["dd-monitors", "aws-costs"]);
+    expect(ids(forConnections(listed, ["atlassian"]))).toEqual(["jira-sync"]);
+    expect(forConnections(listed, [])).toEqual([]);
   });
 });

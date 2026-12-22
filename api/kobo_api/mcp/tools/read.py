@@ -427,7 +427,9 @@ def register(mcp: FastMCP, app: Any) -> None:
     async def kobo_list_skills(ctx: Context) -> dict:
         """List every skill in the room's skills catalog, the list an
         agent's Skills tab picks from: `id`, `name`, `description`, `tags`,
-        `team` and `sha` (its version). Before creating a new skill, ALWAYS
+        `team` and `sha` (its version), with `publisher` on one copied from
+        its vendor's own repository and `about` on one named for a vendor.
+        Before creating a new skill, ALWAYS
         list and check fit here first -- prefer an existing skill over a
         near-twin. Any signed-in caller may list.
         """

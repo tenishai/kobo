@@ -65,6 +65,7 @@ from kobo_api import (
     room_people,
     room_repos,
     room_setup,
+    skill_publishers,
     slack_relay,
     spend_limits,
 )
@@ -1052,7 +1053,7 @@ class SkillSources(BaseModel):
     """The public repositories the room reads community skills from."""
 
     model_config = ConfigDict(extra="forbid")
-    sources: list[str] = Field(default_factory=list, max_length=30)
+    sources: list[str] = Field(default_factory=list, max_length=community_skills.MAX_SOURCES)
 
 
 class CommunitySkillPick(BaseModel):
@@ -1544,7 +1545,10 @@ SKILLS_CATALOGUE_KEPT_S = 30.0
 @dataclass(frozen=True)
 class _SkillsCatalogue:
     """The room's whole skills catalogue, ready to send (`kept`) and to
-    recommend from (`skills`, with each one's words beside it)."""
+    recommend from (`skills`, with each one's words beside it). A skill the
+    room copied from a verified source carries its `publisher`, and any
+    skill the vendors it is named for (`about`): what the picker's
+    connections filter and an agent's suggestions go by."""
 
     kept: kept_json.Kept
     skills: list[dict]
@@ -1584,12 +1588,25 @@ def _skills_catalogue(app: FastAPI, engine) -> _SkillsCatalogue:
         # Read before the table: an ingest that lands meanwhile leaves this
         # copy with an older stamp, and the next request builds it again.
         stamp = state.catalog_loaded_at
-        skills = [
-            {"id": e.id, "name": e.name, "description": e.description, "team": e.team, "tags": e.tags, "sha": e.sha}
-            for e in catalog_every(engine, "skill")
-        ]
+        with Session(engine) as session:
+            added = community_skills.kept_catalog(session)["added"]
+            connected = skill_publishers.connected(session)
+        skills = []
+        for e in catalog_every(engine, "skill"):
+            skill = {"id": e.id, "name": e.name, "description": e.description, "team": e.team, "tags": e.tags, "sha": e.sha}
+            publisher = str(added.get(e.id, {}).get("vendor") or "") if e.team == SHARED_GROUP else ""
+            named = skill_publishers.about(e.id, e.name, besides=publisher)
+            # Left out when there is nothing to say, which is most skills.
+            if publisher:
+                skill["publisher"] = publisher
+            if named:
+                skill["about"] = named
+            skills.append(skill)
+        mentioned = [*connected, *(s.get("publisher", "") for s in skills), *(v for s in skills for v in s.get("about", ()))]
         built = _SkillsCatalogue(
-            kept=kept_json.keep({"skills": skills}),
+            kept=kept_json.keep(
+                {"skills": skills, "connected": connected, "publishers": skill_publishers.names(mentioned)}
+            ),
             skills=skills,
             named=[_words(e["id"], e["name"]) for e in skills],
             anywhere=[_words(e["id"], e["name"], e["description"], e["team"], *e["tags"]) for e in skills],
@@ -5965,7 +5982,9 @@ def create_app(
         """The Skills page's first answer: each public source the room reads
         with where the room's copy of it stands (`count`, `commit`,
         `revision`, `read_at`, `tried_at`, `reading`, and `error` when the
-        last read failed), the community skills the room's catalog already
+        last read failed) and what it is (`verified`, `vendor`, `terms`,
+        `note`, `when_connected`), the vendors the room is connected to
+        (`connected`), the community skills the room's catalog already
         has (`added`, by skill id) and whether the catalog is the room's to
         write (`writable`, null until the room has looked). Small, read from
         the database alone, and checked by its ETag."""
@@ -6784,6 +6803,11 @@ def create_app(
     def skills_catalog(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
         """Every skill an agent can be given, in one answer: `skills`, each
         with `id`, `name`, `description`, `team`, `tags` and `sha`, by name.
+        A skill the room copied from its publisher's own repository carries
+        `publisher`, and one named for a vendor carries `about`; `connected`
+        is the vendors this room holds a connection to and `publishers` the
+        name of each vendor mentioned, which is all the picker's "For this
+        room's connections" needs.
         The Skills tab's picker keeps it and searches it in the page, so
         typing asks the room nothing and no list is cut short. Held in
         memory (`_skills_catalogue`), sent gzipped, and checked by its ETag:
@@ -9797,6 +9821,53 @@ def create_app(
         return JSONResponse(
             {"skills": skills, "checked_at": rfc3339(agent.skills_checked_at), "checking": checking}
         )
+
+    # How many skills an agent's connections suggest at most.
+    _SUGGESTED_MOST = 12
+
+    @app.get("/api/agents/{name}/skills/suggested")
+    def suggested_skills(
+        name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """Catalog skills for the connections this agent holds something
+        on: `connections` (each vendor's `id` and `name`) and `skills`, the
+        catalog entries the agent does not carry yet, each with `for` (the
+        vendor) and `by`: `publisher` for a skill that vendor publishes
+        itself, then `name` for one named for it. A skill's description is
+        never matched. A room with no permission service has no
+        connections to go by and answers with none."""
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return agent
+        bab = getattr(app.state.clients, "bab", None) if app.state.clients is not None else None
+        if bab is None:
+            return JSONResponse({"connections": [], "skills": []})
+        actor = _bab_actor(request)
+        try:
+            holds = [str(grant.get("integration")) for grant in bab.grants(agent.name, actor)]
+            vendors = skill_publishers.held(
+                session, holds,
+                lambda: {str(i.get("integration")): str(i.get("vendor") or "") for i in bab.integrations(actor)},
+            )
+        except ClientError as exc:
+            return _bab_refused(exc)
+        engine = session.get_bind()
+        _maybe_refresh_catalogs(app, engine)
+        carried = {entry["name"] for entry in agent.skills}
+        published, named = [], []
+        for skill in _skills_catalogue(app, engine).skills if vendors else ():
+            if skill["id"] in carried:
+                continue
+            if skill.get("publisher") in vendors:
+                published.append({**skill, "for": skill["publisher"], "by": "publisher"})
+                continue
+            vendor = next((v for v in skill.get("about", ()) if v in vendors), None)
+            if vendor is not None:
+                named.append({**skill, "for": vendor, "by": "name"})
+        return JSONResponse({
+            "connections": [{"id": v, "name": skill_publishers.name_of(v)} for v in vendors],
+            "skills": (published + named)[:_SUGGESTED_MOST],
+        })
 
     def _check_skills_after_change(agent: Agent) -> None:
         """The room just changed this agent's skills: set its ledger against

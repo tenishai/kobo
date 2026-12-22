@@ -186,13 +186,52 @@ describe("SkillsPanel", () => {
 
     await openSuggestions();
 
-    expect(await screen.findByText(/Recommended for this agent/)).not.toBeNull();
+    expect(await screen.findByText("For what this agent does")).not.toBeNull();
+    await screen.findByLabelText("Select Cost report");
     await pickAndAdd("Cost report");
 
     expect(await batchBody()).toEqual({ skills: [{ name: "cost-report", team: "sre" }] });
     // No confirm step: the picked row is in the table with its state already.
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("cost-report", { selector: "code" })).not.toBeNull();
+  });
+
+  it("suggests skills for the connections the agent holds, and keeps the picker to the room's connections on request", async () => {
+    const monitors = { id: "dd-monitors", name: "Monitors", description: "Manage monitors.", team: "shared", tags: ["verified", "datadog"], publisher: "datadog" };
+    const awsNotes = { id: "aws-notes", name: "AWS notes", description: "Notes.", team: "sre", tags: [], about: ["aws"] };
+    stubFetch({
+      "/api/agents/warden/skills/suggested": {
+        connections: [{ id: "datadog", name: "Datadog" }],
+        skills: [{ ...monitors, for: "datadog", by: "publisher" }],
+      },
+      "/api/agents/warden/skills": NO_SKILLS,
+      "/api/skills/recommended": NO_RECOMMENDED,
+      "/api/skills/catalog": {
+        skills: [awsNotes, COST_REPORT, monitors],
+        connected: ["aws", "datadog"],
+        publishers: { aws: "AWS", datadog: "Datadog" },
+      },
+      "/api/": {},
+    });
+    renderWithClient(SkillsPanel, { agentName: "warden", frozen: false });
+    await screen.findByText(/Nothing here yet/);
+    expect(asked().some((url) => url.includes("/skills/suggested"))).toBe(false);
+
+    await openSuggestions();
+    expect(await screen.findByText(/This agent is connected to Datadog/)).not.toBeNull();
+    expect(screen.getByLabelText("Select Monitors")).not.toBeNull();
+    expect(screen.getByText("Verified · Datadog")).not.toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Suggestions" }));
+
+    // The picker: the whole catalogue, then only what is for the room's
+    // connections, the publisher's own first. The room is asked nothing more.
+    await openCatalog();
+    expect(await screen.findByText("3 skills")).not.toBeNull();
+    const before = asked().length;
+    await fireEvent.click(screen.getByLabelText(/For this room's connections/));
+    const listed = Array.from(document.querySelectorAll(".catalog-row__name")).map((n) => n.textContent);
+    expect(listed).toEqual(["Monitors", "AWS notes"]);
+    expect(asked().length).toBe(before);
   });
 
   it("searches the catalogue in the page: typing asks the room nothing, a name match comes first", async () => {

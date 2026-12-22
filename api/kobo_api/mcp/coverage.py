@@ -259,6 +259,9 @@ BY_DESIGN: dict[Route, Reason] = {
     ("GET", "/api/people/search"): Reason.PLUMBING,
     ("GET", "/api/connect/repos"): Reason.PLUMBING,
     ("GET", "/api/skills/recommended"): Reason.PLUMBING,
+    # Suggestions from the connections an agent holds. `kobo_list_skills`
+    # carries what they are made of: each skill's `publisher` and `about`.
+    ("GET", "/api/agents/{name}/skills/suggested"): Reason.PLUMBING,
     # No page calls this one now: the Skills tab searches the whole catalogue
     # in the page, and `kobo_list_skills` reads that same catalogue.
     ("GET", "/api/skills/search"): Reason.PLUMBING,
