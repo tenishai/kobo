@@ -29,7 +29,20 @@ The first thing to try is the whoami tool. It tells you who the room thinks you 
 
 The guide tool returns this guide, section by section. "What kobo is" is the overview to start from when someone asks what the room is or which options it has. Ask your assistant to read the relevant section before it acts, so it knows what a step does and what the room will ask for.
 
-## The tools, by what they do
+## A short list of tools, and the rest by name
+
+Your assistant is given a short list of tools, the ones it needs first or all the time: the guide, whoami, list agents, get agent, list personas, create agent, chat, teach, feed, get agent access and request access. Everything else the room can do is an operation, which your assistant finds and then runs by name with four more tools:
+
+- **operations**: what the room can do, area by area, one line each. Asked about one area or one operation, it says what the operation takes, who may run it and which tool runs it.
+- **read**: runs an operation that only reads.
+- **change**: runs an operation that changes something.
+- **change destructive**: runs an operation that destroys something or cannot be undone, such as removing a secret, restarting an agent or deciding a learning. Expect your assistant to tell you what will happen and ask first.
+
+You do not name tools yourself. Ask for what you want, and your assistant finds the operation and runs it. A call through the wrong one of the three is refused in a sentence that names the right one, and nothing happens.
+
+If your assistant keeps a list of tools it may use without asking you, that list is by tool: allowing **read** allows every operation that only reads, and allowing **change** or **change destructive** allows every operation of that kind.
+
+## What it can do
 
 Look around:
 - **whoami**, **list agents**, **get agent**: who you are and what you can see, with what the dashboard's cards show for each agent. An agent's page carries its persona, model, skills, checklist, whether it is up, what it runs on and its Slack state. For a connected agent it also carries the three lines its page shows about where it stands (`checks`): deployed, set up for the tools, taking messages from Slack.

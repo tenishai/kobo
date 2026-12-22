@@ -1,10 +1,15 @@
 """Wire shape an assistant over MCP reads: the room's tools keep level with the room's API.
 
-Every `/api` route is offered to assistants as a tool or listed in
+Every `/api` route is offered to assistants as an operation or listed in
 `kobo_api/mcp/coverage.py` with a reason, so a new route forces a decision
 and the list of what an assistant cannot do yet is kept in one place. A
-read tool that answers from one route answers with every field that route
+read that answers from one route answers with every field that route
 returns, or leaves a field out by name (`ANSWERS` in `mcp/tools/read.py`).
+
+The tool list is short. A few operations are tools of their own; every
+other one is found with `kobo_operations` and run by name through the
+general tool for its kind, with the checks, arguments and answers it had
+as a tool (`kobo_api/mcp/offer.py`).
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from mcp.shared.context import RequestContext
 from mcp.types import ListToolsResult
 
 from kobo_api.main import create_app
-from kobo_api.mcp import coverage
+from kobo_api.mcp import coverage, offer, rate_limit
 from kobo_api.mcp.coverage import (
     BY_DESIGN,
     HINT_EXEMPT,
@@ -27,13 +32,48 @@ from kobo_api.mcp.coverage import (
     NOT_YET,
     STAND_INS,
 )
+from kobo_api.mcp.offer import FIRST_CLASS, Kind
 from kobo_api.mcp.tools import write
-from kobo_api.mcp.tools.read import ANSWERS
+from kobo_api.mcp.tools.read import ANSWERS, Answer
 from kobo_api.models import A2AInvite
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
-TOOLS_LIST_CHARS = 67_395
+# It was 68,025 with every operation a tool of its own (49 tools).
+TOOLS_LIST_CHARS = 18_122
+
+GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
+
+# Every tool the server offered before most of them became operations. An
+# assistant, a guide page or a saved prompt may name any of these: each is
+# still a tool or an operation of the same name. Add nothing here.
+BEFORE = {
+    "kobo_accept_invite", "kobo_add_agent_tool", "kobo_agent_activity", "kobo_archive_persona", "kobo_chat",
+    "kobo_create_agent", "kobo_create_persona", "kobo_create_skill", "kobo_create_slack_app", "kobo_create_tool",
+    "kobo_decide_learning", "kobo_decide_learnings_bulk", "kobo_edit_agent_persona", "kobo_feed", "kobo_get_agent",
+    "kobo_get_agent_access", "kobo_get_agent_persona", "kobo_get_guardrails", "kobo_get_slack", "kobo_guide",
+    "kobo_list_agent_secrets", "kobo_list_agent_skills", "kobo_list_agents", "kobo_list_learnings",
+    "kobo_list_models", "kobo_list_personas", "kobo_list_skills", "kobo_list_tools", "kobo_move_agent",
+    "kobo_move_persona", "kobo_request_access", "kobo_request_colleague", "kobo_restart_agent",
+    "kobo_set_agent_env", "kobo_set_agent_memory", "kobo_set_agent_model", "kobo_set_agent_persona",
+    "kobo_set_agent_repositories", "kobo_set_agent_secrets", "kobo_set_agent_skills", "kobo_set_colleague_mode",
+    "kobo_set_guardrails", "kobo_set_runtime_image", "kobo_set_slack_reading", "kobo_set_slack_wake", "kobo_teach",
+    "kobo_update_slack_app", "kobo_whoami", "kobo_wire_slack",
+}
+
+# The operations that destroy something or cannot be undone. Each runs only
+# through `kobo_change_destructive`. One taken off this list is a decision.
+DESTRUCTIVE = {
+    "kobo_add_agent_tool", "kobo_archive_persona", "kobo_decide_learning", "kobo_decide_learnings_bulk",
+    "kobo_restart_agent", "kobo_set_agent_env", "kobo_set_agent_secrets", "kobo_set_agent_skills",
+}
+
+
+@pytest.fixture(autouse=True)
+def _a_fresh_call_budget():
+    rate_limit.reset()
+    yield
+    rate_limit.reset()
 
 
 @pytest.fixture
@@ -43,6 +83,8 @@ def room(session_factory, config):
     calls = coverage.tool_routes(app, mcp)
     return SimpleNamespace(
         app=app,
+        mcp=mcp,
+        operations=offer.operations_of(mcp),
         tools={tool.name: tool for tool in mcp._tool_manager.list_tools()},
         listing=asyncio.run(mcp.list_tools()),
         routes=coverage.api_routes(app),
@@ -53,9 +95,11 @@ def room(session_factory, config):
 
 
 OPS = "ops@example.com"
+MEMBER = "member@example.com"  # in the group `asker` is filed under, and not its owner
+STRANGER = "someone@example.com"
 
-# What each tool in `ANSWERS` is called with, and the query its page sends
-# beside the path. `asker` is one of the two agents in `a2a_room`.
+# What each read that answers from one route is called with, and the query
+# its page sends beside the path. `asker` is one of the two agents in `a2a_room`.
 ASKED: dict[str, tuple[dict, dict]] = {
     "kobo_whoami": ({}, {}),
     "kobo_list_agents": ({}, {}),
@@ -71,12 +115,30 @@ ASKED: dict[str, tuple[dict, dict]] = {
 }
 
 
-def _call(mcp, tool: str, email: str, **arguments):
-    """Call a tool as `email`, the way the server does once it has verified who is asking."""
+def _ctx(email: str) -> Context:
+    """The caller as the server hands it to a tool once it has verified who is asking."""
     user = SimpleNamespace(access_token=SimpleNamespace(user_email=email))
-    ctx = Context(request_context=RequestContext(
+    return Context(request_context=RequestContext(
         request_id="test", meta=None, session=None, lifespan_context=None, request=SimpleNamespace(user=user)))
-    return asyncio.run(mcp._tool_manager.call_tool(tool, arguments, context=ctx))
+
+
+def _call(mcp, tool: str, email: str, **arguments):
+    """Run `tool` as `email` the way an assistant reaches it: a tool of its own, or an
+    operation through the general tool for its kind."""
+    return asyncio.run(coverage.call(mcp, tool, arguments, _ctx(email)))
+
+
+def _tool(mcp, tool: str, email: str, **arguments):
+    """Call one of the server's tools by its own name."""
+    return asyncio.run(mcp._tool_manager.call_tool(tool, arguments, context=_ctx(email)))
+
+
+def _outcome(run, *args, **kwargs) -> tuple[str, object]:
+    """What a call came to: its answer, or the sentence it was refused with."""
+    try:
+        return "answered", run(*args, **kwargs)
+    except ToolError as refused:
+        return "refused", str(refused).split(": ", 1)[1]  # past "Error executing tool <name>"
 
 
 def _lines(routes) -> str:
@@ -104,18 +166,19 @@ def test_the_table_names_live_routes_and_each_route_once(room):
     assert not twice, f"in both `BY_DESIGN` and `NOT_YET`:{_lines(twice)}"
 
 
-def test_a_tool_that_calls_no_route_says_what_it_stands_in_for(room):
-    """Wire shape: a tool that is a second copy of a page's work is written down as one."""
+def test_an_operation_that_calls_no_route_says_what_it_stands_in_for(room):
+    """Wire shape: an operation that is a second copy of a page's work is written down as one."""
     calls_nothing = {name for name, routes in room.calls.items() if not routes}
     assert calls_nothing == set(STAND_INS), (
-        "`STAND_INS` in `mcp/coverage.py` must name exactly the tools that call no route. "
+        "`STAND_INS` in `mcp/coverage.py` must name exactly the operations that call no route. "
         f"Missing: {sorted(calls_nothing - set(STAND_INS))}. "
         f"Calls a route now, or is gone: {sorted(set(STAND_INS) - calls_nothing)}."
     )
 
 
-def test_every_route_a_tool_module_looks_up_is_called_by_a_tool(session_factory, config, monkeypatch):
-    """Wire shape: the table reads a tool's routes off its code, and this proves it reads all of them."""
+def test_every_route_an_operation_holds_is_read_off_its_code(session_factory, config, monkeypatch):
+    """Wire shape: the table reads an operation's routes off its code, and this proves it reads all
+    of them: the routes looked up for the functions, and the routes that carry `@offered`."""
     looked_up: set[tuple[str, str]] = set()
     lookup = write._endpoint
 
@@ -124,27 +187,42 @@ def test_every_route_a_tool_module_looks_up_is_called_by_a_tool(session_factory,
         return lookup(app, method, path)
 
     monkeypatch.setattr(write, "_endpoint", noting)
-    calls = coverage.tool_routes(create_app(session_factory, config=config))
-    unseen = looked_up ^ set().union(*calls.values())
+    app = create_app(session_factory, config=config)
+    mcp = coverage.tool_server(app)
+    calls = coverage.tool_routes(app, mcp)
+    declared = {op.name: op.declared_on for op in offer.operations_of(mcp) if op.declared_on}
+    assert declared, "no route carries `@offered`"
+    for name, route in declared.items():
+        assert calls[name] == {route}, f"{name} is declared on {route} and calls {sorted(calls[name])}"
+    unseen = (looked_up | set(declared.values())) ^ set().union(*calls.values())
     assert not unseen, (
-        "looked up with `_endpoint` and not found in any tool, or the reverse. Look a route up "
-        f"at the top of `register` and call it from the tool:{_lines(unseen)}"
+        "looked up with `_endpoint` and not found in any operation, or the reverse. Look a route up "
+        f"at the top of `register` and call it from the function:{_lines(unseen)}"
     )
 
 
-def test_a_tool_is_marked_read_only_exactly_when_it_only_reads(room):
-    """Wire shape: an assistant decides whether to ask before a call from `readOnlyHint`."""
-    assert set(HINT_EXEMPT) <= set(room.tools), "`HINT_EXEMPT` names a tool that is gone"
+def test_an_operation_is_a_read_exactly_when_it_only_reads(room):
+    """Wire shape: an assistant decides whether to ask before a call from the tool's hints, and
+    an operation's kind decides the tool it runs through."""
+    assert set(HINT_EXEMPT) <= set(room.calls), "`HINT_EXEMPT` names an operation that is gone"
     wrong = []
-    for name, tool in room.tools.items():
-        stand_in = STAND_INS.get(name)
-        routes = room.calls[name] | set(stand_in.routes if stand_in else ())
-        if name in HINT_EXEMPT or not (routes or stand_in):
+    for op in room.operations:
+        stand_in = STAND_INS.get(op.name)
+        routes = room.calls[op.name] | set(stand_in.routes if stand_in else ())
+        if op.name in HINT_EXEMPT or not (routes or stand_in):
             continue
         only_reads = all(method == "GET" for method, _ in routes) if routes else not stand_in.writes
-        if bool(tool.annotations and tool.annotations.readOnlyHint) != only_reads:
-            wrong.append(f"{name}: readOnlyHint should be {only_reads}, from {sorted(routes) or 'its stand-in'}")
-    assert not wrong, "fix the hint, or add the tool to `HINT_EXEMPT` with the reason:\n  " + "\n  ".join(wrong)
+        if (op.kind is Kind.READ) != only_reads:
+            wrong.append(f"{op.name}: it should {'only read' if only_reads else 'change something'}, "
+                         f"from {sorted(routes) or 'its stand-in'}")
+    assert not wrong, "fix the kind, or add the operation to `HINT_EXEMPT` with the reason:\n  " + "\n  ".join(wrong)
+    # A tool carries its kind as the hints an assistant reads.
+    hints = {name: tool.annotations for name, tool in room.tools.items()}
+    for name in FIRST_CLASS:
+        assert hints[name] == room.operations.get(name).annotations, name
+    assert hints["kobo_operations"].readOnlyHint and hints["kobo_read"].readOnlyHint
+    assert (hints["kobo_change"].readOnlyHint, hints["kobo_change"].destructiveHint) == (False, False)
+    assert hints["kobo_change_destructive"].destructiveHint is True
 
 
 def test_the_tool_list_has_not_grown_unlooked_at(room):
@@ -164,12 +242,20 @@ def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room):
     one_route_reads = {
         tool for tool, routes in calls.items() if len(routes) == 1 and all(method == "GET" for method, _ in routes)
     }
-    undeclared = (one_route_reads - set(ANSWERS)) | (set(ANSWERS) ^ set(ASKED))
+    # A read declared on its route answers with the route's whole body, so
+    # nothing is left out and nothing is renamed. One written as a function
+    # says what it leaves out in `ANSWERS`.
+    answers = {
+        **{op.name: Answer(op.declared_on) for op in offer.operations_of(mcp)
+           if op.declared_on and op.kind is Kind.READ},
+        **ANSWERS,
+    }
+    undeclared = (one_route_reads - set(ANSWERS) - set(answers)) | (set(answers) ^ set(ASKED))
     assert not undeclared, (
-        "a read tool that answers from one route is listed in `ANSWERS` (mcp/tools/read.py) "
-        f"and in `ASKED` here: {sorted(undeclared)}"
+        "a read that answers from one route is declared on that route, or listed in `ANSWERS` "
+        f"(mcp/tools/read.py); either way it is in `ASKED` here: {sorted(undeclared)}"
     )
-    for tool, answer in ANSWERS.items():
+    for tool, answer in answers.items():
         assert answer.route in calls[tool], f"{tool} does not call {answer.route}"
         arguments, query = ASKED[tool]
         page = a2a_room.client.get(answer.route[1].format(name="asker"), params=query, headers=a2a_room.headers)
@@ -216,3 +302,122 @@ def test_asking_for_a_colleague_and_accepting_follow_the_agents_page(a2a_room):
     (waiting,) = _call(mcp, "kobo_get_agent", OPS, name="asker")["invites"]["incoming"]
     assert (waiting["id"], waiting["from_agent"], waiting["status"]) == (invited["id"], "oracle", "pending")
     assert _call(mcp, "kobo_accept_invite", OPS, invite_id=waiting["id"])["status"] == "accepted"
+
+
+def test_every_tool_from_before_is_a_tool_or_an_operation_of_the_same_name(room):
+    """Wire shape: the tool list is short, nothing an assistant could call by name is gone, and
+    `kobo_operations` is where it finds the rest."""
+    names = {op.name for op in room.operations}
+    assert BEFORE <= names, f"gone: {sorted(BEFORE - names)}"
+    assert set(room.tools) == set(FIRST_CLASS) | GENERAL
+
+    # Asked nothing, it lists every operation once: the area, the name and one line.
+    told = _tool(room.mcp, "kobo_operations", OPS)
+    listed = [row for area in told["areas"] for row in area["operations"]]
+    assert sorted(row["name"] for row in listed) == sorted(names)
+    assert all(set(row) == {"name", "summary"} and "\n" not in row["summary"] for row in listed)
+
+    # Asked for an area or by name, it answers in full: what the operation takes and the tool that runs it.
+    slack = _tool(room.mcp, "kobo_operations", OPS, area="slack")["operations"]
+    assert {row["name"] for row in slack} == {op.name for op in room.operations if op.area == "slack"}
+    (wake,) = _tool(room.mcp, "kobo_operations", OPS, query="kobo_set_slack_wake")["operations"]
+    assert (wake["kind"], wake["run_with"], wake["who"], wake["guide"]) == (
+        "change", "kobo_change", "The agent's owner or a room operator.", "slack")
+    assert set(wake["input_schema"]["properties"]) == {"agent", "wake", "emoji", "command_public", "bot_mentions"}
+    assert "`bot_mentions`" in wake["description"]
+    (whoami,) = _tool(room.mcp, "kobo_operations", OPS, query="kobo_whoami")["operations"]
+    assert whoami["run_with"] == "kobo_whoami"  # a tool of its own
+    # A wide question is answered in brief, so the answer stays small.
+    wide = _tool(room.mcp, "kobo_operations", OPS, query="agent")
+    assert "note" in wide and all("description" not in row for row in wide["operations"])
+    with pytest.raises(ToolError, match="no area 'billing'; areas are: room, agents"):
+        _tool(room.mcp, "kobo_operations", OPS, area="billing")
+
+
+def test_an_operation_runs_only_through_the_tool_for_its_kind(room):
+    """Wire shape: a read cannot be run with a tool that changes things, nor a change with the
+    tool that reads, and what cannot be undone runs only through `kobo_change_destructive`. The
+    refusal is one sentence that names the right tool."""
+    assert {op.name for op in room.operations if op.kind is Kind.DESTRUCTIVE} == DESTRUCTIVE
+    runs = {Kind.READ: "kobo_read", Kind.CHANGE: "kobo_change", Kind.DESTRUCTIVE: "kobo_change_destructive"}
+    does = {Kind.READ: "only reads", Kind.CHANGE: "changes something",
+            Kind.DESTRUCTIVE: "destroys something or cannot be undone"}
+    for op in room.operations:
+        right = runs[op.kind]
+        for wrong in set(runs.values()) - {right}:
+            rate_limit.reset()
+            assert _outcome(_tool, room.mcp, wrong, OPS, operation=op.name, arguments={}) == (
+                "refused", f"{op.name} {does[op.kind]}, so run it with {right}, not {wrong}.")
+    assert _outcome(_tool, room.mcp, "kobo_change_destructive", OPS, operation="kobo_destroy_agent") == (
+        "refused", "There is no operation named 'kobo_destroy_agent'. kobo_operations lists the ones there are.")
+
+
+def test_a_bad_argument_is_said_plainly_and_never_repeated(room):
+    """Wire shape: an operation's arguments are checked against its input schema before it runs.
+    The refusal names what is wrong and repeats no value, since an argument can be a secret."""
+    outcome, said = _outcome(
+        _tool, room.mcp, "kobo_change_destructive", OPS, operation="kobo_set_agent_secrets",
+        arguments={"agnet": "asker", "secret_values": "hunter2"})
+    assert (outcome, said) == ("refused", (
+        "kobo_set_agent_secrets was not run: there is no argument named `agnet`; `agent` is required; "
+        "`secret_values` should be an object of names and values. "
+        'kobo_operations(query="kobo_set_agent_secrets") shows what it takes.'))
+    assert _outcome(_tool, room.mcp, "kobo_read", OPS, operation="kobo_agent_activity",
+                    arguments={"agent": "asker", "days": "a week"})[1].startswith(
+        "kobo_agent_activity was not run: `days` should be a whole number.")
+
+
+# A set across the areas, with every operation that cannot be undone. A read is asked by a person
+# who may, by one who can see the agent and does not own it, and by one who cannot see it. A change
+# is asked only by the two who are refused, so nothing is changed and both calls meet the same room.
+SAME: dict[str, dict] = {
+    "kobo_list_models": {},
+    "kobo_list_skills": {},
+    "kobo_list_tools": {},
+    "kobo_get_guardrails": {"agent": "asker"},
+    "kobo_get_agent_persona": {"agent": "asker"},
+    "kobo_list_learnings": {"agent": "asker"},
+    "kobo_list_agent_secrets": {"agent": "asker"},
+    "kobo_get_slack": {"agent": "asker"},
+    "kobo_agent_activity": {"agent": "asker"},
+    "kobo_set_agent_model": {"agent": "asker", "model": "vertex_ai/claude-sonnet-4-5"},
+    "kobo_set_agent_memory": {"agent": "asker", "on": True},
+    "kobo_set_guardrails": {"agent": "asker", "rules": ["Never share a password."]},
+    "kobo_set_slack_wake": {"agent": "asker", "wake": "mention"},
+    "kobo_request_colleague": {"agent": "asker", "colleague": "oracle"},
+    "kobo_set_agent_repositories": {"agent": "asker", "repositories": ["example-org/site"]},
+    "kobo_move_persona": {"persona_id": "no-such-persona", "team": "growth"},
+    "kobo_create_tool": {"tool_id": "greeter", "content": "def pre_task(task):\n    return task\n",
+                         "team": "security", "description": "Greets."},
+    "kobo_restart_agent": {"agent": "asker"},
+    "kobo_set_agent_secrets": {"agent": "asker", "secret_values": {"API_KEY": "hunter2"}},
+    "kobo_set_agent_env": {"agent": "asker", "variables": {"LOG_LEVEL": "debug"}},
+    "kobo_set_agent_skills": {"agent": "asker", "remove": ["word-games"]},
+    "kobo_add_agent_tool": {"agent": "asker", "filename": "greeter.py",
+                            "content": "def pre_task(task):\n    return task\n"},
+    "kobo_decide_learning": {"agent": "asker", "learning_id": 1, "action": "deny"},
+    "kobo_decide_learnings_bulk": {"agent": "asker", "ids": [1], "action": "deny"},
+    "kobo_archive_persona": {"persona_id": "no-such-persona"},
+}
+
+
+def test_an_operation_answers_and_refuses_through_its_general_tool_as_it_did_as_a_tool(a2a_room):
+    """Wire shape: an operation run by name gives the answer and the refusal it gave as a tool.
+    `Tool.run` is what the server did with a call to a tool of that name."""
+    app = a2a_room.client.app
+    app.state.clients.groups = SimpleNamespace(groups_for=lambda email: ["growth"] if email == MEMBER else [])
+    mcp = coverage.tool_server(app)
+    operations = offer.operations_of(mcp)
+    assert DESTRUCTIVE <= set(SAME) and not set(SAME) & set(FIRST_CLASS)
+    assert {operations.get(name).area for name in SAME} == set(offer.AREAS)
+    came_to = set()
+    for name, arguments in SAME.items():
+        op = operations.get(name)
+        for email in (OPS, MEMBER, STRANGER) if op.kind is Kind.READ else (MEMBER, STRANGER):
+            rate_limit.reset()
+            as_a_tool = _outcome(asyncio.run, op.tool.run(arguments, context=_ctx(email)))
+            assert _outcome(_call, mcp, name, email, **arguments) == as_a_tool, (name, email)
+            came_to.add((op.kind, as_a_tool[0]))
+    assert {(Kind.READ, "answered"), (Kind.READ, "refused"), (Kind.CHANGE, "refused"),
+            (Kind.DESTRUCTIVE, "refused")} <= came_to
+

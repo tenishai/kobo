@@ -8,6 +8,40 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The room's MCP server offers 15 tools where it offered 49, and runs the rest by name.**
+  Eleven are still tools of their own: `kobo_guide`, `kobo_whoami`, `kobo_list_agents`,
+  `kobo_get_agent`, `kobo_list_personas`, `kobo_create_agent`, `kobo_chat`, `kobo_teach`,
+  `kobo_feed`, `kobo_get_agent_access` and `kobo_request_access`. The other 38 are now
+  operations, each with the name, the arguments, the checks and the answer it had as a tool.
+  An assistant finds one with `kobo_operations` and runs it with `kobo_read`, `kobo_change`
+  or `kobo_change_destructive`, whichever the operation's kind says. Where an assistant
+  called `kobo_set_agent_model(agent="ledger", model="...")` it now calls
+  `kobo_change(operation="kobo_set_agent_model", arguments={"agent": "ledger", "model": "..."})`.
+  What cannot be undone (removing a secret or a variable, removing a skill, replacing a tool
+  file, restarting an agent, deciding a learning, archiving a persona) runs only through
+  `kobo_change_destructive`. A call through the wrong one of the three is refused in one
+  sentence that names the right one. An assistant that is set up to allow or ask about
+  tools one by one needs that list written once more: it now names these fifteen. What every
+  connected assistant reads at the start of a conversation is about a quarter of what it
+  was: `tools/list` is 18,122 characters where it was 68,025.
+- **`kobo_operations` lists what the room can do.** With no arguments it answers every area
+  and each operation's name and one-line summary. With an `area`, or a `query` of words or
+  one operation's name, it answers each match's kind, the tool that runs it, who may run it,
+  the guide section that explains it, its description and its input schema. More than eight
+  matches are answered in brief.
+- **An operation run by name has its arguments checked before it runs.** A missing argument,
+  one of the wrong kind and one the operation does not take are each named in the refusal,
+  and no value is repeated in it. A tool of its own still lets an argument it does not take
+  pass unread.
+- **The MCP server says how it is used when an assistant connects**: start with the guide
+  and whoami, find an operation with `kobo_operations`, run it with one of the three tools.
+  The guide's "From your own assistant" page says the same.
+- **A route is offered to assistants where it is written.** `@offered(...)` under a route's
+  own decorator makes the route an operation: its arguments are the route's parameters and
+  the fields of its body, its checks are the route's and its answer is the route's body.
+  Eight operations that were each one route are declared this way now, with the answers they
+  gave before. `AGENTS.md` says how to offer a new route.
+
 - **The room's MCP read tools answer with what the page's route returns.** `kobo_whoami`,
   `kobo_list_agents` and `kobo_feed` call the routes the pages call, and `kobo_get_agent`,
   `kobo_list_skills` and `kobo_list_learnings` pass on every field of theirs. `kobo_whoami`

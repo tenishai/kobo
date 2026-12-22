@@ -71,7 +71,7 @@ from mcp.server.fastmcp.server import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from kobo_api.config import Config
-from kobo_api.mcp import audit, identity
+from kobo_api.mcp import audit, identity, offer
 from kobo_api.mcp.jwt import TokenError, verify
 from kobo_api.mcp.refresh_tokens import email_revoked_at
 
@@ -282,25 +282,23 @@ def build_mcp_server(app: Any) -> FastMCP:
     security_for` above -- a rollout-blocking gap Task 9's review caught
     via a live 421 probe), `audit.configure`d with `app`'s own session
     factory so every tool call's audit row lands in the room's real DB,
-    then the read tools and write tools registered by their own modules
-    (`kobo_api.mcp.tools.read`/`kobo_api.mcp.tools.write`) -- see each
-    module's own docstring for its current tool count and roster, never
-    duplicated here where a later wave would have to remember to update
-    both places in lockstep.
+    then `kobo_api.mcp.offer.install`: every operation the room offers is
+    declared (the functions in `kobo_api.mcp.tools.read`/`kobo_api.mcp.
+    tools.write`, and the routes that carry `@offered`), and the short list
+    of tools is put on the server -- the operations in `offer.FIRST_CLASS`
+    and the four general tools that find and run the rest by name. What the
+    server tells an assistant when it connects is `offer.INSTRUCTIONS`.
 
     **Import deliberately deferred, not just habit:** `kobo_api.mcp.tools.
     read` itself imports `get_user_email` straight off this module
     (`from kobo_api.mcp.server import get_user_email`) -- a plain
     module-level import there is only safe once THIS module has finished
-    defining it, which a top-level `import ... read` up above would not
-    yet have done (Python would still be partway through executing this
-    file's own import block). Importing here, inside the function body,
-    guarantees `kobo_api.mcp.server` is already fully loaded in
+    defining it, which a top-level import of `offer.install`'s tool modules
+    up above would not yet have done (Python would still be partway through
+    executing this file's own import block). `offer.install` imports them
+    inside its own body, so `kobo_api.mcp.server` is already fully loaded in
     `sys.modules` by the time `read.py`'s own import runs.
     """
-    from kobo_api.mcp.tools import read as read_tools
-    from kobo_api.mcp.tools import write as write_tools
-
     cfg: Config = app.state.config
 
     if identity.mode_of(app) == identity.LOCAL:
@@ -310,6 +308,7 @@ def build_mcp_server(app: Any) -> FastMCP:
         # address but this machine's.
         mcp = FastMCP(
             name="kobo",
+            instructions=offer.INSTRUCTIONS,
             stateless_http=True,
             streamable_http_path="/",
             transport_security=local_transport_security(),
@@ -318,6 +317,7 @@ def build_mcp_server(app: Any) -> FastMCP:
         base = identity.base_url(cfg)
         mcp = FastMCP(
             name="kobo",
+            instructions=offer.INSTRUCTIONS,
             stateless_http=True,
             streamable_http_path="/",
             token_verifier=_KoboTokenVerifier(app),
@@ -330,7 +330,6 @@ def build_mcp_server(app: Any) -> FastMCP:
 
     audit.configure(app.state.session_factory)
 
-    read_tools.register(mcp, app)
-    write_tools.register(mcp, app)
+    offer.install(mcp, app)
 
     return mcp
