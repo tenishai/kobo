@@ -6,7 +6,26 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Admin > Services says which release each service runs.** A **Version** column, between
+  Status and Detail, shows the release each service states when the room asks it: the deploy
+  service and the switchboard on their health route, the permission service and the model
+  gateway in their API description, the secrets service at its version route. The tool
+  gateway's is the tag of the image its Deployment runs (a gateway run by its controller;
+  any other reads Not reported), and Memory's is the room's runtime. Observability sits
+  behind a sign-in and states none. A service that is off, does not answer within three
+  seconds or states no release reads **Not reported**. The services are asked at once, off
+  the request's database session, and the answers are kept for a minute. The room's own
+  release is the first line of **This room** in the admin menu. `GET /api/admin/addons`
+  gains `version` on each row (null for Not reported) and `GET /api/admin/room` gains
+  `version`.
+
 ### Changed
+
+- **A Services row's Detail names an address without its scheme** (`sero.example:8080`, not
+  `http://sero.example:8080`), and a long address wraps between its parts, so the table
+  keeps its row height with the Version column beside it.
 
 - **An agent's Model and runtime section reads at a glance.** Each row is a name, its value
   or control, and at most one short line. **Runtime** prints the version the agent is built

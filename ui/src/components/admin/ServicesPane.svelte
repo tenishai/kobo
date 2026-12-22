@@ -1,6 +1,8 @@
 <script lang="ts">
   // What the room runs on, one row each, read from the org keys that turn
-  // each part on. Nothing here is edited; the org config is. Two actions,
+  // each part on, with the release each service says it runs (asked of the
+  // service, so a row that is off or silent says "Not reported").
+  // Nothing here is edited; the org config is. Two actions,
   // each behind a confirmation that says what it does: reloading that
   // config, and moving every agent that follows the room onto the room's
   // runtime (an admin picks the moment, because each agent restarts once).
@@ -85,6 +87,13 @@
     error: { tone: "fail", label: "Not answering" },
   };
 
+  // A Detail line can carry an address longer than its column. It may wrap
+  // before a dot or a colon inside a word and after a slash, so it breaks
+  // between its parts and not in the middle of one. The text is unchanged.
+  function pieces(detail: string): string[] {
+    return detail.split(/(?<=\w)(?=[.:]\w)|(?<=\/)(?=\w)/);
+  }
+
   function handleReload(): void {
     confirming = false;
     reload.mutate(undefined, {
@@ -115,7 +124,7 @@
     <div class="table-card">
       <table class="panel__table">
         <thead>
-          <tr><th>Service</th><th>What it does</th><th>Status</th><th>Detail</th></tr>
+          <tr><th>Service</th><th class="col-what">What it does</th><th>Status</th><th>Version</th><th class="col-detail">Detail</th></tr>
         </thead>
         <tbody>
           {#each addons.data ?? [] as a (a.id)}
@@ -127,7 +136,10 @@
                   <span class="status__dot" aria-hidden="true"></span>{STATE[a.state]?.label ?? a.state}
                 </span>
               </td>
-              <td class="quiet" class:fail={a.state === "error"}>{a.detail}</td>
+              <td class="version">
+                {#if a.version}<span class="version__value">{a.version}</span>{:else}<span class="quiet">Not reported</span>{/if}
+              </td>
+              <td class="quiet detail" class:fail={a.state === "error"}>{#each pieces(a.detail) as piece, i (i)}{#if i > 0}<wbr />{/if}{piece}{/each}</td>
             </tr>
           {/each}
         </tbody>
@@ -209,6 +221,15 @@
   .name { font-weight: 600; }
   .page__actions { display: flex; gap: var(--space-xs); }
   .quiet { color: var(--muted); font-size: 0.85rem; }
+  /* The release a service runs: one short word, never wrapped. */
+  .version { white-space: nowrap; }
+  /* The two sentence columns share what the short ones leave, by a set
+     share, so a long address in Detail cannot squeeze What it does. The
+     address wraps inside its cell instead. */
+  .col-what { width: 31%; }
+  .col-detail { width: 29%; }
+  .detail { overflow-wrap: anywhere; }
+  .version__value { color: var(--ink); font-family: var(--font-mono); font-size: 0.8rem; }
   .fail { color: var(--fail); }
   .runtime {
     display: flex;

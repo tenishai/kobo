@@ -1490,6 +1490,9 @@ export type AdminAddon = {
   detail: string;
   keys: string[];
   owner: string;
+  /** The release the service says it runs; null when it is off, states
+   * none or did not answer. */
+  version: string | null;
 };
 
 /** One integration: a vendor the room holds a base credential for, with how
@@ -2276,6 +2279,8 @@ export function auditAgentsExportUrl(filters: AuditAgentsFilters, format: "csv" 
 
 /** The facts the panel's rail shows about this room. */
 export type AdminRoom = {
+  /** The release the room itself runs. */
+  version: string | null;
   org_repo: string | null;
   runtime_image: string;
   /** The alias the room deploys through. */

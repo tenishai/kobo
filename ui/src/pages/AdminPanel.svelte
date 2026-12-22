@@ -137,6 +137,10 @@
         <p class="admin__group">This room</p>
         <dl class="admin__facts">
           <div>
+            <dt>Room</dt>
+            <dd><code>{room.data.version ?? "Not reported"}</code></dd>
+          </div>
+          <div>
             <dt>Org config</dt>
             <dd><code title={room.data.org_repo ?? ""}>{room.data.org_repo ?? "not set"}</code></dd>
           </div>

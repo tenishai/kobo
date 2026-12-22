@@ -20,6 +20,7 @@ describe("AdminPanel", () => {
         detail: "Vault lane at http://sero.internal.",
         keys: ["sero_url"],
         owner: "this team",
+        version: "0.1.5",
       },
     ],
   };
@@ -154,7 +155,7 @@ describe("AdminPanel", () => {
       // Before `/api/admin/room`: the stub matches by substring, first wins.
       "/api/admin/runtime/update-all": { started: true, agents: ["ada", "bo"] },
       "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0@sha256:789b43aa", behind: ["ada", "bo"], held: ["cy"], running: false },
-      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "registry/daedalus-runtime@sha256:789b43aa", cluster: "agents-dev", delivery_backend: "deployed" },
+      "/api/admin/room": { version: "0.3.126", org_repo: "example/kobo-config", runtime_image: "registry/daedalus-runtime@sha256:789b43aa", cluster: "agents-dev", delivery_backend: "deployed" },
       // Listed before the integrations list: the stub matches by substring, first wins.
       "/api/admin/integrations/aws/setup": AWS_SETUP,
       "/api/admin/integrations/gcp/setup": GCP_SETUP,
@@ -272,6 +273,29 @@ describe("AdminPanel", () => {
     const summaryCalls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/api/admin/access/summary"));
     expect(summaryCalls.length).toBeGreaterThanOrEqual(1);
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/admin/access/agents"))).toBe(false);
+  });
+
+  it("Services says which release each service runs, and the rail says the room's", async () => {
+    const silent = { id: "observability", name: "Observability", summary: "Dashboards for every agent.", state: "on", detail: "Dashboards at http://noto.internal.", keys: ["noto_url"], owner: "this team", version: null };
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [...ADDONS.addons, silent] },
+      "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0", behind: [], held: [], running: false },
+      "/api/admin/room": { version: "0.3.126", org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/group-requests": { requests: REQUESTS },
+    });
+    navigate({ page: "admin", pane: "services" });
+    renderWithClient(AdminPanel);
+    const table = (await screen.findByText("Vault lane at http://sero.internal.")).closest("table") as HTMLTableElement;
+    // The column sits between Status and Detail.
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Service", "What it does", "Status", "Version", "Detail"]);
+    const cells = (name: string) => [...(within(table).getByText(name).closest("tr") as HTMLTableRowElement).cells].map((td) => td.textContent?.trim());
+    expect(cells("Secrets")[3]).toBe("0.1.5");
+    // A service that states no release, is off or did not answer.
+    expect(cells("Observability")[3]).toBe("Not reported");
+    const room = (await screen.findByText("This room")).parentElement as HTMLElement;
+    expect(room.querySelector("dl > div")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Room 0.3.126");
   });
 
   it("Reload org config asks first", async () => {
