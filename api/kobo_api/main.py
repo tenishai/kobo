@@ -69,7 +69,7 @@ from kobo_api import (
     slack_relay,
     spend_limits,
 )
-from kobo_api.admin_addons import addon_cards
+from kobo_api.admin_addons import ServiceVersions, addon_cards, room_version
 from kobo_api.agent_env import (
     COMMITTED,
     MANAGED_PURPOSES,
@@ -4238,6 +4238,9 @@ def create_app(
     # (`_probe_health_soon`), so a burst of polls asks once.
     app.state.health_probing = set()
     app.state.health_probing_lock = threading.Lock()
+    # The release each service the room runs on states (the admin panel's
+    # Services page), asked of the services and kept a minute.
+    app.state.service_versions = ServiceVersions()
     # Whether each agent's newest build is still running (`_building`): name ->
     # (unfinished, when read). Filled while an agent's page is open.
     app.state.builds = {}
@@ -4852,8 +4855,9 @@ def create_app(
 
     @app.get("/api/admin/room")
     def admin_room(request: Request) -> JSONResponse:
-        """The facts the panel's rail shows about this room: where its org
-        config lives, which runtime its agents run, where they deploy."""
+        """The facts the panel's rail shows about this room: the release it
+        runs, where its org config lives, which runtime its agents run, where
+        they deploy."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -4870,6 +4874,7 @@ def create_app(
                 detail = None
         return JSONResponse(
             {
+                "version": room_version(),
                 "org_repo": cfg.org_repo,
                 "runtime_image": cfg.runtime_image,
                 "cluster": cfg.gojira_cluster,
@@ -4937,14 +4942,23 @@ def create_app(
     def admin_addons(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
         """The admin panel's Add-ons pane: what this room runs on, one card
         each, derived from the org keys that turn each one on (design
-        2026-10-18, Arc 2 step 2)."""
+        2026-10-18, Arc 2 step 2). Each card's `version` is the release the
+        service states when asked (`admin_addons.ServiceVersions`: asked all
+        at once, kept a minute), null when it is off or states none."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
         cfg: Config = app.state.config
-        # The Models row (kobo#390) reads the providers from the rows.
-        models = model_providers.gateway_view(session, cfg, app.state.clients) if model_providers.gateway_on(cfg) else None
-        return JSONResponse({"addons": addon_cards(cfg, app.state.clients, models=models)})
+        clients: Clients | None = app.state.clients
+        # The Models row (kobo#390) reads the providers from the rows. They
+        # are read and the session closed BEFORE any service is asked (the
+        # 2026-10-01 pool incident: never hold a database session across a
+        # call to another service); every probe and version read below is one.
+        reading = model_providers.gateway_reading(session, cfg) if model_providers.gateway_on(cfg) else None
+        session.close()
+        models = model_providers.gateway_view_of(*reading, clients) if reading is not None else None
+        versions = app.state.service_versions.read(cfg, clients)
+        return JSONResponse({"addons": addon_cards(cfg, clients, models=models, versions=versions)})
 
     def _spend_rows(days: int) -> tuple[list[dict] | None, int, JSONResponse | None]:
         """The gateway's metered days for a spend read, with the window it

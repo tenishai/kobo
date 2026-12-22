@@ -29,6 +29,18 @@ All notable changes to kobo are documented here. The format follows
     is not on the list.
   - A Fastly row made by an earlier version with a plain token stays in the table as it
     is. Remove it, then add Fastly again from its tile.
+- **Admin > Services says which release each service runs.** A **Version** column, between
+  Status and Detail, shows the release each service states when the room asks it: the deploy
+  service and the switchboard on their health route, the permission service and the model
+  gateway in their API description, the secrets service at its version route. The tool
+  gateway's is the tag of the image its Deployment runs (a gateway run by its controller;
+  any other reads Not reported), and Memory's is the room's runtime. Observability sits
+  behind a sign-in and states none. A service that is off, does not answer within three
+  seconds or states no release reads **Not reported**. The services are asked at once, off
+  the request's database session, and the answers are kept for a minute. The room's own
+  release is the first line of **This room** in the admin menu. `GET /api/admin/addons`
+  gains `version` on each row (null for Not reported) and `GET /api/admin/room` gains
+  `version`.
 
 ### Changed
 
@@ -63,6 +75,9 @@ All notable changes to kobo are documented here. The format follows
   the Turn on and Turn off button; a press does what the button did. Someone who may not
   change it reads the word alone. The switch component takes `tone="state"` for these
   colours, from the room's `--ok` and `--fail`, and a switch without it looks as it did.
+- **A Services row's Detail names an address without its scheme** (`sero.example:8080`, not
+  `http://sero.example:8080`), and a long address wraps between its parts, so the table
+  keeps its row height with the Version column beside it.
 
 ## [0.3.126] - 2026-12-22
 

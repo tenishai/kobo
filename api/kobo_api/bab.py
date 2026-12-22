@@ -27,7 +27,7 @@ from typing import Protocol
 
 import httpx
 
-from .clients import ClientError
+from .clients import ClientError, read_version
 from .gateway_lane import Lanes
 from .kinds import KIND_CONNECTED
 from .models import AgentStatus
@@ -71,6 +71,7 @@ def _external_id(token: str, subject: str) -> str:
 
 class BabClient(Protocol):
     def health(self) -> bool: ...
+    def version(self) -> str | None: ...
     def vendors(self, actor: str) -> list[dict]: ...
     def integrations(self, actor: str) -> list[dict]: ...
     def catalogue(self, vendor: str, actor: str) -> dict: ...
@@ -182,6 +183,11 @@ class HttpxBabClient:
             return self._client.get(f"{self._base_url}/healthz").status_code == 200
         except httpx.HTTPError:
             return False
+
+    def version(self) -> str | None:
+        """The release the service says it runs. Its health route names none, so this
+        reads its API description (`info.version`); no token is sent. Never raises."""
+        return read_version(self._client, f"{self._base_url}/openapi.json", "info", "version")
 
     def vendors(self, actor: str) -> list[dict]:
         """The catalogue's vendors with their kind. An older bab (before 0.3.1) has no
