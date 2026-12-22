@@ -88,6 +88,14 @@ HOW_ACCESS_WORKS = (
     "When a tool refuses you, do not try it again in a loop. Say what you tried, name the system "
     "and the permission you are missing, and point your owner to the Access tab.\n"
 )
+# Added under what an agent holds when one of its lines is a change approved for one scope.
+HOW_CHANGES_WORK = (
+    "A line above that says what you may change, and where, was approved for exactly that. A call outside it is "
+    "refused in a sentence that names what is approved: say so, and do not try it again. Your owner asks for "
+    "another change through their own assistant, connected to the room."
+)
+CHANGE_NOT_OPEN = ("Where a line says something is not open in this room yet, the room keeps it closed to every "
+                   "agent until a room admin sets it up. Say so when you are asked to do it.")
 
 
 def room_md() -> str:
@@ -110,13 +118,18 @@ class Book:
     # connection -> what its tools' names start with, for a service the room holds more
     # than one connection to: how an agent that holds two tells their tools apart.
     tools: dict[str, str] = field(default_factory=dict)
+    # integration -> the room's connection it is on: an agent's own repository set is on the
+    # connection it sits under. With `lanes` (`gateway_lane.current`, None when unread), what a
+    # change approved for one scope reaches in this room.
+    connection_of: dict[str, str] = field(default_factory=dict)
+    lanes: Any = None
 
     def label(self, integration: str, permission: str) -> str:
         """The permission in the catalogue's words, or its name spelled out."""
         return self.labels.get((self.vendor_of.get(integration, ""), permission)) or permission.replace("_", " ")
 
 
-def read_book(bab: BabClient, actor: str = ROOM_ACTOR) -> Book:
+def read_book(bab: BabClient, actor: str = ROOM_ACTOR, *, lanes: Any = None) -> Book:
     vendor_rows, integrations = bab.vendors(actor), bab.integrations(actor)
     known = {v["vendor"]: v for v in vendor_rows}
     vendor_of: dict[str, str] = {}
@@ -149,7 +162,9 @@ def read_book(bab: BabClient, actor: str = ROOM_ACTOR) -> Book:
                     labels[(vendor, p["name"])] = p["label"]
     return Book(where=place_words(vendor_rows, integrations), vendor_of=vendor_of, repositories=repositories,
                 labels=labels, connected=connected,
-                tools={i: f"{i}-mcp" for i in several_connections(integrations)})
+                tools={i: f"{i}-mcp" for i in several_connections(integrations)},
+                connection_of={row["integration"]: str(row.get("parent") or row["integration"]) for row in integrations},
+                lanes=lanes)
 
 
 def revokes(session: Session, agent_name: str) -> list[dict[str, Any]]:
@@ -180,6 +195,22 @@ def _place(book: Book, integration: str) -> str:
     if not repos:
         return f"{words}, with no repository picked yet"
     return f"{words}, in " + ", ".join(f"`{r}`" for r in repos)
+
+
+def _not_open(book: Book, integration: str, grant: dict) -> str:
+    """What a change's line adds when this room keeps some of it closed: nothing
+    for a change that is not made on a vendor's own MCP server, for one whose
+    every tool opens, and while the lanes are unread."""
+    from .gateway_lane import opened_tools
+
+    tools = opened_tools(grant)
+    if not tools or book.lanes is None:
+        return ""
+    connection = book.connection_of.get(integration, integration)
+    if book.lanes.change_target(connection) is None:
+        return " (not open in this room yet)"
+    closed = book.lanes.closed_tools(connection, tools)
+    return f" (not open in this room yet: {', '.join(f'`{tool}`' for tool in closed)})" if closed else ""
 
 
 def access_md(agent: Agent, grants: list[dict], book: Book, revoked: list[dict[str, Any]]) -> str:
@@ -217,12 +248,18 @@ def access_md(agent: Agent, grants: list[dict], book: Book, revoked: list[dict[s
             "stands until someone takes it back."
         ),
     ]
+    kept_closed = False
     for integration in sorted(held, key=lambda i: _place(book, i).lower()):
         said: list[str] = []
         for g in sorted(held[integration], key=lambda g: book.label(integration, str(g.get("permission") or "")).lower()):
             # A change that was approved for one scope is said in the permission service's own
-            # line, so the agent knows what it may change and not only that it may.
+            # line, so the agent knows what it may change and not only that it may. What this
+            # room keeps closed of it is said with it: the line alone would promise a tool
+            # the agent is refused.
             label = str(g.get("said") or "") or book.label(integration, str(g.get("permission") or ""))
+            closed = _not_open(book, integration, g)
+            kept_closed = kept_closed or bool(closed)
+            label += closed
             said.append(f"{label} (until {_day(g['expires_at'])})" if g.get("expires_at") else label)
         more = len(said) - PERMISSIONS_SPELLED
         shown = ", ".join(said[:PERMISSIONS_SPELLED]) + (f", and {more} more" if more > 0 else "")
@@ -238,6 +275,10 @@ def access_md(agent: Agent, grants: list[dict], book: Book, revoked: list[dict[s
         "You can do what is listed here and nothing else. Asked for something outside it, say plainly "
         "which system and which permission you are missing."
     )
+    if any(g.get("kind") == "scoped" for there in held.values() for g in there):
+        lines.append(HOW_CHANGES_WORK)
+        if kept_closed:
+            lines.append(CHANGE_NOT_OPEN)
     parts.append("\n".join(lines) + "\n")
     parts.append(HOW_ACCESS_WORKS)
 
@@ -353,13 +394,31 @@ def _write_sent(app: Any, sent: Memo, *, ready: set[str] | None = None) -> None:
         log.warning("what the room sent as notes could not be recorded; they go out once more", exc_info=True)
 
 
+def _lanes(app: Any) -> Any:
+    """The gateway lanes as they stand (`gateway_lane.current`), for what a
+    change reaches in this room. None when they cannot be read: a note then
+    says a change by its line alone, and the next pass says the rest."""
+    # gateway_lane imports the composer and the delivery; keep this module light to import
+    from . import gateway_lane
+
+    try:
+        with app.state.session_factory() as session:
+            return gateway_lane.current(session, app.state.clients)
+    except Exception:
+        log.warning("the gateway lanes could not be read for the access notes", exc_info=True)
+        return None
+
+
 def tell(app: Any, agent_names: list[str]) -> None:
     """Right after the room changed these agents' access: their notes, now.
     Run off the request (a background task). Best effort; `keep` is the net."""
     try:
         sent: Memo = {}
-        for agent, revoked in _ready(app, [n for n in dict.fromkeys(agent_names) if n]):
-            deliver(app.state.clients, app.state.config, agent, revoked, memo=sent)
+        ready = _ready(app, [n for n in dict.fromkeys(agent_names) if n])
+        bab = getattr(app.state.clients, "bab", None)
+        book = read_book(bab, lanes=_lanes(app)) if ready and bab is not None else None
+        for agent, revoked in ready:
+            deliver(app.state.clients, app.state.config, agent, revoked, book=book, memo=sent)
         _write_sent(app, sent)
     except Exception:
         log.warning("the access notes of %s could not be delivered after a change; the next pass sends them",
@@ -376,7 +435,7 @@ def keep(app: Any) -> dict[str, list[str]]:
         return {}
     bab = getattr(clients, "bab", None)
     try:
-        book = read_book(bab) if bab is not None else None
+        book = read_book(bab, lanes=_lanes(app)) if bab is not None else None
     except ClientError as exc:
         log.warning("the permission service could not be read for the access notes: %s", exc)
         return {}

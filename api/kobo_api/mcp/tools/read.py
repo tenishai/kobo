@@ -749,7 +749,11 @@ def register(offers: Registry, app: Any) -> None:
         `kobo_remove_access` takes), and `pending_changes`, the ones that
         wait for a reviewer. A permission marked `shape` is such a change
         and is never asked for by name: start with
-        `kobo_list_write_options`.
+        `kobo_list_write_options`. Where an account carries `change_reach`,
+        `ask_on` is the `connection` to ask on (null: `notes` say what to
+        do first), `held` false means a change opens no tool in this room
+        yet, and `closed` lists tools the room keeps closed, with `why`.
+        Say so before filing. Each change carries the same as `reach`.
 
         `github` is its repository set, when you may read it: `selected` is
         the set in force, `waiting` a pick held for review, `total` how many
