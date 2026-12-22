@@ -6,6 +6,37 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **An agent uses the room's default helper model until its owner picks another.** The
+  helper model now works the way Auto compact does: there is the room's value, and an
+  agent has its own only when its owner chose one.
+  - Admin, Models, **Helper models**: the room has a default while any model is ticked.
+    The first model you tick is the default, and unticking the default moves it to
+    another ticked model, a recommended one first. The **No default** row is gone. A
+    line under the table says how many agents use the default, and that each restarts
+    once when it changes; the save names the agents that restart.
+  - The room writes its default into every agent that has no choice of its own: after
+    an admin's save, in the nightly pass, and in the same restart that updates an agent
+    to runtime 0.17.0 or later. So an agent made before this release, and one whose
+    runtime was older when the default was set, take the default by themselves, with
+    one restart. An agent that runs its own code is left alone.
+  - An agent's Harness tab, **Helper model**: the list is the helpers the admin allows,
+    the room's default marked **Room default** and chosen for an agent that follows the
+    room. The line under it reads **The room's value** or **Its own value**, with **Use
+    the room's ...** as the way back. **No helper. Its own model does these tasks.** is
+    the last row and is never chosen for you.
+  - New agent: the form starts on the room's default, and an agent created that way
+    follows the room afterwards. Picking another model there is the agent's own choice.
+  - An agent that already had a helper model before this release keeps it as its own
+    value: the room cannot tell a helper its owner picked from one it took at creation.
+    **Use the room's ...** on its Harness tab puts it on the room's default.
+  - From an assistant: **get helper model** answers `custom` (its own choice or the
+    room's), `default_label` and `in_force`; **set helper model** takes `custom` false
+    with no `model` to put an agent back on the room's default, and `model` null still
+    means no helper. `GET /api/admin/models/helper` answers `following`, and its `PUT`
+    answers `restarting`.
+
 ## [0.3.129] - 2026-12-22
 
 ### Added
