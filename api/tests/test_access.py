@@ -48,6 +48,7 @@ from kobo_api.kinds import KIND_COMPOSED, KIND_CONNECTED, RUN_MODE_HTTP
 from kobo_api.liminal_admin import TARGETS_UNSUPPORTED, GatewayGrant, TargetNotFound
 from kobo_api.main import _flatten_conversation_entries, _is_admin, create_app
 from kobo_api.mcp import audit, rate_limit
+from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.authz import (
     NotFound,
     require_owner_or_operator,
@@ -1607,9 +1608,12 @@ def test_list_agents_fails_closed_when_the_group_resolver_is_down(session_factor
     app = _app__mcp_tools_read(session_factory__mcp_tools_read, config__mcp_tools_read, groups_resolver=FakeGroupResolver__mcp_tools_read(down=True))
     mcp = build_mcp_server(app)
 
-    names = {row["name"] for row in _call_tool(mcp, "kobo_list_agents", _ctx_for(MEMBER_A_EMAIL))}
+    listed = _call_tool(mcp, "kobo_list_agents", _ctx_for(MEMBER_A_EMAIL))
+    names = {row["name"] for row in listed["agents"]}
 
     assert names == {"agent-owned", "agent-shared"}
+    # And the answer says the list is short for that reason, as the dashboard's does.
+    assert listed["groups_unavailable"] is True
     assert "agent-group-gated" not in names
 
 
@@ -7212,6 +7216,10 @@ def test_an_mcp_server_kept_to_some_groups_is_offered_to_their_agents_alone(tmp_
     assert [p["name"] for g in server["groups"] for p in g["permissions"]] == ["mcp_tools_read", "mcp_tools_write"]
     no = ask("scout")
     assert no.status_code == 403 and "offered to agents in payments only, and scout is in growth" in no.json()["error"]
+    # An assistant that asks is told the same thing, in the route's words.
+    with pytest.raises(ToolError, match="offered to agents in payments only, and scout is in growth"):
+        _call_tool(mcp_coverage.tool_server(client.app), "kobo_request_access", _ctx_for("ops@example.com"),
+                   agent="scout", integration="acme-tools", permissions=["mcp_tools_read"])
     assert ask("commons").status_code == 403 and not bab.requests("pending", None, "x")
     assert ask("till").status_code == 201
 
@@ -8023,8 +8031,8 @@ def test_an_assistant_reads_an_agents_access_picks_its_repositories_and_asks(tmp
     repository set, with a search over the room's repositories in place of
     the whole list. The pick and the ask go through the page's own routes, so
     the request waits for a reviewer exactly as one made on the page does.
-    A refusal that is about the room or the request says so; one about who
-    is asking is "agent not found"."""
+    A refusal says what the route said, for an agent the caller can see: one
+    the caller cannot see is "agent not found"."""
     on = MCPConfig(
         allow_without_iap=True, oauth_client_id="cid", workspace_domain="example.com",
         issuer_base_url="https://room.example.com",
@@ -8054,7 +8062,8 @@ def test_an_assistant_reads_an_agents_access_picks_its_repositories_and_asks(tmp
         _call_tool(mcp, "kobo_set_agent_repositories", ops, agent="ledger", repositories=["acme/nope"])
     with pytest.raises(ToolError, match="agent not found"):
         _call_tool(mcp, "kobo_get_agent_access", ops, agent="ghost")
-    with pytest.raises(ToolError, match="agent not found"):
+    # Somebody who can see the agent and does not own it is told whose it is to change.
+    with pytest.raises(ToolError, match="Only this agent's owner or a room operator can change it"):
         _call_tool(mcp, "kobo_request_access", _ctx_for("stranger@example.com"), agent="ledger",
                    integration="github-ledger", permissions=["github_repos_read"])
 

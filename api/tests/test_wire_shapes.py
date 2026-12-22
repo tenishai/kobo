@@ -42,6 +42,7 @@ from kobo_api.kinds import KIND_COMPOSED
 from kobo_api.liminal_admin import GatewayGrant
 from kobo_api.main import create_app
 from kobo_api.mcp import audit, authz, rate_limit
+from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.jwt import ACCESS_TTL_S, mint, signing_key
 from kobo_api.mcp.server import build_mcp_server
 from kobo_api.mcp.tools.write import _endpoint
@@ -974,6 +975,9 @@ def test_feed_flattens_one_conversation_into_ask_then_reply(
         {"limit": 200, "target": "ward", "caller": None},
         {"limit": 200, "target": None, "caller": "agent:ward"},
     ]
+    # An assistant reads that same feed, cut to the newest `limit` lines.
+    told = _call_tool(mcp_coverage.tool_server(client.app), "kobo_feed", _ctx_for(""), agent="ward", limit=1)
+    assert ([entry["role"] for entry in told["entries"]], told["truncated"]) == (["reply"], True)
 
 
 # --- from test_api_requestable.py ---
@@ -4256,7 +4260,8 @@ def _personas_app(session_factory__mcp_tools_read, config__mcp_tools_read, **kwa
 
 
 def test_list_agents_returns_name_group_team_owner_status_purpose(session_factory__mcp_tools_read, config__mcp_tools_read):
-    """Wire shape: List agents returns name group team owner status purpose."""
+    """Wire shape: List agents returns the dashboard's rows, under the names
+    the tool has always used for group, owner and purpose."""
     _seed_agent__mcp_tools_read(
         session_factory__mcp_tools_read,
         name="agent-a",
@@ -4270,17 +4275,19 @@ def test_list_agents_returns_name_group_team_owner_status_purpose(session_factor
 
     result = _call_tool(mcp, "kobo_list_agents", _ctx_for(OWNER_A_EMAIL))
 
-    assert result == [
-        {
-            "name": "agent-a",
-            "group": GROUP_A,
-            "team": "growth-team",
-            "owner": OWNER_A_EMAIL,
-            "status": AgentStatus.READY,
-            "purpose": ["billing", "support"],
-            "kind": KIND_COMPOSED,
-        }
-    ]
+    assert result["groups_unavailable"] is False
+    (row,) = result["agents"]
+    assert {key: row[key] for key in ("name", "group", "team", "owner", "status", "purpose", "kind")} == {
+        "name": "agent-a",
+        "group": GROUP_A,
+        "team": "growth-team",
+        "owner": OWNER_A_EMAIL,
+        "status": AgentStatus.READY,
+        "purpose": ["billing", "support"],
+        "kind": KIND_COMPOSED,
+    }
+    # What the dashboard's card reads beside those.
+    assert (row["model_label"], row["health"], row["system_tasks_failing"]) == ("Claude Sonnet 4.5", None, [])
 
 
 def test_get_agent_carries_the_detail_routes_full_field_set(session_factory__mcp_tools_read, config__mcp_tools_read):
@@ -4680,7 +4687,8 @@ def test_list_skills_reads_the_rooms_catalogue_where_the_room_keeps_its_own_inde
     result = _call_tool(mcp, "kobo_list_skills", _ctx_for("member-a@example.com"))
 
     assert result == {"result": [{"id": "cost-report", "name": "Cost Report", "description": "Does cost-report.",
-                                  "team": "sre", "tags": ["ops"], "sha": "sha-cost-report"}]}
+                                  "team": "sre", "tags": ["ops"], "sha": "sha-cost-report"}],
+                      "connected": [], "publishers": {}}
 
 
 def test_list_agent_skills_is_the_skills_tabs_answer_for_someone_who_can_see_the_agent(

@@ -32,7 +32,7 @@ The guide tool returns this guide, section by section. "What kobo is" is the ove
 ## The tools, by what they do
 
 Look around:
-- **whoami**, **list agents**, **get agent**: who you are and what you can see. An agent's page carries its persona, model, skills, checklist, whether it is up, what it runs on and its Slack state. For a connected agent it also carries the three lines its page shows about where it stands (`checks`): deployed, set up for the tools, taking messages from Slack.
+- **whoami**, **list agents**, **get agent**: who you are and what you can see, with what the dashboard's cards show for each agent. An agent's page carries its persona, model, skills, checklist, whether it is up, what it runs on and its Slack state. For a connected agent it also carries the three lines its page shows about where it stands (`checks`): deployed, set up for the tools, taking messages from Slack.
 - **list personas**, **list skills**, **list tools**, **list models**: the catalogs the create form draws from. **list skills** is the list an agent's Skills section picks from; a skill the room copied from its publisher's own repository names that publisher, and a skill named for a vendor says which.
 - **list agent skills**: what an agent carries, as its Skills section lists it, with when the room last checked that against the agent's files.
 - **get agent access**: the Access tab. What the agent holds, what is waiting for a reviewer, what it can ask for, and its GitHub repositories.
@@ -61,7 +61,7 @@ Run it:
 - **wire slack**: the older way, for a room that does not make Slack apps. Paste the tokens for an app you created from the manifest.
 - **chat**, **teach**: talk to the agent and file a note. When the agent stops to ask you a question, your assistant puts it to you and sends your answer back with the conversation so far, so the agent knows what it is an answer to.
 - **list learnings**, **decide learning**, **decide learnings bulk**: the Learnings section from chat.
-- **request colleague**, **accept invite**: the cross-group handshake.
+- **request colleague**, **accept invite**: ask for an agent to work with one in another group. Where the room reviews access, the request waits for a reviewer in Admin, under Review. Otherwise the other agent's owner accepts it, and **get agent** lists the invites waiting on an agent you manage.
 
 Give it access:
 - **set agent repositories**: which GitHub repositories the agent may work with. One taken out stops at once. One added to a set the agent already uses waits for a reviewer.

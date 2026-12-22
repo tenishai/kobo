@@ -8,13 +8,15 @@ the decide-gated view over one agent's learnings queue; its write half,
 `kobo_api.mcp.tools.write` since they mutate, the same read/write split
 this pair of modules already holds for everything else.
 Every one of these is a thin shim over the room's own choke points --
-`kobo_api.mcp.authz` for visibility/admin, `kobo_api.main` for the feed's own
-flattening pipeline, the persona search route, and the learnings list route,
+the route the page itself reads (who am I, the agents list, an agent's
+page, the feed, the persona search route, the learnings list route,
 the skills catalogue route (`GET /api/skills/catalog`, the list the Skills tab
 searches) and the agent skills route for `kobo_list_skills` and
-`kobo_list_agent_skills`, `kobo_api.marketplace` for the tooling catalog --
+`kobo_list_agent_skills`), `kobo_api.marketplace` for the tooling catalog --
 never a second implementation of logic that already exists and is already
-tested there.
+tested there. A tool that answers from one route passes on every field of
+that route's body; `ANSWERS` below names the few it leaves out or calls
+differently, and the contract test holds a tool to it.
 
 Every tool wears `@mcp.tool(annotations=ToolAnnotations(readOnlyHint=
 True))` on the outside and `@audited("kobo_x")` immediately under it --
@@ -36,6 +38,7 @@ on why the deferral has to live on that side of the seam, not this one).
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from mcp.server.fastmcp import Context, FastMCP
@@ -55,7 +58,6 @@ from kobo_api.marketplace import MarketplaceError, list_tools
 from kobo_api.mcp import authz, identity
 from kobo_api.mcp.audit import audited
 from kobo_api.mcp.server import get_user_email
-from kobo_api.purpose_tags import decode_tags
 from kobo_api.timefmt import rfc3339_str
 
 # The one error message both agent-scoped tools raise for "doesn't exist"
@@ -86,6 +88,68 @@ _SWITCHBOARD_DID_NOT_ANSWER = "The switchboard did not answer. Try again shortly
 _MARKETPLACE_DID_NOT_ANSWER = "The marketplace did not answer. Try again shortly."
 
 
+@dataclass(frozen=True)
+class Answer:
+    """How a read tool's answer is made from the body of the route it calls.
+
+    Every key of the route's body is passed on, so a field added to the
+    route reaches an assistant with no change here. The two exceptions are
+    written down by name: `dropped` (the route's key, and why an assistant
+    does not get it) and `renamed` (the route's key, and the name the tool
+    has always answered with). `rows` names the list in the body whose rows
+    the two are about; without it they are about the body itself.
+    `api/tests/test_mcp_contract.py` calls the route and the tool and holds
+    the difference to exactly what is declared here.
+    """
+
+    route: tuple[str, str]
+    dropped: dict[str, str] = field(default_factory=dict)
+    renamed: dict[str, str] = field(default_factory=dict)
+    rows: str | None = None
+
+    def of(self, body: dict) -> dict:
+        if self.rows is None:
+            return self._passed(body)
+        return {**body, self.rows: [self._passed(row) for row in body[self.rows]]}
+
+    def _passed(self, part: dict) -> dict:
+        return {self.renamed.get(key, key): value for key, value in part.items() if key not in self.dropped}
+
+
+# The names these tools answered with before they read the page's routes.
+_AGENT_NAMES = {"group_name": "group", "created_by": "owner", "purpose_tags": "purpose"}
+_NO_PICTURE = "the picture's version, part of its address on the page; no tool serves the picture"
+
+# Each read tool that answers from one route, with what it leaves out and
+# what it calls differently. `kobo_get_agent` is here for its page's route;
+# what it adds from two more routes is in the tool.
+ANSWERS: dict[str, Answer] = {
+    "kobo_whoami": Answer(
+        ("GET", "/api/whoami"),
+        dropped={"logout_url": "where the browser goes to sign out of the room's pages"},
+    ),
+    "kobo_list_agents": Answer(
+        ("GET", "/api/agents"),
+        rows="agents",
+        dropped={"avatar_version": _NO_PICTURE},
+        renamed=_AGENT_NAMES,
+    ),
+    "kobo_get_agent": Answer(
+        ("GET", "/api/agents/{name}"),
+        dropped={"avatar_version": _NO_PICTURE},
+        renamed=_AGENT_NAMES,
+    ),
+    "kobo_feed": Answer(("GET", "/api/colleagues/feed")),
+    "kobo_list_skills": Answer(("GET", "/api/skills/catalog"), renamed={"skills": "result"}),
+    "kobo_list_agent_skills": Answer(("GET", "/api/agents/{name}/skills")),
+    "kobo_list_personas": Answer(("GET", "/api/personas/search"), renamed={"results": "result"}),
+    "kobo_get_agent_persona": Answer(("GET", "/api/agents/{name}/persona")),
+    "kobo_list_learnings": Answer(("GET", "/api/agents/{name}/learnings")),
+    "kobo_list_models": Answer(("GET", "/api/catalog/models")),
+    "kobo_get_guardrails": Answer(("GET", "/api/agents/{name}/guardrails")),
+}
+
+
 def register(mcp: FastMCP, app: Any) -> None:
     """Registers this module's read tools on `mcp`. Each closes over
     `app` -- the same FastAPI app `kobo_api.mcp.authz.room_request` builds
@@ -97,30 +161,20 @@ def register(mcp: FastMCP, app: Any) -> None:
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_whoami")
     async def kobo_whoami(ctx: Context) -> dict:
-        """Report who the room thinks you are: your verified email,
-        whether you hold operator standing, and the directory groups you
-        belong to. Not scoped to any one agent, and nothing here is
-        gated -- every signed-in caller can ask this.
+        """Who the room thinks you are: your verified `email`, whether you
+        are a room `operator`, and your directory `groups`
+        (`groups_unavailable`: they could not be read). Also what this room
+        has on: `access_on` (permissions are asked for and reviewed),
+        `guardrails`, `admin_panel` and `github_available`. Open to every
+        signed-in caller.
         """
-        email = get_user_email(ctx)
-        clients = app.state.clients
-
-        groups: list[str] = []
-        groups_unavailable = False
-        resolver = clients.groups if clients is not None else None
-        if email and resolver is not None:
-            resolved = resolver.groups_for(email)
-            if resolved is None:
-                groups_unavailable = True
-            else:
-                groups = resolved
-
-        return {
-            "email": email,
-            "operator": authz.is_admin(app, email),
-            "groups": groups,
-            "groups_unavailable": groups_unavailable,
-        }
+        req = authz.room_request(app, get_user_email(ctx))
+        session = app.state.session_factory()
+        try:
+            body = await _off_loop(whoami_endpoint, request=req, session=session)
+        finally:
+            session.close()
+        return ANSWERS["kobo_whoami"].of(body)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_guide")
@@ -159,50 +213,44 @@ def register(mcp: FastMCP, app: Any) -> None:
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_list_agents")
-    async def kobo_list_agents(ctx: Context) -> list[dict]:
-        """List every agent you may see in this room: its name, ACL
-        group, skills team, owner, status, purpose, and kind. The same
-        visibility rules the room's own agent list applies. A `composed`
-        agent was built by the room and has a persona, skills and chat; a
-        `connected` one is a team's own repo the room only deploys, and
-        has none of those.
+    async def kobo_list_agents(ctx: Context) -> dict:
+        """List every agent you may see in this room, as the dashboard does:
+        under `agents`, each one's name, `group`, skills `team`, `owner`,
+        status, `purpose`, `kind`, persona, `capability`, model and `health`.
+        A `composed` agent was built by the room and has a persona, skills
+        and chat; a `connected` one is a team's own repo the room only
+        deploys, and has none of those. `groups_unavailable` true: agents
+        you see through a group may be missing.
         """
-        email = get_user_email(ctx)
+        req = authz.room_request(app, get_user_email(ctx))
         session = app.state.session_factory()
         try:
-            agents = authz.visible_agents(session, app, email)
-            return [
-                {
-                    "name": agent.name,
-                    "group": agent.group_name,
-                    "team": agent.team,
-                    "owner": agent.created_by,
-                    "status": agent.status,
-                    "purpose": decode_tags(agent.purpose_tags),
-                    "kind": agent.kind,
-                }
-                for agent in agents
-            ]
+            body = await _off_loop(list_agents_endpoint, request=req, session=session)
         finally:
             session.close()
+        return ANSWERS["kobo_list_agents"].of(body)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_get_agent")
     async def kobo_get_agent(ctx: Context, name: str) -> dict:
         """Get one agent's page: its kind, persona, team, purpose, model,
-        status and status checklist, plus what the page's header and tabs
+        status and checklist (`steps`), plus what the page's header and tabs
         show. `health` is the room's last look at the running agent (`null`
-        before the first look). `identity` is the cloud identity it runs as,
-        the one an access request to another project names. `runtime_image`
-        is what it runs on, `room_runtime_image` what the room builds on
-        today, `runtime_pinned` whether it deliberately holds its own.
-        `colleague_mode` and `archetype` are as the page shows them.
-        `memory` is memory in conversation: whether it is `on`, whether it
-        can be turned on here (`available`), and the runtime it needs;
-        `kobo_set_agent_memory` changes it. `asks_people` is whether the
-        agent can stop and ask a person a question (see `kobo_chat`).
-        `slack` carries the listened channels, `wake`, `wake_emoji`, `command_public`, `bot_mentions`,
-        `reads_channels`, and whether this room makes Slack apps itself (`relay`); `kobo_get_slack` has the rest.
+        before the first look); `building` true means a change is still
+        being built and the agent answers with what it had. `identity` is
+        the cloud identity it runs as, the one an access request to another
+        project names. `runtime_image` is what it runs on,
+        `room_runtime_image` what the room builds on today, `runtime_pinned`
+        whether it deliberately holds its own. `memory` is memory in
+        conversation: whether it is `on`, whether it can be turned on here
+        (`available`), and the runtime it needs; `kobo_set_agent_memory`
+        changes it. `asks_people` is whether the agent can stop and ask a
+        person a question (see `kobo_chat`). `slack` carries the listened
+        channels, `wake`, `wake_emoji`, `command_public`, `bot_mentions`,
+        `reads_channels`, and whether this room makes Slack apps itself
+        (`relay`); `kobo_get_slack` has the rest. `invites` is its colleague
+        invites, `incoming` and `outgoing`, each with the `id`
+        `kobo_accept_invite` takes: null unless the agent is yours to manage.
 
         A `connected` agent is a team's own repository the room deploys, so
         its persona and skills carry nothing to act on. For one that is
@@ -212,15 +260,13 @@ def register(mcp: FastMCP, app: Any) -> None:
         `waiting`, `missing`, `idle`), one sentence in `line` to tell the
         person as written, `at` (when that was last seen, or null) and
         `pull_request` (one the room could not merge, when it waits on one).
-        Empty for every other agent. Answers "agent not
-        found" both for a name that does not exist and for one you are not
-        allowed to see; the two are never told apart.
+        Empty for every other agent. A name that does not exist and one you
+        may not see both answer "agent not found".
         """
-        # The page's own route, not a second copy of it: this tool rebuilt
-        # the card field by field and fell behind the page twice (health,
-        # identity, runtime, the Slack wake). `get_agent_endpoint` is
-        # resolved further down `register`, with the other routes; a closure
-        # reads it at call time.
+        # The page's own route, passed on whole (`ANSWERS`): a field the
+        # page gains reaches an assistant with no change here. The routes
+        # are resolved further down `register`; a closure reads them at
+        # call time.
         req = authz.room_request(app, get_user_email(ctx))
         session = app.state.session_factory()
         try:
@@ -232,139 +278,51 @@ def register(mcp: FastMCP, app: Any) -> None:
                 checks = _parse(
                     await _off_loop(checks_endpoint, name=name, request=req, session=session)
                 ).get("checks", [])
+            # The Agent to agent section's rows. The route answers the
+            # agent's owner, a person who manages it and a room operator;
+            # anyone else who can see the agent gets null here. Its
+            # `team_pairs` (the agents of its own group, paired with no
+            # invite) is left out: nothing there is accepted or declined.
+            invites = None
+            asked = await _off_loop(invites_endpoint, name=name, request=req, session=session)
+            if asked.status_code == 200:
+                rows = _parse(asked)
+                invites = {"incoming": rows["incoming"], "outgoing": rows["outgoing"]}
         finally:
             session.close()
-        # The names this tool has always answered with (`group`, `owner`,
-        # `purpose`) stay; a client reads them next to `kobo_list_agents`.
-        return {
-            "name": body["name"],
-            "persona": body["persona"],
-            "group": body["group_name"],
-            "team": body["team"],
-            "owner": body["created_by"],
-            "purpose": body["purpose_tags"],
-            "capability": body["capability"],
-            "archetype": body["archetype"],
-            "model": body["model"],
-            "model_label": body["model_label"],
-            "skills": body["skills"],
-            "status": body["status"],
-            "health": body["health"],
-            "kind": body["kind"],
-            "checks": checks,
-            "repo_full_name": body["repo_full_name"],
-            "identity": body["identity"],
-            "steps": [
-                {"name": step["name"], "status": step["status"], "error": step["error"]}
-                for step in body["steps"]
-            ],
-            "first_reply": body["first_reply"],
-            "error": body["error"],
-            "created_at": body["created_at"],
-            "slack": body["slack"],
-            "colleague_mode": body["colleague_mode"],
-            "memory": body["memory"],
-            "asks_people": body["asks_people"],
-            "runtime_image": body["runtime_image"],
-            "runtime_pinned": body["runtime_pinned"],
-            "room_runtime_image": body["room_runtime_image"],
-            "destroy_visible": body["destroy_visible"],
-            "has_avatar": body["has_avatar"],
-            "pending_learnings": body["pending_learnings"],
-            "can_decide_learnings": body["can_decide_learnings"],
-        }
+        return {**ANSWERS["kobo_get_agent"].of(body), "checks": checks, "invites": invites}
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_feed")
     async def kobo_feed(ctx: Context, agent: str, limit: int = 50) -> dict:
         """Read one agent's own colleague feed: every conversation it has
         had with other agents, either direction, flattened into
-        chronological lines, oldest first. Visibility is checked before
-        anything else -- an agent you cannot see answers "agent not
-        found", the same as one that does not exist, before the
-        switchboard is ever asked.
+        chronological lines, oldest first. `entries` is the newest `limit`
+        (the room keeps 200); `truncated` true means there were more. An
+        agent you cannot see answers "agent not found".
         """
-        # Deferred import: kobo_api.main is a large module, and the same
-        # circularity concern kobo_api.mcp.authz's own module docstring
-        # already documents for its own imports from kobo_api.main
-        # applies here too -- this module is imported at kobo_api.mcp.
-        # server load time, well before kobo_api.main is guaranteed to
-        # have finished importing everything it does.
-        import httpx
-
-        from kobo_api.clients import CabalError
-        from kobo_api.main import (
-            _FEED_SCROLLBACK_CAP,
-            _SWITCHBOARD_NOT_CONFIGURED,
-            _colleagues_gate,
-            _conversation_has_participant,
-            _flatten_conversation_entries,
-        )
-
-        email = get_user_email(ctx)
+        req = authz.room_request(app, get_user_email(ctx))
         session = app.state.session_factory()
         try:
-            try:
-                authz.visible_agent_or_not_found(session, app, email, agent)
-            except authz.NotFound as exc:
-                raise ToolError(_AGENT_NOT_FOUND) from exc
+            response = await _off_loop(feed_endpoint, agent=agent, request=req, session=session)
         finally:
             session.close()
-
-        cfg = app.state.config
-        clients = app.state.clients
-        if _colleagues_gate(cfg, clients) is not None:
-            raise ToolError(_SWITCHBOARD_NOT_CONFIGURED["error"])
-
-        # Two server-side-scoped queries, merged and deduped by task_id --
-        # the EXACT same fetch `kobo_api.main.colleague_feed` runs (see
-        # that route's own docstring for why this is scoped at the
-        # switchboard rather than capped after a room-wide fetch).
-        try:
-            incoming = clients.cabal.list_conversations(limit=200, target=agent)
-            outgoing = clients.cabal.list_conversations(limit=200, caller=f"agent:{agent}")
-        except (CabalError, httpx.HTTPError) as exc:
-            raise ToolError(_SWITCHBOARD_DID_NOT_ANSWER) from exc
-
-        seen_ids: set[str] = set()
-        conversations: list[dict] = []
-        for row in incoming + outgoing:
-            task_id = row.get("task_id")
-            if isinstance(task_id, str) and task_id in seen_ids:
-                continue
-            if isinstance(task_id, str):
-                seen_ids.add(task_id)
-            conversations.append(row)
-
-        # Belt, same as the route: the switchboard already scoped both
-        # queries, but this is the one definition of "participates".
-        scoped = [c for c in conversations if _conversation_has_participant(c, agent)]
-
-        entries: list[dict] = []
-        for row in scoped:
-            task_id = row.get("task_id")
-            if not isinstance(task_id, str):
-                continue
-            try:
-                detail = clients.cabal.get_conversation(task_id)
-            except (CabalError, httpx.HTTPError) as exc:
-                raise ToolError(_SWITCHBOARD_DID_NOT_ANSWER) from exc
-            entries.extend(_flatten_conversation_entries(detail))
-
-        entries.sort(key=lambda e: e["ts"])
-        # `limit` is the caller's own ask (default 50); `_FEED_SCROLLBACK_
-        # CAP` (200) is the room's own hard ceiling on flattened entries.
-        # Whichever is smaller wins -- a caller may ask for less than the
-        # room's own scrollback, never more. `max(0, ...)` floors a
-        # non-positive `limit` at 0: without it, `cap=0` would slice
-        # `entries[-0:]` (Python's -0 == 0) and return the WHOLE feed while
-        # claiming truncation -- the opposite of a zero-length ask.
-        cap = max(0, min(limit, _FEED_SCROLLBACK_CAP))
-        truncated = len(entries) > cap
-        if truncated:
-            entries = entries[-cap:] if cap else []
-
-        return {"entries": entries, "truncated": truncated}
+        if response.status_code == 404:
+            raise ToolError(_AGENT_NOT_FOUND)
+        if response.status_code >= 500:
+            raise ToolError(_SWITCHBOARD_DID_NOT_ANSWER)
+        if response.status_code != 200:  # the room has no switchboard, in the route's own words
+            raise ToolError(str(_parse(response).get("error", _SWITCHBOARD_DID_NOT_ANSWER)))
+        body = ANSWERS["kobo_feed"].of(_parse(response))
+        # The route answers with the room's whole scrollback, which is too
+        # much for most questions: `limit` keeps the newest of it. A limit
+        # of zero or less keeps nothing.
+        entries = body["entries"]
+        keep = max(0, limit)
+        cut = len(entries) > keep
+        if cut:
+            entries = entries[-keep:] if keep else []
+        return {**body, "entries": entries, "truncated": bool(body["truncated"]) or cut}
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_list_tools")
@@ -410,7 +368,11 @@ def register(mcp: FastMCP, app: Any) -> None:
     list_learnings_endpoint = _endpoint(app, "GET", "/api/agents/{name}/learnings")
     list_secrets_endpoint = _endpoint(app, "GET", "/api/agents/{name}/secrets")
     list_env_endpoint = _endpoint(app, "GET", "/api/agents/{name}/env")
+    whoami_endpoint = _endpoint(app, "GET", "/api/whoami")
+    list_agents_endpoint = _endpoint(app, "GET", "/api/agents")
     get_agent_endpoint = _endpoint(app, "GET", "/api/agents/{name}")
+    invites_endpoint = _endpoint(app, "GET", "/api/agents/{name}/invites")
+    feed_endpoint = _endpoint(app, "GET", "/api/colleagues/feed")
     checks_endpoint = _endpoint(app, "GET", "/api/agents/{name}/checks")
     models_endpoint = _endpoint(app, "GET", "/api/catalog/models")
     access_endpoint = _endpoint(app, "GET", "/api/agents/{name}/access")
@@ -429,9 +391,9 @@ def register(mcp: FastMCP, app: Any) -> None:
         agent's Skills tab picks from: `id`, `name`, `description`, `tags`,
         `team` and `sha` (its version), with `publisher` on one copied from
         its vendor's own repository and `about` on one named for a vendor.
-        Before creating a new skill, ALWAYS
-        list and check fit here first -- prefer an existing skill over a
-        near-twin. Any signed-in caller may list.
+        `connected` is the vendors this room has a connection to. Before
+        creating a new skill, ALWAYS list and check fit here first -- prefer
+        an existing skill over a near-twin. Any signed-in caller may list.
         """
         req = authz.room_request(app, get_user_email(ctx))
         session = app.state.session_factory()
@@ -439,7 +401,7 @@ def register(mcp: FastMCP, app: Any) -> None:
             response = await _off_loop(skills_catalog_endpoint, request=req, session=session)
         finally:
             session.close()
-        return {"result": _parse(response)["skills"]}
+        return ANSWERS["kobo_list_skills"].of(_parse(response))
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_list_agent_skills")
@@ -488,7 +450,7 @@ def register(mcp: FastMCP, app: Any) -> None:
             )
         finally:
             session.close()
-        return {"result": body["results"]}
+        return ANSWERS["kobo_list_personas"].of(body)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
     @audited("kobo_get_agent_persona")
@@ -514,13 +476,12 @@ def register(mcp: FastMCP, app: Any) -> None:
     @audited("kobo_list_learnings")
     async def kobo_list_learnings(ctx: Context, agent: str, status: str = "all") -> dict:
         """List the learnings queued for `agent`: candidate memories the
-        nightly summarizer proposed, awaiting a human verdict -- the same
-        rows the room's own Learnings tab shows, straight from GET
-        .../learnings. Optional status filters to one of
+        nightly summarizer proposed, awaiting a human verdict -- the rows
+        the Learnings tab shows. Optional status filters to one of
         pending/approved/denied/expired; the default "all" returns every
-        row regardless of status. Visibility is checked before anything
-        else, the same as kobo_get_agent: an agent you cannot see answers
-        "agent not found". `can_decide` reports whether YOU may approve or
+        row regardless of status. An agent you cannot see answers "agent
+        not found". `system_tasks` is how its nightly tasks last went.
+        `can_decide` reports whether YOU may approve or
         deny a learning for this agent right now -- the identical gate
         kobo_decide_learning/kobo_decide_learnings_bulk enforce (owner,
         room operator, or a per-user grant) -- check it before assuming a
@@ -550,7 +511,7 @@ def register(mcp: FastMCP, app: Any) -> None:
                 raise ToolError(_AGENT_NOT_FOUND) from exc
 
             return {
-                "learnings": body["learnings"],
+                **ANSWERS["kobo_list_learnings"].of(body),
                 "can_decide": _decider_or_403(agent_row, req, session) is None,
             }
         finally:

@@ -6,6 +6,33 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The room's MCP read tools answer with what the page's route returns.** `kobo_whoami`,
+  `kobo_list_agents` and `kobo_feed` call the routes the pages call, and `kobo_get_agent`,
+  `kobo_list_skills` and `kobo_list_learnings` pass on every field of theirs. `kobo_whoami`
+  gains `access_on`, `guardrails`, `admin_panel`, `github_available` and, for an operator,
+  `pending_group_requests`. `kobo_list_agents` answers `agents` and `groups_unavailable` (it
+  answered a bare list), and each agent also carries `persona`, `capability`, `archetype`,
+  `model`, `model_label`, `created_at`, `has_avatar`, `health` and `system_tasks_failing`.
+  `kobo_get_agent` gains `building`, `built_runtime_image` and each step's `label`.
+  `kobo_list_skills` gains `connected` and `publishers`, and `kobo_list_learnings` gains
+  `system_tasks`. What a tool leaves out is named with its reason in `ANSWERS`
+  (`api/kobo_api/mcp/tools/read.py`): the version of an agent's picture and the address a
+  browser signs out at. A contract test calls each route and its tool, and fails on a field
+  that is neither passed on nor named.
+- **`kobo_request_colleague` does what the agent's page does.** In a room with Access on it
+  sends the permission request a reviewer decides in Admin, Review, and answers `waits_for`
+  `review` with the `request_id`. In a room without, it sends the invite as before and
+  answers `waits_for` `owner`.
+- **`kobo_get_agent` lists an agent's colleague invites** under `invites` (`incoming` and
+  `outgoing`) for the agent's owner, a person who manages it and a room operator, so
+  `kobo_accept_invite` has the `id` it takes.
+- **The Access, Slack app, persona, skills and guardrails tools say why the room refused.**
+  For an agent the caller can see, a refusal carries the route's own sentence: that a
+  connection is offered to agents in other groups only, or that the agent is its owner's to
+  change. An agent the caller cannot see answers "agent not found", as before.
+
 ## [0.3.122] - 2026-12-22
 
 ### Added

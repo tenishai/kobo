@@ -71,21 +71,9 @@ class StandIn:
 # to the route beside it has to be made here by hand: move one onto its
 # route when you touch it, and take its line out.
 STAND_INS: dict[str, StandIn] = {
-    "kobo_whoami": StandIn(
-        (("GET", "/api/whoami"),),
-        "builds the answer itself, without the account menu's fields the page adds",
-    ),
     "kobo_guide": StandIn(
         (("GET", "/api/guide"), ("GET", "/api/guide/{section_id}")),
         "reads the packaged guide directly: a list of sections first, then one section",
-    ),
-    "kobo_list_agents": StandIn(
-        (("GET", "/api/agents"),),
-        "builds each row itself from the visibility gate, with fewer fields than the page's cards",
-    ),
-    "kobo_feed": StandIn(
-        (("GET", "/api/colleagues/feed"),),
-        "asks the switchboard itself, with the route's helpers",
     ),
     "kobo_list_tools": StandIn(
         (),
@@ -136,7 +124,6 @@ NOT_YET: dict[Route, str] = {
     # Colleagues and invites.
     ("GET", "/api/agents/{name}/pairs"): "kobo_list_colleagues: the agents it is paired with now",
     ("GET", "/api/agents/{name}/requestable"): "kobo_list_colleagues: the agents it could ask for",
-    ("GET", "/api/agents/{name}/invites"): "kobo_list_invites: invites to and from the agent",
     ("POST", "/api/invites/{invite_id}/decline"): "kobo_decline_invite",
     ("DELETE", "/api/invites/{invite_id}"): "kobo_revoke_invite: walk away from a pending or accepted invite",
     # What an agent knows: knowledge files and files given to its memory.
