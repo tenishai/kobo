@@ -5782,7 +5782,7 @@ def test_a_level_reaches_the_access_tab_and_an_assistant_as_the_permission_servi
     permission's `level`, `covers` and `hidden` arrive exactly as the permission service sent
     them, a level is asked for by its name like any other permission, and a level opens a tool
     when something it covers does. A service with no levels sends none of the three keys and
-    the room adds none: their absence is what keeps the earlier list on the page."""
+    the room adds none."""
     c, h, bab = a2a_room.client, a2a_room.headers, a2a_room.bab
     keys = ("level", "covers", "hidden")
 
@@ -5816,9 +5816,8 @@ def test_a_level_reaches_the_access_tab_and_an_assistant_as_the_permission_servi
     assert {name: p["tool"] for name, p in rows.items()} == {
         "datadog_all_read": True, "datadog_area_slos_read": False, "datadog_monitors_read": True, "datadog_slos_read": False}
 
-    # The connection as two blocks, worked out once in the room (`bab.connection_access`) for the
-    # page and an assistant alike. The same case is pinned for the UI's test double of this
-    # function in ui/src/components/AccessLevels.test.ts; keep the two literals identical.
+    # The connection as two blocks, worked out once in the room (`bab.connection_access`), for an
+    # assistant that asks for one part of a vendor's read access by name.
     def row(name, label, description, status, **more):
         return {"name": name, "label": label, "description": description, "tier": "read", "status": status,
                 "grant_id": None, "expires_at": None, "included_in": None, **more}

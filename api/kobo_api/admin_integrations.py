@@ -568,6 +568,13 @@ BEDROCK_DEFAULT_REGION = cloud_access.BEDROCK_DEFAULT_REGION
 BEDROCK_AUTHS = frozenset({"aws_role", "aws_spoke"})
 _AWS_REGION = re.compile(r"^[a-z]{2}(-gov)?-[a-z]+-\d$")
 
+# The vendors whose connect sheet asks whether agents may "read", or "read and write": the
+# choice lifts the connection's ceiling to the vendor's write permissions and does nothing
+# else. Once a vendor's write is only asked for one change at a time (`bab.write_by_request`),
+# the sheet stops asking and `bab.connect_ceiling` decides. An MCP server's sheet asks too,
+# and keeps asking: there the choice also says which tools sit behind which permission.
+WRITE_CHOICE_VENDORS: tuple[str, ...] = (ATLASSIAN_VENDOR, OKTA_VENDOR, GWORKSPACE_VENDOR, FASTLY_VENDOR)
+
 
 def _none_confirmed() -> dict[str, Any]:
     return {}
@@ -3243,8 +3250,7 @@ def _connect_gworkspace(session: Session, bab, *, name: str, base_access: str, a
     # person shares, and as Viewer or Editor, is the outer wall either way.
     writes = base_access == "write"
     try:
-        ceiling = (bab_mod.all_permissions(bab, GWORKSPACE_VENDOR, actor) if writes
-                   else bab_mod.read_permissions(bab, GWORKSPACE_VENDOR, actor))
+        ceiling = bab_mod.connect_ceiling(bab, GWORKSPACE_VENDOR, actor, writes=writes)
         bab.put_integration(row.id, GWORKSPACE_VENDOR, {"name": name}, ceiling, actor)
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
@@ -3299,7 +3305,7 @@ def _connect_okta(
     # token's own admin role in Okta is the outer wall either way.
     writes = base_access == "write"
     try:
-        ceiling = bab_mod.all_permissions(bab, OKTA_VENDOR, actor) if writes else bab_mod.read_permissions(bab, OKTA_VENDOR, actor)
+        ceiling = bab_mod.connect_ceiling(bab, OKTA_VENDOR, actor, writes=writes)
         for_service = {"domain": domain, "name": name}
         bab.put_integration(row.id, OKTA_VENDOR, for_service, ceiling, actor)
         # A service that serves Okta's tools itself makes each call with the token, so it is
@@ -3360,7 +3366,7 @@ def _connect_fastly(
     # a purge; the token's own scope at Fastly is the outer wall either way.
     writes = base_access == "write"
     try:
-        ceiling = bab_mod.all_permissions(bab, FASTLY_VENDOR, actor) if writes else bab_mod.read_permissions(bab, FASTLY_VENDOR, actor)
+        ceiling = bab_mod.connect_ceiling(bab, FASTLY_VENDOR, actor, writes=writes)
         for_service = {"name": name}
         bab.put_integration(row.id, FASTLY_VENDOR, for_service, ceiling, actor)
         # The service makes every call with the token, so it is handed it here: on the first
@@ -3481,7 +3487,7 @@ def _connect_mcp_server(
     detail = (f"{name} accepted the token and lists {len(tools)} tool{'' if len(tools) == 1 else 's'}: "
               f"{len(read)} marked read-only, {len(write)} not")
     try:
-        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
+        ceiling = bab_mod.connect_ceiling(bab, MCP_VENDOR, actor, writes=writes)
         _, credential = bab_mod.mcp_connection(name=name, address=address, owner=owner, token=token)
         # Every agent's call carries this one token, so the service is told which permission opens
         # which tool, from the target the gateway gets below.
@@ -3547,7 +3553,7 @@ def _connect_mcp_app(
     detail = f"{name} issued the permission service a token ({who})"
     writes = base_access == "write"
     try:
-        ceiling = bab_mod.all_permissions(bab, MCP_VENDOR, actor) if writes else bab_mod.read_permissions(bab, MCP_VENDOR, actor)
+        ceiling = bab_mod.connect_ceiling(bab, MCP_VENDOR, actor, writes=writes)
         for_service, credential = bab_mod.mcp_connection(
             name=name, address=address, owner=owner, sign_in=sign_in, token_url=token_url, resource=resource,
             client_id=client_id, client_secret=client_secret)
@@ -4044,8 +4050,7 @@ def _connect_cloud_or_token(
             # "Agents may read and write" on the sheet lifts the ceiling to every permission the
             # catalogue offers (its mutate tier too, with bab's shorter validity); "read" keeps
             # the read tier. The credential's own rights are the outer wall either way.
-            ceiling = (bab_mod.all_permissions(bab, vendor, actor) if base_access == "write"
-                       else bab_mod.read_permissions(bab, vendor, actor))
+            ceiling = bab_mod.connect_ceiling(bab, vendor, actor, writes=base_access == "write")
             # An Atlassian connection signs every agent in with the one credential, so its spec
             # carries the tool rules (`service_spec`); any other vendor here sends an empty spec.
             spec_for_bab = _spec_for_service(session, clients, bab, row, actor) or {}

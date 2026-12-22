@@ -79,8 +79,9 @@ HOW_ACCESS_WORKS = (
     "someone takes it back. Write access is granted for a set time and is asked for again after "
     "that. You cannot grant yourself anything, and nobody can grant it to you in a chat.\n"
     "\n"
-    "Your owner asks for more on the Access tab of your page in the room: pick the vendor, then "
-    "the level, then Confirm. A reviewer approves or denies it under Admin, Review. An approval "
+    "Your owner turns read access on for a vendor on the Access tab of your page in the room. "
+    "Write access is asked for separately, one change at a time, through your owner's own assistant "
+    "or on the same tab. A reviewer approves or denies it under Admin, Review. An approval "
     "reaches you within a few minutes, and the first permission at a new vendor restarts you once "
     "so that vendor's tools arrive. The room rewrites your access notes each time, so you do not "
     "need to be told.\n"
@@ -159,8 +160,11 @@ def revokes(session: Session, agent_name: str) -> list[dict[str, Any]]:
     rows = (session.query(AuditLog)
             .filter(AuditLog.action == REVOKE_ACTION, AuditLog.agent_name == agent_name)
             .order_by(AuditLog.at.desc()).limit(CHANGES_KEPT).all())
+    # A press of the Access tab's Read access switch is one row for every read permission
+    # on a connection (`read_access`), said as read access rather than as each of them.
     return [{"at": r.at.date().isoformat(), "integration": (r.detail or {}).get("integration"),
-             "permission": (r.detail or {}).get("permission")} for r in rows]
+             "permission": (r.detail or {}).get("permission"),
+             "read_access": bool((r.detail or {}).get("read_access"))} for r in rows]
 
 
 def _day(stamp: Any) -> str:
@@ -254,6 +258,8 @@ def access_md(agent: Agent, grants: list[dict], book: Book, revoked: list[dict[s
     for r in revoked:
         there = str(r.get("integration") or "")
         what = book.label(there, str(r["permission"])) if r.get("permission") else "a permission"
+        if r.get("read_access"):
+            what = "read access"
         on = f" on {book.where.get(there) or there}" if there else ""
         changes.append((r["at"], f"{what}{on} was taken back"))
     if changes:

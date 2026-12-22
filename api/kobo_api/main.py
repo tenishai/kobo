@@ -158,8 +158,10 @@ from kobo_api.bab import levels_known as bab_levels_known
 from kobo_api.bab import picker as bab_picker
 from kobo_api.bab import push_reviewers as bab_push_reviewers
 from kobo_api.bab import push_topology as bab_push_topology
+from kobo_api.bab import read_switch as bab_read_switch
 from kobo_api.bab import since_days as bab_since_days
 from kobo_api.bab import with_access_blocks as bab_with_access_blocks
+from kobo_api.bab import write_by_request as bab_write_by_request
 from kobo_api.bab import write_shapes as bab_write_shapes
 from kobo_api.bundle_publish import RegistryPublisher
 from kobo_api.catalog import RESERVED_NAMES, validate_name
@@ -4120,6 +4122,13 @@ class AccessRequestBody(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class ReadAccessBody(BaseModel):
+    """PUT .../access/read: turn an agent's read access on, on one connection."""
+
+    connection: str = Field(min_length=1, max_length=64)
+    note: str | None = Field(default=None, max_length=2000)
+
+
 class GitHubRepositoriesBody(BaseModel):
     """PUT .../github/repositories: the agent's one repository set (kobo#365),
     each "owner/name", one to two hundred, all from the room App's installation;
@@ -5825,6 +5834,173 @@ def create_app(
         background_tasks.add_task(room_notes.tell, request.app, [agent.name])
         return JSONResponse(out)
 
+    # ---- Read access, one switch for each connection ---------------------------
+    # Read is on or off. On asks for every read permission the connection allows, in
+    # one request, by the route and the review a person ticking each of them gets;
+    # off revokes every read permission the agent holds there, by the revoke every
+    # grant is removed by. A narrower read stays a request for single permissions
+    # (`kobo_request_access`), and shows on the switch as part.
+
+    def _read_standing(session: Session, request: Request, name: str, connection: str):
+        """`(bab, agent, standing, grants, None)` for a read switch route, or four Nones and
+        the refusal: access on, the agent visible, the caller its owner, a person who
+        manages it or a room operator, the connection offered to its group and one of the
+        agent's own. `standing` is the connection as `bab.read_switch` reads it, and
+        `grants` every grant the agent holds."""
+        bab, blocked = _bab_or_404()
+        if blocked is not None:
+            return None, None, None, None, blocked
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return None, None, None, None, agent
+        block = _owner_or_operator_or_403(agent, request)
+        if block is not None:
+            return None, None, None, None, block
+        kept = admin_integrations_flow.not_offered(session, connection, agent.name, agent.group_name)
+        if kept is not None:
+            return None, None, None, None, JSONResponse({"error": kept}, status_code=403)
+        actor = _bab_actor(request)
+        try:
+            grants = bab.grants(agent.name, actor)
+            pending = bab.requests("pending", agent.name, actor)
+            vendors = bab_picker(bab, actor, agent=agent.name, lanes=gateway_lane.current(session, app.state.clients))
+        except ClientError as exc:
+            return None, None, None, None, _bab_refused(exc)
+        found = next(((v, a) for v in vendors for a in v.get("accounts", [])
+                      if a.get("id") == connection and a.get("connected")), None)
+        if found is None:
+            return None, None, None, None, JSONResponse(
+                {"error": f"this room has no connection {connection!r} for {agent.name}: kobo_get_agent_access "
+                          "lists an agent's connections, each account's id"}, status_code=404)
+        return bab, agent, bab_read_switch(*found, grants, pending), grants, None
+
+    @app.put("/api/agents/{name}/access/read")
+    @offered(
+        "kobo_turn_on_read_access",
+        "Turn an agent's read access on, on one connection. A reviewer decides.",
+        area="access",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Turn `agent`'s read access on, on one connection: the Access tab's
+        Read access switch. `connection` is the `id` of one of a vendor's
+        `accounts` in `kobo_get_agent_access`, whose `read_access` says
+        where it stands and, under `asks`, what this would request. One
+        request is filed for every read permission the connection allows
+        that the agent does not hold, and it waits for a reviewer in Admin,
+        Review like any other (`status` is the request's). `note` tells
+        the reviewer why. `changed` false means there was nothing to ask:
+        it is on already, or a request waits. For one part of a vendor instead of all of it, use
+        `kobo_request_access`. Write access is never part of this. The
+        agent's owner, a person who manages it or a room operator may.
+        """,
+    )
+    def agent_read_on(
+        name: str, payload: ReadAccessBody, request: Request, session: Session = Depends(get_session)  # noqa: B008
+    ) -> JSONResponse:
+        """The Read access switch, on: one request for every read permission the
+        connection's ceiling allows that the agent neither holds nor has asked for
+        (`bab.read_switch` `asks`), sent as the Access tab's own request is and decided
+        the same way. Nothing to ask is no request and no audit row."""
+        bab, agent, standing, _, refusal = _read_standing(session, request, name, payload.connection)
+        if refusal is not None:
+            return refusal
+        asks = list(standing["asks"])
+        if not asks:
+            if standing["why_not"]:
+                return JSONResponse({"error": standing["why_not"]}, status_code=409)
+            return JSONResponse({"agent": agent.name, "connection": payload.connection, "changed": False,
+                                 "requested": [], "request_id": None, "status": None})
+        try:
+            out = bab.request(agent.name, payload.connection, asks, payload.note, _bab_actor(request))
+        except ClientError as exc:
+            audit.record(
+                session, request=request, action="access.request", target_kind="agent", target_id=agent.name,
+                agent_name=agent.name, outcome=audit.OUTCOME_REFUSED,
+                detail={"integration": payload.connection, "permissions": asks, "read_access": "on"},
+                summary=f"{audit.who(request)} turned read access on for agent {agent.name} on {payload.connection}; "
+                        "the permission service refused",
+            )
+            session.commit()
+            return _bab_refused(exc)
+        out = out if isinstance(out, dict) else {}
+        audit.record(
+            session, request=request, action="access.request", target_kind="agent", target_id=agent.name,
+            agent_name=agent.name,
+            detail={"integration": payload.connection, "permissions": asks, "read_access": "on",
+                    "request_id": out.get("id")},
+            summary=f"{audit.who(request)} turned read access on for agent {agent.name} on {payload.connection}: "
+                    f"asked for {', '.join(asks)}; {'pending review' if out.get('status', 'pending') == 'pending' else out.get('status')}",
+        )
+        session.commit()
+        return JSONResponse({"agent": agent.name, "connection": payload.connection, "changed": True,
+                             "requested": asks, "request_id": out.get("id"), "status": out.get("status")})
+
+    @app.delete("/api/agents/{name}/access/read")
+    @offered(
+        "kobo_turn_off_read_access",
+        "Turn an agent's read access off, on one connection.",
+        area="access",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Turn `agent`'s read access off, on one connection: every read
+        permission it holds there is taken back at once, in one call
+        (`revoked` names them). `connection` is the `id` of one of a
+        vendor's `accounts` in `kobo_get_agent_access`. A session the agent
+        already has open runs out within the hour. Write access it holds
+        there is not touched: `kobo_remove_access` takes one of those back.
+        Giving read up needs no review; getting it back does. The agent's
+        owner, a person who manages it or a room operator may.
+        """,
+    )
+    def agent_read_off(
+        name: str, connection: str, request: Request, background_tasks: BackgroundTasks,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """The Read access switch, off: every read grant the agent holds on the
+        connection is revoked, each by the call `agent_access_revoke` makes and as the
+        same actor (a room admin as themselves, anyone else through the room, which
+        names the person). One audit row says what was taken back; the gateway lane
+        follows once and the agent's access note is rewritten behind the reply. A
+        revoke the service refuses stops the rest and is said, with what was already
+        taken back."""
+        bab, agent, standing, _, refusal = _read_standing(session, request, name, connection)
+        if refusal is not None:
+            return refusal
+        person = _bab_actor(request)
+        actor = person if _is_admin(request) else BAB_ROOM_ACTOR
+        revoked: list[str] = []
+        failed: ClientError | None = None
+        for held in standing["held"]:
+            try:
+                bab.revoke(held["grant_id"], actor, on_behalf_of=person if actor == BAB_ROOM_ACTOR else None)
+            except ClientError as exc:
+                failed = exc
+                break
+            revoked.append(held["name"])
+        if not revoked and failed is None:
+            return JSONResponse({"agent": agent.name, "connection": connection, "changed": False, "revoked": []})
+        lane = gateway_lane.follow(session, app.state.clients, bab, agent_name=agent.name, actor=person) if revoked else None
+        audit.record(
+            session, request=request, action="access.revoke", target_kind="agent", target_id=agent.name,
+            agent_name=agent.name, outcome=audit.OUTCOME_FAILED if failed is not None else audit.OUTCOME_OK,
+            detail={"integration": connection, "permissions": revoked, "read_access": "off", "gateway_lane": lane,
+                    "grant_ids": [h["grant_id"] for h in standing["held"] if h["name"] in revoked]},
+            summary=f"{audit.who(request)} turned read access off for agent {agent.name} on {connection}: revoked "
+                    f"{', '.join(revoked) or 'nothing'}"
+                    + ("; the permission service refused the rest" if failed is not None else ""),
+        )
+        session.commit()
+        if revoked:
+            background_tasks.add_task(room_notes.tell, request.app, [agent.name])
+        if failed is not None:
+            return _bab_refused(failed)
+        return JSONResponse({"agent": agent.name, "connection": connection, "changed": True, "revoked": revoked})
+
     # ---- Write access, requested for exactly what it is for (2026-12-22) ----
     # Write access is never ticked on a page. A person's assistant reads what a
     # connection can be asked to allow, narrows it with the connection's real
@@ -5904,7 +6080,11 @@ def create_app(
         are given, `max`), and `offered` with `why_not` when it cannot be
         asked for here. An empty list with `why_not` means this connection
         takes no change this way yet: say so, and do not look for another
-        way. Next: `kobo_get_write_option`.
+        way. An option with `custom` true is a change no described option
+        covers, asked for by naming exactly what it opens. Use it only
+        when none of the other options fits what the agent must do, tell
+        the person that is why, and expect its reviewer to see it marked
+        as a custom change. Next: `kobo_get_write_option`.
         """,
     )
     def agent_write_options(
@@ -5926,7 +6106,7 @@ def create_app(
                          "dimensions": [{"name": d.get("name"), "required": d.get("required"),
                                          "values": d.get("values"), "max": d.get("max")}
                                         for d in o.get("dimensions") or []],
-                         "offered": o.get("offered"), "why_not": o.get("why_not")}
+                         "offered": o.get("offered"), "why_not": o.get("why_not"), "custom": bool(o.get("custom"))}
                         for o in out.get("shapes") or []],
             "why_not": out.get("why_not"),
         })
@@ -5949,7 +6129,9 @@ def create_app(
         leaving it out asks for, which is wider). `does_not_open` is what
         the change never allows, and `term` how long an approved change
         lasts. Ask the person which exact things the agent must change,
-        one dimension at a time.
+        one dimension at a time. `custom` true marks the option for a
+        change no described option covers: its dimensions name exactly
+        what it opens, and it is only for when no other option fits.
         """,
     )
     def agent_write_option(
@@ -5967,7 +6149,8 @@ def create_app(
         if found is None:
             return JSONResponse({"error": f"{connection} takes no change named {shape!r}: kobo_list_write_options "
                                           "lists the ones it takes"}, status_code=404)
-        return JSONResponse({"connection": connection, "vendor": out.get("vendor"), **found, "term": WRITE_TERM})
+        return JSONResponse({"connection": connection, "vendor": out.get("vendor"), **found,
+                             "custom": bool(found.get("custom")), "term": WRITE_TERM})
 
     @app.get("/api/agents/{name}/access/write/values")
     @offered(
@@ -6336,7 +6519,8 @@ def create_app(
         `said`, `opens`, `does_not_open`, `flags`, `scope`, `days`, `term`,
         and its filing reason as `note`. One still waiting also gets
         `dimensions`, what its change is narrowed by, so the pane can offer
-        a reviewer the ones the request left open."""
+        a reviewer the ones the request left open, and `custom`: whether it
+        was asked through an option for a change no described option covers."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6367,14 +6551,17 @@ def create_app(
             where = str(r.get("integration"))
             if where not in described:
                 try:
-                    described[where] = {o.get("shape"): o.get("dimensions") or []
+                    described[where] = {o.get("shape"): o
                                         for o in bab.shapes(where, _bab_actor(request)).get("shapes") or []}
                 except ClientError:
                     described[where] = {}
+            option = described[where].get(r.get("shape")) or {}
             r["dimensions"] = [
                 {"name": d.get("name"), "about": d.get("about"), "values": d.get("values"),
                  "when_absent": d.get("when_absent"), "example": d.get("example")}
-                for d in described[where].get(r.get("shape"), [])]
+                for d in option.get("dimensions") or []]
+            # A change no described option covers, said by the option it was asked through.
+            r["custom"] = bool(r.get("custom") or option.get("custom"))
         return JSONResponse({"requests": rows})
 
     @app.post("/api/admin/access/decide")
@@ -6893,10 +7080,13 @@ def create_app(
         # Connections the permission service holds that this panel never made (connected
         # straight into it) show here too, read-only, so the list is the whole truth.
         bab = getattr(app.state.clients, "bab", None) if app.state.clients is not None else None
+        answering = False
         if bab is not None:
             known = {r["id"] for r in rows}
             try:
-                for i in bab.integrations(_bab_actor(request)):
+                held = bab.integrations(_bab_actor(request))
+                answering = True
+                for i in held:
                     if i["integration"] in known:
                         continue
                     # An agent's `agents` entry is how the permission service grants
@@ -6925,9 +7115,17 @@ def create_app(
         room_credentials.annotate(rows, app.state.clients, app.state.config)
         # `gateway_credentials`: whether a kind whose credential a tool gateway holds itself can
         # be connected here; false, the page does not offer those kinds and a connect is refused.
+        # `write_by_request`: the vendors whose connect sheet asks "read, or read and write"
+        # where write is now only asked for one change at a time, so the sheet does not ask.
+        # Asked only of a permission service that just answered, so one that is down costs
+        # the page one failed read and not five.
+        by_request = []
+        if answering:
+            by_request = bab_write_by_request(bab, admin_integrations_flow.WRITE_CHOICE_VENDORS, _bab_actor(request))
         return JSONResponse({
             "integrations": rows,
             "gateway_credentials": admin_integrations_flow.gateway_credentials_on(app.state.config),
+            "write_by_request": by_request,
         })
 
     @app.get("/api/admin/models")

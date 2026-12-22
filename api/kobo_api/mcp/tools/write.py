@@ -2259,7 +2259,8 @@ def register(offers: Registry, app: Any) -> None:
         Access tab's request, from chat. `integration` and `permissions`
         come from `kobo_get_agent_access`: the `id` of one of a vendor's
         `accounts`, and the `name` of each permission in that vendor's
-        tree. `note` tells the reviewer why.
+        tree. `note` tells the reviewer why. For all of a connection's read
+        access in one request, use `kobo_turn_on_read_access` instead.
 
         A level is asked for by its `name`, alone or beside other
         permissions: the one with `level` `all` is full read access on the
