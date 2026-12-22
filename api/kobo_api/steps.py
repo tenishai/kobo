@@ -1119,9 +1119,10 @@ class _Born:
         agent.memory_on = self.memory
         agent.asks_people = self.asking
         agent.context_written = context_use.record(self.bounded)
-        if not self.helper:
-            # A helper the first bundle could not name is not kept on the row.
-            agent.helper_model = None
+        if not self.helper and agent.helper_model:
+            # A helper the first bundle could not name is not kept on the
+            # row: the agent follows the room, and the pass writes one later.
+            agent.helper_model, agent.helper_model_custom = None, False
         if self.people is not None:
             agent.memory_people = people_record(self.people)
 
@@ -1536,8 +1537,8 @@ class ComposeBundleStep:
         born_helper = helper_model.born_with(ctx.session, config, agent, spec.runtime_image)
         if born_helper is not None:
             update_agent_yaml_helper(compose_dir / "bundle", model=born_helper)
-        else:
-            agent.helper_model = None
+        elif agent.helper_model:
+            agent.helper_model, agent.helper_model_custom = None, False
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")

@@ -680,6 +680,7 @@ def run_nightly(app) -> None:
             _adopt_ask(session, app.state.clients)
             _adopt_gateway(session, app.state.config, app.state.clients)
             _sync_context(session, app.state.config, app.state.clients)
+            _sync_helpers(session, app.state.config, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
             _audit_prune(session, app.state.config)
@@ -736,6 +737,27 @@ def _sync_context(session, config, clients) -> None:
         return
     if out["written"] or out["failed"]:
         log.warning("long tasks: bounds written for %d agent(s), %d failed", out["written"], out["failed"])
+
+
+def _sync_helpers(session, config, clients) -> None:
+    """Every agent that follows the room's default helper model carries it
+    (`kobo_api.helper_model.sync`). Fail-soft like the passes around it;
+    deferred import for the same reason."""
+    from kobo_api import helper_model
+
+    if getattr(clients, "github", None) is None:
+        return
+    try:
+        out = helper_model.sync(session, config, clients)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("helper model: nightly pass skipped: %s", exc)
+        return
+    if any(out.values()):
+        log.warning(
+            "helper model: written for %d agent(s), %d waiting, %d failed",
+            out["written"], out["waiting"], out["failed"],
+        )
 
 
 def _adopt_ask(session, clients) -> None:

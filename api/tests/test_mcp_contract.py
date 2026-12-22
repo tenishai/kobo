@@ -529,10 +529,14 @@ PAGE_ACTIONS: list[tuple[str, dict, object, object, object]] = [
      {"agent": "asker", "custom": True, "percent": 50, "room": 65, "restarting": False}, NOT_YOURS, NOT_FOUND),
     # The helper model: `asker` is built on a runtime the room cannot read a version off, so its
     # owner is told what to do first, and nobody else gets that far.
-    ("kobo_get_helper_model", {"agent": "asker"}, *[{"agent": "asker", "helper": None, "options": [], "off": "runtime"}] * 2,
-     NOT_FOUND),
+    # It follows the room's default (`custom` false) until its owner picks, and `custom` false with no
+    # `model` is how an assistant puts it back there.
+    ("kobo_get_helper_model", {"agent": "asker"},
+     *[{"agent": "asker", "helper": None, "custom": False, "default": None, "options": [], "off": "runtime"}] * 2, NOT_FOUND),
     ("kobo_set_helper_model", {"agent": "asker", "model": "vertex_ai/claude-haiku-4-5"},
      "Update this agent's runtime to 0.17.0 or later first.", NOT_YOURS, NOT_FOUND),
+    ("kobo_set_helper_model", {"agent": "asker", "custom": False},
+     {"agent": "asker", "helper": None, "custom": False, "restarting": False}, NOT_YOURS, NOT_FOUND),
     # The build log, and Retry. Retry tells nobody but the owner that the agent is there.
     ("kobo_get_build_log", {"agent": "asker"},
      {"agent": "asker", "run": {"id": 1, "status": "completed", "conclusion": "success", "head_sha": ""},
