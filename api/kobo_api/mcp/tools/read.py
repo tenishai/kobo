@@ -24,9 +24,11 @@ who may run it, and `@audited("kobo_x")` immediately under it --
 load-bearing (the SDK's schema/context introspection must see straight
 through the audit wrapper to the real function). A few are tools of their
 own (`offer.FIRST_CLASS`); the rest an assistant runs by name with
-`kobo_read`. A read that is exactly one route is not written here at all:
-it is declared on its route with `@offered` (`kobo_list_models`,
+`kobo_read`. A read that answers the whole body of one route is not written
+here at all: it is declared on its route with `@offered` (`kobo_list_models`,
 `kobo_get_guardrails`, `kobo_list_agent_skills`, `kobo_get_agent_persona`).
+One that answers less than its route does, so the answer stays small, is
+written here (`kobo_get_build_log`, `kobo_list_knowledge`).
 Each function's own docstring is what an assistant reads as that
 operation's description (`functools.wraps` copies `__doc__` onto the audited
 wrapper) -- written as plain, client-facing sentences, not internal
@@ -41,6 +43,7 @@ on why the deferral has to live on that side of the seam, not this one).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,6 +79,11 @@ _REPOSITORY_MATCHES = 50
 
 # `kobo_agent_activity` cuts each of its two lists here whatever is asked.
 _ACTIVITY_ROWS_MAX = 200
+
+# `kobo_get_build_log` answers this many of the log's last lines unless asked
+# for another number. The route itself keeps the last 400.
+_BUILD_LOG_LINES = 100
+_EARLIER_LINES = re.compile(r"\.\.\. \((\d+) earlier lines trimmed\)")
 
 _SWITCHBOARD_DID_NOT_ANSWER = "The switchboard did not answer. Try again shortly."
 
@@ -147,6 +155,12 @@ ANSWERS: dict[str, Answer] = {
     "kobo_list_skills": Answer(("GET", "/api/skills/catalog"), renamed={"skills": "result"}),
     "kobo_list_personas": Answer(("GET", "/api/personas/search"), renamed={"results": "result"}),
     "kobo_list_learnings": Answer(("GET", "/api/agents/{name}/learnings")),
+    "kobo_get_build_log": Answer(("GET", "/api/agents/{name}/build-log")),
+    "kobo_list_knowledge": Answer(
+        ("GET", "/api/agents/{name}/knowledge"),
+        rows="files",
+        dropped={"content": "a file's whole text, given for the one file asked for by `filename`"},
+    ),
 }
 
 
@@ -407,6 +421,8 @@ def register(offers: Registry, app: Any) -> None:
     activity_endpoint = _endpoint(app, "GET", "/api/agents/{name}/activity")
     leases_endpoint = _endpoint(app, "GET", "/api/agents/{name}/leases")
     skills_catalog_endpoint = _endpoint(app, "GET", "/api/skills/catalog")
+    build_log_endpoint = _endpoint(app, "GET", "/api/agents/{name}/build-log")
+    knowledge_endpoint = _endpoint(app, "GET", "/api/agents/{name}/knowledge")
 
     @offers.read(
         "Every skill in the room's skills catalog.",
@@ -765,6 +781,80 @@ def register(offers: Registry, app: Any) -> None:
             "leases_total": len(borrowed.get("leases", [])),
             "leases": borrowed.get("leases", [])[:limit],
         }
+
+    @offers.read(
+        "An agent's latest build log.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="the-agent-page",
+    )
+    @audited("kobo_get_build_log")
+    async def kobo_get_build_log(ctx: Context, agent: str, lines: int = _BUILD_LOG_LINES) -> dict:
+        """Why `agent`'s build failed, or how its latest one went: the
+        Build log button on its page. `run` is the latest build (`status`,
+        `conclusion`, `head_sha`) and `log` is the end of its log, only the
+        steps that failed when the build failed, so the reason is at the
+        bottom. `lines` is how many of the last lines to answer, 100 unless
+        you ask for more, 400 at most; a first line that starts with `...`
+        says how many earlier lines were left out. Keys and tokens a step
+        printed are cut out. You must own or manage `agent`, or be a room
+        operator; the log of an agent that runs its team's own code is a
+        room operator's to read. `kobo_retry_agent` runs a failed step
+        again.
+        """
+        email = get_user_email(ctx)
+        req = authz.room_request(app, email)
+        session = app.state.session_factory()
+        try:
+            response = await _off_loop(build_log_endpoint, name=agent, request=req, session=session)
+        finally:
+            session.close()
+        body = ANSWERS["kobo_get_build_log"].of(_room_route_result(response, agent))
+        kept = body["log"].splitlines()
+        # The route keeps the log's last 400 lines and says so on a first
+        # line of its own. This keeps fewer, and counts both cuts as one.
+        earlier = 0
+        if kept and (cut := _EARLIER_LINES.fullmatch(kept[0])):
+            earlier, kept = int(cut.group(1)), kept[1:]
+        wanted = max(1, lines)
+        if len(kept) > wanted:
+            earlier, kept = earlier + len(kept) - wanted, kept[-wanted:]
+        if earlier:
+            kept = [f"... ({earlier} earlier lines trimmed)", *kept]
+        return {"agent": agent, **body, "log": "\n".join(kept)}
+
+    @offers.read(
+        "An agent's knowledge files, or one in full.",
+        area="memory",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+    )
+    @audited("kobo_list_knowledge")
+    async def kobo_list_knowledge(ctx: Context, agent: str, filename: str | None = None) -> dict:
+        """What `agent` knows from the start: its knowledge files, under
+        Memory on its Harness tab. With no `filename` it answers each
+        file's `name` and size (`content_bytes`). With a `filename` it
+        answers that one file with its whole text as `content`, at most
+        65,536 bytes: read a file this way before `kobo_save_knowledge`
+        replaces it. `agent` must be READY.
+        """
+        email = get_user_email(ctx)
+        req = authz.room_request(app, email)
+        session = app.state.session_factory()
+        try:
+            response = await _off_loop(knowledge_endpoint, name=agent, request=req, session=session)
+        finally:
+            session.close()
+        body = _room_route_result(response, agent)
+        sizes = {file["name"]: len(file["content"].encode()) for file in body["files"]}
+        if filename is None:
+            body = ANSWERS["kobo_list_knowledge"].of(body)
+        else:
+            body = {**body, "files": [file for file in body["files"] if file["name"] == filename]}
+            if not body["files"]:
+                raise ToolError(f"no such knowledge file: {filename!r}")
+        files = [{**file, "content_bytes": sizes[file["name"]]} for file in body["files"]]
+        return {"agent": agent, **body, "files": files}
 
     def _refuse_agent_route(response) -> None:
         """Turn one agent-scoped route's non-2xx into the ToolError this

@@ -15,14 +15,20 @@ as a tool (`kobo_api/mcp/offer.py`).
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.context import RequestContext
 from mcp.types import ListToolsResult
 
+from kobo_api import main, self_hosted
+from kobo_api.clients import Clients
+from kobo_api.config import Config
+from kobo_api.knowledge import KnowledgeFile
 from kobo_api.main import create_app
 from kobo_api.mcp import coverage, offer, rate_limit
 from kobo_api.mcp.coverage import (
@@ -35,7 +41,9 @@ from kobo_api.mcp.coverage import (
 from kobo_api.mcp.offer import FIRST_CLASS, Kind
 from kobo_api.mcp.tools import write
 from kobo_api.mcp.tools.read import ANSWERS, Answer
-from kobo_api.models import A2AInvite
+from kobo_api.models import A2AInvite, Agent, AgentStatus
+from tests.conftest import PERSONAS_BUCKET
+from tests.fakes import FakeGitHub, FakeKubectl, FakeModelsGateway
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
@@ -66,6 +74,8 @@ BEFORE = {
 DESTRUCTIVE = {
     "kobo_add_agent_tool", "kobo_archive_persona", "kobo_decide_learning", "kobo_decide_learnings_bulk",
     "kobo_restart_agent", "kobo_set_agent_env", "kobo_set_agent_secrets", "kobo_set_agent_skills",
+    "kobo_decline_invite", "kobo_delete_knowledge", "kobo_remove_access", "kobo_remove_agent_owner",
+    "kobo_remove_agent_tool", "kobo_remove_memory_file", "kobo_revoke_invite", "kobo_save_knowledge",
 }
 
 
@@ -95,6 +105,7 @@ def room(session_factory, config):
 
 
 OPS = "ops@example.com"
+OWNER = "owner@example.com"  # owns `asker` in the tests that say so, and is not an operator
 MEMBER = "member@example.com"  # in the group `asker` is filed under, and not its owner
 STRANGER = "someone@example.com"
 
@@ -112,6 +123,20 @@ ASKED: dict[str, tuple[dict, dict]] = {
     "kobo_list_learnings": ({"agent": "asker"}, {}),
     "kobo_list_models": ({}, {}),
     "kobo_get_guardrails": ({"agent": "asker"}, {}),
+    "kobo_list_agent_owners": ({"agent": "asker"}, {}),
+    "kobo_agent_spend": ({"agent": "asker"}, {}),
+    "kobo_get_long_task_limit": ({"agent": "asker"}, {}),
+    "kobo_get_build_log": ({"agent": "asker"}, {}),
+    "kobo_list_groups": ({}, {}),
+    "kobo_get_setup": ({}, {}),
+    "kobo_find_local_models": ({}, {}),
+    "kobo_list_colleagues": ({"agent": "asker"}, {}),
+    "kobo_list_requestable_agents": ({"agent": "asker"}, {}),
+    "kobo_list_knowledge": ({"agent": "asker"}, {}),
+    "kobo_list_memory_files": ({"agent": "asker"}, {}),
+    "kobo_list_agent_tools": ({"agent": "asker"}, {}),
+    "kobo_get_persona": ({"persona_id": "helpful-generalist"}, {}),
+    "kobo_list_archived_personas": ({}, {}),
 }
 
 
@@ -122,7 +147,7 @@ def _ctx(email: str) -> Context:
         request_id="test", meta=None, session=None, lifespan_context=None, request=SimpleNamespace(user=user)))
 
 
-def _call(mcp, tool: str, email: str, **arguments):
+def _call(mcp, tool: str, email: str, /, **arguments):  # an operation may take an `email` of its own
     """Run `tool` as `email` the way an assistant reaches it: a tool of its own, or an
     operation through the general tool for its kind."""
     return asyncio.run(coverage.call(mcp, tool, arguments, _ctx(email)))
@@ -234,9 +259,13 @@ def test_the_tool_list_has_not_grown_unlooked_at(room):
     )
 
 
-def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room):
+def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room, fake_storage, monkeypatch):
     """Wire shape: a field added to a page's route reaches an assistant, or is left out by name."""
     app = a2a_room.client.app
+    # The room holds a persona catalog, and `asker` one knowledge file, so every read has a row to answer.
+    app.state.clients.storage = fake_storage
+    app.state.config = app.state.config.model_copy(update={"personas_bucket": PERSONAS_BUCKET})
+    monkeypatch.setattr(main, "read_knowledge", lambda github, repo: [KnowledgeFile("house-style.md", "Be brief.")])
     mcp = coverage.tool_server(app)
     calls = coverage.tool_routes(app, mcp)
     one_route_reads = {
@@ -258,7 +287,8 @@ def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room):
     for tool, answer in answers.items():
         assert answer.route in calls[tool], f"{tool} does not call {answer.route}"
         arguments, query = ASKED[tool]
-        page = a2a_room.client.get(answer.route[1].format(name="asker"), params=query, headers=a2a_room.headers)
+        path = answer.route[1].format_map({"name": "asker", **arguments})
+        page = a2a_room.client.get(path, params=query, headers=a2a_room.headers)
         assert page.status_code == 200, f"{tool}: {page.text}"
         route_part, tool_part = page.json(), _call(mcp, tool, OPS, **arguments)
         if answer.rows:
@@ -401,6 +431,14 @@ SAME: dict[str, dict] = {
     "kobo_decide_learning": {"agent": "asker", "learning_id": 1, "action": "deny"},
     "kobo_decide_learnings_bulk": {"agent": "asker", "ids": [1], "action": "deny"},
     "kobo_archive_persona": {"persona_id": "no-such-persona"},
+    "kobo_remove_agent_owner": {"agent": "asker", "email": "friend@example.com"},
+    "kobo_decline_invite": {"invite_id": 1},
+    "kobo_revoke_invite": {"invite_id": 1},
+    "kobo_save_knowledge": {"agent": "asker", "filename": "house-style.md", "content": "Be brief."},
+    "kobo_delete_knowledge": {"agent": "asker", "filename": "house-style.md"},
+    "kobo_remove_memory_file": {"agent": "asker", "filename": "handbook.md"},
+    "kobo_remove_agent_tool": {"agent": "asker", "filename": "greeter.py"},
+    "kobo_remove_access": {"agent": "asker", "grant_id": 1},
 }
 
 
@@ -424,3 +462,152 @@ def test_an_operation_answers_and_refuses_through_its_general_tool_as_it_did_as_
     assert {(Kind.READ, "answered"), (Kind.READ, "refused"), (Kind.CHANGE, "refused"),
             (Kind.DESTRUCTIVE, "refused")} <= came_to
 
+
+
+NOT_YOURS = "Only this agent's owner or a room operator can change it."
+NOT_FOUND = "agent not found"
+SETUP_IS_AN_ADMINS = "setting up the room is for the room's admins"
+A_SHARED_PERSONA = "only the person who made a shared persona, or a room operator, can edit it"
+# A persona the room takes: enough said about what it does, and three rules.
+NIGHT_EDITOR = {
+    "who_they_are": "an editor who works nights",
+    "what_they_do": "Reads what the team wrote that day, tightens it and hands back the shorter text with a note. " * 4,
+    "rules": ["Always say what changed.", "Never change a number.", "Never drop a name."],
+}
+
+# One or two operations from each part of a page that an assistant reaches by name, with what
+# each of three people gets: the agent's owner, a member of its group who does not own it, and
+# a person who cannot see it. A sentence is a refusal. An object is an answer, held to these fields.
+PAGE_ACTIONS: list[tuple[str, dict, object, object, object]] = [
+    # Owners, in the agent's header.
+    ("kobo_add_agent_owner", {"agent": "asker", "email": "friend@example.com", "role": "manage"},
+     {"agent": "asker", "email": "friend@example.com", "role": "manage", "added_by": OWNER}, NOT_YOURS, NOT_FOUND),
+    ("kobo_list_agent_owners", {"agent": "asker"},
+     {"grants": [{"email": "friend@example.com", "role": "manage", "added_by": OWNER}]}, NOT_YOURS, NOT_FOUND),
+    ("kobo_remove_agent_owner", {"agent": "asker", "email": "friend@example.com"},
+     {"agent": "asker", "removed": True}, NOT_YOURS, NOT_FOUND),
+    # Groups: the create form's menu, the same for everyone here.
+    ("kobo_list_groups", {}, *[{"groups": [{"name": "shared", "kind": "shared", "member": True, "deployable": True}]}] * 3),
+    # Colleagues.
+    ("kobo_list_colleagues", {"agent": "asker"}, {"agent": "asker", "pairs": []}, {"agent": "asker", "pairs": []},
+     NOT_FOUND),
+    ("kobo_list_requestable_agents", {"agent": "asker"}, {"paired_group": "growth", "already": []}, NOT_YOURS, NOT_FOUND),
+    # Knowledge files. A file that is not there is said after the owner is let through.
+    ("kobo_list_knowledge", {"agent": "asker"}, {"agent": "asker", "files": []}, {"agent": "asker", "files": []},
+     NOT_FOUND),
+    ("kobo_delete_knowledge", {"agent": "asker", "filename": "house-style.md"},
+     "no such knowledge file: 'house-style.md'", NOT_YOURS, NOT_FOUND),
+    # Model use and the long task setting.
+    ("kobo_agent_spend", {"agent": "asker"}, {"measured": False, "days": 30}, {"measured": False, "days": 30}, NOT_FOUND),
+    ("kobo_set_long_task_limit", {"agent": "asker", "custom": True, "percent": 50},
+     {"agent": "asker", "custom": True, "percent": 50, "room": 65, "restarting": False}, NOT_YOURS, NOT_FOUND),
+    # The build log, and Retry. Retry tells nobody but the owner that the agent is there.
+    ("kobo_get_build_log", {"agent": "asker"},
+     {"agent": "asker", "run": {"id": 1, "status": "completed", "conclusion": "success", "head_sha": ""},
+      "log": "fake log"}, NOT_YOURS, NOT_FOUND),
+    ("kobo_retry_agent", {"agent": "broken"}, {"agent": "broken", "name": "broken", "status": "pending"},
+     NOT_FOUND, NOT_FOUND),
+    # Tool files.
+    ("kobo_remove_agent_tool", {"agent": "asker", "filename": "greeter.py"},
+     "no such tooling file: 'greeter.py'", NOT_YOURS, NOT_FOUND),
+    # Personas: the catalog is the room's to read, and a shared persona is its maker's to rewrite.
+    ("kobo_get_persona", {"persona_id": "night-editor"}, *[{"id": "night-editor", "team": "shared", "editable": True}] * 3),
+    ("kobo_edit_persona", {"persona_id": "night-editor", **NIGHT_EDITOR},
+     {"id": "night-editor"}, A_SHARED_PERSONA, A_SHARED_PERSONA),
+    # First-run setup: anyone may ask where it stands, and its steps are a room admin's.
+    ("kobo_get_setup", {}, *[{"needed": False, "admin": False, "held": []}] * 3),
+    ("kobo_find_local_models", {}, *[SETUP_IS_AN_ADMINS] * 3),
+    # Access: giving a permission back.
+    ("kobo_remove_access", {"agent": "asker", "grant_id": 7}, {"agent": "asker", "revoked": 7}, NOT_YOURS, NOT_FOUND),
+]
+
+
+def test_a_page_action_run_by_name_answers_the_people_its_page_answers(a2a_room, fake_storage):
+    """Gate: an operation written from a page's route lets through whom the page lets through.
+    The owner gets the answer, a member of the group who does not own the agent is told it is
+    the owner's to change, and to a person who cannot see the agent it is not there."""
+    app = a2a_room.client.app
+    app.state.clients.groups = SimpleNamespace(groups_for=lambda email: ["growth"] if email == MEMBER else [])
+    app.state.clients.storage = fake_storage
+    app.state.config = app.state.config.model_copy(update={"personas_bucket": PERSONAS_BUCKET})
+    app.state.role = "api"  # a retry is left for the worker, so no build starts here
+    with a2a_room.session_factory() as s:
+        s.query(Agent).filter_by(name="asker").one().created_by = OWNER
+        s.add(Agent(name="broken", persona="helpful-generalist", model_id="vertex_ai/claude-sonnet-4-5",
+                    status=AgentStatus.FAILED, error="boom", repo_full_name="example-org/agent-broken",
+                    group_name="growth", created_by=OWNER))
+        s.commit()
+    a2a_room.bab._grants[7] = {"id": 7, "agent": "asker", "integration": "datadog", "permission": "monitors_read",
+                               "state": "active"}
+    mcp = coverage.tool_server(app)
+    operations = offer.operations_of(mcp)
+    _call(mcp, "kobo_create_persona", OWNER, name="night-editor", **NIGHT_EDITOR)
+
+    def held(outcome: tuple[str, object], expected: object) -> bool:
+        if isinstance(expected, str):
+            return outcome == ("refused", expected)
+        return outcome[0] == "answered" and expected.items() <= outcome[1].items()
+
+    assert {operations.get(name).area for name, *_ in PAGE_ACTIONS} == {
+        "agents", "room", "colleagues", "memory", "tooling", "personas", "access"}
+    for name, arguments, owner, member, stranger in PAGE_ACTIONS:
+        assert not operations.get(name).first_class, name
+        # The two who may be refused ask first, so the owner's change is the only one made.
+        for email, expected in ((STRANGER, stranger), (MEMBER, member), (OWNER, owner)):
+            rate_limit.reset()
+            outcome = _outcome(_call, mcp, name, email, **arguments)
+            assert held(outcome, expected), (name, email, outcome)
+    assert _call(mcp, "kobo_find_local_models", OPS) == {"found": []}
+
+
+def test_setup_and_the_build_log_answer_with_no_key_in_them(session_factory, tmp_path, monkeypatch):
+    """Secret safety: the operations that sit beside a secret never answer with one. Setup takes
+    a key and answers with what it found and what it offered, and a refusal names the host
+    alone. The build log is the route's, with what a step printed cut out."""
+    from tests.test_wire_clients import SelfHostedServer
+
+    key = "sk-" + "k3y" * 12  # the shape of a model key, made here
+    server = SelfHostedServer(alive={"house-model"}, listed=["house-model"])
+
+    def keyed(request: httpx.Request) -> httpx.Response:
+        if request.headers.get("authorization") != f"Bearer {key}" and request.headers.get("x-api-key") != key:
+            return httpx.Response(401, json={"error": {"message": "bad key"}})
+        return server.handler(request)
+
+    monkeypatch.setattr(self_hosted, "http_client", lambda: httpx.Client(transport=httpx.MockTransport(keyed)))
+    # A room with no sign-in and no model yet: whoever reaches it may set it up.
+    config = Config(workdir=tmp_path / "work", models=[], models_gateway_url="http://models-gateway.models.svc",
+                    room_namespace="kobo")
+    github = FakeGitHub()
+    clients = Clients(github=github, gojira=None, cloud=None, agent=None, kubectl=FakeKubectl(),
+                      models_gateway=FakeModelsGateway())
+    app = create_app(session_factory, config=config, clients=clients)
+    mcp = coverage.tool_server(app)
+    place = {"place": "other", "address": "http://models.example.internal"}
+
+    said = [_call(mcp, "kobo_get_setup", OPS)]
+    assert said[0]["needed"] is True and said[0]["admin"] is True
+    said.append(_outcome(_call, mcp, "kobo_find_models", OPS, **place, key="not-the-key"))
+    assert said[-1] == ("refused", "models.example.internal refused the key. Check it and try again.")
+    said.append(_call(mcp, "kobo_find_models", OPS, **place, key=key))
+    assert said[-1] == {"address": "http://models.example.internal/v1", "host": "models.example.internal",
+                        "models": ["house-model"], "suggested": "house-model"}
+    said.append(_call(mcp, "kobo_finish_setup", OPS, **place, key=key, models=["house-model"]))
+    assert (said[-1]["offered"], said[-1]["failed"]) == (["house-model"], [])
+    said.append(_call(mcp, "kobo_get_setup", OPS))
+    assert said[-1]["needed"] is False
+
+    token = "ghp_" + "AbCd" * 9  # the shape of a token a build step printed
+    with session_factory() as s:
+        s.add(Agent(name="asker", persona="helpful-generalist", model_id="house-model", status=AgentStatus.READY,
+                    repo_full_name="example-org/agent-asker"))
+        s.commit()
+    monkeypatch.setattr(github, "latest_run", lambda repo: {"id": 4, "status": "completed", "conclusion": "failure"})
+    monkeypatch.setattr(github, "run_log", lambda repo, run_id, failed_only=True: "\n".join(
+        [f"step {n}" for n in range(1, 500)] + [f"pushing with {token}", f"API_KEY={key}", "exit 1"]))
+    said.append(_call(mcp, "kobo_get_build_log", OPS, agent="asker", lines=3))
+    assert said[-1]["log"].splitlines() == [
+        "... (499 earlier lines trimmed)", "pushing with [redacted]", "API_KEY=[redacted]", "exit 1"]
+
+    everything = json.dumps(said)
+    assert key not in everything and token not in everything

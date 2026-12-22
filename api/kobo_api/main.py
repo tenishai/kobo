@@ -4575,6 +4575,20 @@ def create_app(
     # reads, so the menu and the gate cannot disagree. A directory that could
     # not answer marks no group as theirs, which is what the gate does too.
     @app.get("/api/catalog/groups")
+    @offered(
+        "kobo_list_groups",
+        "The room's groups, yours marked.",
+        area="room",
+        gate=Gate.ANYONE,
+        guide="access-and-groups",
+        description="""
+        Every group the room has, as the create form's Group menu lists them:
+        each `name`, its `kind`, whether you are a `member`, and whether you
+        may create an agent in it (`deployable`). `shared` is the group
+        everyone is in. `kobo_create_agent` and `kobo_move_agent` take a
+        group's `name`.
+        """,
+    )
     def catalog_groups(request: Request) -> dict:
         cfg: Config = app.state.config
         shown = [g for g in _room_groups(app) if not g.hidden]
@@ -4644,6 +4658,20 @@ def create_app(
         }
 
     @app.post("/api/group-requests", status_code=201)
+    @offered(
+        "kobo_request_group",
+        "Ask an admin to add a group.",
+        area="room",
+        gate=Gate.ANYONE,
+        guide="access-and-groups",
+        description="""
+        Ask a room admin to add a group that `kobo_list_groups` does not list:
+        `group_name` is the group as your directory names it, and `note` is
+        anything the admin should know. Nothing is added by asking. An admin
+        adds the group, or declines, on the admin pages. A group somebody has
+        already asked for is refused while that request is open.
+        """,
+    )
     def create_group_request(
         payload: GroupRequestCreate,
         request: Request,
@@ -4930,6 +4958,24 @@ def create_app(
         return {a[len(prefix):] for a in aliases if a.startswith(prefix)}
 
     @app.get("/api/agents/{name}/spend")
+    @offered(
+        "kobo_agent_spend",
+        "What an agent's model calls cost.",
+        area="agents",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        What `agent`'s model calls cost over the last `days` days (7, 30 or
+        90; 30 when left out), as the Harness tab's Model use panel shows it:
+        `total` (an estimated cost, calls, tokens in and out), `daily` with one
+        entry per day it made a call, and `models` with one per model it
+        called. `measured` false means the room does not count model use.
+        `counted` false means this agent's calls are not counted yet, so a zero
+        is not "no calls". `limit` is its monthly spend limit when it has one,
+        with `month_spent` and the day the count `resets`.
+        """,
+    )
     def agent_spend(
         name: str, request: Request, days: int = model_spend.DEFAULT_WINDOW, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -5185,6 +5231,24 @@ def create_app(
         return JSONResponse({"restarting": restarting})
 
     @app.get("/api/agents/{name}/context")
+    @offered(
+        "kobo_get_long_task_limit",
+        "Where an agent trims a long task.",
+        area="agents",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Where `agent` trims a long task, the Harness tab's Long tasks row:
+        `percent` is the share of its model's limit at which it drops the
+        detail of its oldest results and carries on, `custom` says whether
+        that is its own setting or the `room`'s, and `trim_at` and `stop_at`
+        are what the share and the fixed stop (`stop`, a percent) come to in
+        tokens. `lowest` and `highest` bound what a percent may be. `in_force`
+        false means the agent has not restarted with the setting yet, and
+        `off` says why an agent carries no setting at all.
+        """,
+    )
     def agent_context(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
         """The agent page's long tasks row: the percent of its model's limit
         at which this agent's long task is trimmed, its own or the room's,
@@ -5196,6 +5260,24 @@ def create_app(
         return JSONResponse(context_use.agent_view(session, agent, sizes))
 
     @app.put("/api/agents/{name}/context")
+    @offered(
+        "kobo_set_long_task_limit",
+        "Set where an agent trims a long task.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        idempotent=True,
+        description="""
+        Give `agent` its own share of its model's limit at which it trims a
+        long task (`custom` true with `percent`, between `lowest` and
+        `highest` in `kobo_get_long_task_limit`), or put it back on the room's
+        setting (`custom` false). A lower share trims sooner. `restarting`
+        true means the agent restarts once to take the change. `agent` must be
+        READY and built by the room. Answers what `kobo_get_long_task_limit`
+        answers, with `restarting`.
+        """,
+    )
     def set_agent_context(
         name: str, payload: AgentContextUse, request: Request, background_tasks: BackgroundTasks,
         session: Session = Depends(get_session),  # noqa: B008
@@ -5509,6 +5591,24 @@ def create_app(
         return JSONResponse(out, status_code=201)
 
     @app.delete("/api/agents/{name}/access/grants/{grant_id}")
+    @offered(
+        "kobo_remove_access",
+        "Take back a permission an agent holds.",
+        area="access",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Take back one permission `agent` holds: `grant_id` is the `id` of an
+        entry under `grants` in `kobo_get_agent_access`. The agent stops being
+        given it at once; a session it already has open runs out within the
+        hour. Giving a permission up needs no review, but getting it back
+        does (`kobo_request_access`). The agent's owner, a person who manages
+        it or a room operator may; a permission to ask another agent is the
+        owner's or an operator's to take back.
+        """,
+    )
     def agent_access_revoke(
         name: str, grant_id: int, request: Request, background_tasks: BackgroundTasks,
         session: Session = Depends(get_session),  # noqa: B008
@@ -6315,6 +6415,21 @@ def create_app(
         return not app.state.config.perimeter or _is_admin(request)
 
     @app.get("/api/setup")
+    @offered(
+        "kobo_get_setup",
+        "Whether the room needs a first model.",
+        area="room",
+        gate=Gate.ANYONE,
+        description="""
+        Where a new room stands with its first model. `needed` true means the
+        room has no model to offer yet, so no agent can be created. `admin`
+        says whether you may set it up. `places` are the places the setup
+        page offers: each `id`, `label`, the `address` it is reached at, and
+        whether it takes a key (`key`). `held` names the places the room
+        already keeps a key for, so the key need not be given again; the key
+        itself is never read back.
+        """,
+    )
     def setup_state(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
         """Whether the room still needs its first model, whether this person
         may give it one, and the places the form offers."""
@@ -6331,6 +6446,19 @@ def create_app(
         })
 
     @app.get("/api/setup/local")
+    @offered(
+        "kobo_find_local_models",
+        "Find model servers beside the room.",
+        area="room",
+        gate=Gate.OPERATOR,
+        description="""
+        Look for a model server running on the machine the room runs on.
+        `found` lists each one that answered: its `id` and `label`, its
+        `address`, the `models` it serves and the one `suggested` to start on.
+        An empty list means none answered. Nothing is kept. For a room admin,
+        or anyone in a room with no sign-in.
+        """,
+    )
     def setup_look(request: Request) -> JSONResponse:
         """Look for a model server on the machine the room runs on. Nothing is kept."""
         if not _may_set_up(request):
@@ -6338,6 +6466,22 @@ def create_app(
         return JSONResponse({"found": room_setup.look(app.state.config)})
 
     @app.post("/api/setup/models")
+    @offered(
+        "kobo_find_models",
+        "The models an address serves.",
+        area="room",
+        gate=Gate.OPERATOR,
+        description="""
+        Ask `address` which models it serves, the setup page's Find models.
+        `place` is a place's `id` from `kobo_get_setup` (`other` for any other
+        address) and `key` is the key that place takes, when it takes one.
+        With no `key`, the room asks with the key it already keeps for that
+        place, if any. Answers the `address` as the room will keep it, the
+        `models` and the one `suggested`. Nothing is kept, and it runs with
+        `kobo_change` because the key is sent to the address. The key is not
+        in the answer. For a room admin, or anyone in a room with no sign-in.
+        """,
+    )
     def setup_find_models(
         payload: SetupFind, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -6352,6 +6496,22 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=422)
 
     @app.post("/api/setup")
+    @offered(
+        "kobo_finish_setup",
+        "Connect an address, offer its models.",
+        area="room",
+        gate=Gate.OPERATOR,
+        description="""
+        Give the room a model: connect `address` (with `place` and `key` as
+        in `kobo_find_models`) and offer `models`, the names to offer from
+        what `kobo_find_models` listed. Each model is sent one short test
+        first. `offered` are the ones that answered and can now be picked for
+        an agent, and `failed` the ones that did not, each with a `reason`.
+        A place connected before keeps its models and, when no `key` is given,
+        its key. The key is stored by the room and is not in the answer. For a
+        room admin, or anyone in a room with no sign-in.
+        """,
+    )
     def setup_finish(
         payload: SetupFinish, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -7191,6 +7351,19 @@ def create_app(
         return _set_archived_route(persona_id, request, session, archived=True)
 
     @app.post("/api/personas/{persona_id}/unarchive")
+    @offered(
+        "kobo_unarchive_persona",
+        "Bring an archived persona back.",
+        area="personas",
+        gate=Gate.MEMBER,
+        guide="personas",
+        description="""
+        Bring archived persona `persona_id` back into the lists and pickers.
+        `kobo_list_archived_personas` lists the ones there are. A member of
+        the team it is filed under, or a room operator, may; one filed under
+        shared is a room operator's. Answers the updated catalog entry.
+        """,
+    )
     def unarchive_persona_route(
         persona_id: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -7327,6 +7500,23 @@ def create_app(
     # cleaners and the same floor as a create (`update_persona`). An agent
     # already made keeps the persona it was made with.
     @app.put("/api/personas/{persona_id}")
+    @offered(
+        "kobo_edit_persona",
+        "Rewrite a catalog persona.",
+        area="personas",
+        gate=Gate.PERSONA_KEEPER,
+        guide="personas",
+        description="""
+        Rewrite catalog persona `persona_id`: `who_they_are` (one line, at
+        most 200 characters), `what_they_do` (the whole text) and `rules` (one
+        sentence each). All three are replaced, so read the persona first with
+        `kobo_get_persona` and `full` true, and send back what you keep. Its
+        name stays. An agent copies its persona when it is made, so this
+        reaches agents made from now on; `kobo_edit_agent_persona` changes the
+        one a running agent has. A built-in persona is not edited. Answers the
+        updated catalog entry.
+        """,
+    )
     def update_persona_route(
         persona_id: str,
         payload: UpdatePersonaRequest,
@@ -7412,6 +7602,18 @@ def create_app(
     # would need to sit AFTER this literal path, not before it, or FastAPI
     # would try to match "archived" as a {persona_id}.
     @app.get("/api/personas/archived")
+    @offered(
+        "kobo_list_archived_personas",
+        "The archived catalog personas.",
+        area="personas",
+        gate=Gate.ANYONE,
+        guide="personas",
+        description="""
+        The catalog personas that have been archived, each as
+        `kobo_list_personas` gives one, with `archived` true.
+        `kobo_unarchive_persona` brings one back.
+        """,
+    )
     def archived_personas_route() -> JSONResponse:
         # Ungated read (hardening wave review, minor 8): deliberate parity
         # with GET /api/personas/search, which is also readable by any
@@ -7454,6 +7656,21 @@ def create_app(
     # `full=true` gives the whole of what-they-do, for the edit form: a
     # form filled from the cut text would save the cut back.
     @app.get("/api/personas/{persona_id}")
+    @offered(
+        "kobo_get_persona",
+        "One catalog persona in full.",
+        area="personas",
+        gate=Gate.ANYONE,
+        guide="personas",
+        description="""
+        One catalog persona: its `name`, `team`, `tags`, `who_they_are`,
+        `what_they_do`, `rules`, who made it and when, and whether it is
+        `builtin`. `what_they_do` is cut to its opening unless `full` is true
+        (`truncated` says when it was cut); ask with `full` true before
+        `kobo_edit_persona`. `editable` says whether the persona can be edited
+        at all, not whether you may. An archived persona is not read here.
+        """,
+    )
     def get_persona_route(persona_id: str, full: bool = False) -> JSONResponse:
         cfg: Config = app.state.config
         clients = app.state.clients
@@ -9041,6 +9258,21 @@ def create_app(
         return JSONResponse({"reply": reply})
 
     @app.post("/api/agents/{name}/retry", status_code=202)
+    @offered(
+        "kobo_retry_agent",
+        "Retry a failed or waiting build.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="the-agent-page",
+        description="""
+        Press Retry on `agent`: its failed step runs again and the checklist
+        carries on from there. For an agent that is waiting (on a setup pull
+        request, for one) it looks again now. Only an agent whose `status` in
+        `kobo_get_agent` is `failed` or `waiting` can be retried; `error` there
+        and `kobo_get_build_log` say what went wrong. Answers the status the
+        agent moved to. Watch the checklist with `kobo_get_agent`.
+        """,
+    )
     def retry_agent(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
         agent = _visible_agent_or_404(session, request, name)
         if isinstance(agent, JSONResponse):
@@ -9638,6 +9870,25 @@ def create_app(
         )
 
     @app.put("/api/agents/{name}/knowledge/{filename}")
+    @offered(
+        "kobo_save_knowledge",
+        "Add or rewrite a knowledge file.",
+        area="memory",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Save the knowledge file `filename` on `agent` with `content`, the
+        whole text. `filename` is lowercase letters, digits and hyphens,
+        starting with a letter and ending in `.md`, and `content` is at most
+        65,536 bytes. A file of that name is replaced whole, which is why
+        this runs with `kobo_change_destructive`: read it first with
+        `kobo_list_knowledge`. `mode` `instant` means the agent has it now;
+        `archive` (with `sha`) means it arrives with the agent's next update.
+        `agent` must be READY and built by the room.
+        """,
+    )
     def save_knowledge(
         name: str,
         filename: str,
@@ -9697,6 +9948,22 @@ def create_app(
         return JSONResponse({"sha": sha, "mode": "archive"})
 
     @app.delete("/api/agents/{name}/knowledge/{filename}")
+    @offered(
+        "kobo_delete_knowledge",
+        "Remove one knowledge file.",
+        area="memory",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Remove the knowledge file `filename` from `agent`.
+        `kobo_list_knowledge` lists the files it has. `mode` `instant` means
+        it is gone from the agent now; `archive` (with `sha`) means it goes
+        with the agent's next update. `agent` must be READY and built by the
+        room.
+        """,
+    )
     def delete_knowledge(
         name: str,
         filename: str,
@@ -10274,6 +10541,20 @@ def create_app(
     # the live image every time, nothing here to keep in sync.
 
     @app.get("/api/agents/{name}/intake")
+    @offered(
+        "kobo_list_memory_files",
+        "Files given to an agent to learn from.",
+        area="memory",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The files given to `agent` to learn from, under Memory on its Harness
+        tab: each `name`, its size (`content_bytes`) and `status`, which is
+        `pending` until the agent has read it and `ingested` after. The agent
+        reads each file once and keeps what it learned.
+        """,
+    )
     def list_intake_route(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -10312,6 +10593,23 @@ def create_app(
         return JSONResponse({"files": files})
 
     @app.post("/api/agents/{name}/intake")
+    @offered(
+        "kobo_add_memory_file",
+        "Give an agent a file to learn from.",
+        area="memory",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Give `agent` a file to learn from: `filename` (lowercase letters,
+        digits and hyphens, ending in `.md`) and `content`, text of at most
+        262,144 bytes. The agent reads it once and keeps what it learned,
+        and what it learned stays when the file is removed. `mode` `instant`
+        means it has read it now; `archive` (with `sha`) means it reads it at
+        its next update. For a short note use `kobo_teach`. `agent` must be
+        READY and built by the room.
+        """,
+    )
     def upload_intake(
         name: str,
         payload: IntakeUploadPayload,
@@ -10413,6 +10711,21 @@ def create_app(
         return JSONResponse({"sha": sha, "mode": "archive"})
 
     @app.delete("/api/agents/{name}/intake/{filename}")
+    @offered(
+        "kobo_remove_memory_file",
+        "Remove a file an agent learned from.",
+        area="memory",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Remove `filename` from the files given to `agent` to learn from
+        (`kobo_list_memory_files`). Only the file goes: what the agent already
+        learned from it is kept, as `note` says. `agent` must be READY and
+        built by the room.
+        """,
+    )
     def delete_intake(
         name: str,
         filename: str,
@@ -10957,6 +11270,22 @@ def create_app(
             )
 
     @app.get("/api/agents/{name}/tooling")
+    @offered(
+        "kobo_list_agent_tools",
+        "The tool files an agent carries.",
+        area="tooling",
+        gate=Gate.SEES_AGENT,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The tool files `agent` carries, each a check that runs on every task:
+        its `name`, size (`content_bytes`), whether it has reached the running
+        agent (`delivered`), its `status`, and whether you may remove it
+        (`can_remove`). `enforcement` says whether the agent reports that it
+        runs its checks (`attested`) and whether one failed to load, so the
+        agent is refusing tasks (`locked`, with `locked_file`).
+        """,
+    )
     def list_tooling_route(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -11212,6 +11541,22 @@ def create_app(
         return JSONResponse(result)
 
     @app.delete("/api/agents/{name}/tooling/{filename}")
+    @offered(
+        "kobo_remove_agent_tool",
+        "Take a tool file off an agent.",
+        area="tooling",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Take the tool file `filename` off `agent`, so the check it holds stops
+        running once the agent has restarted. `kobo_list_agent_tools` lists
+        the files and says which you may remove (`can_remove`): a check the
+        room gives every agent is a room operator's to remove. `agent` must
+        be READY and built by the room.
+        """,
+    )
     def delete_tooling(
         name: str,
         filename: str,
@@ -15387,6 +15732,21 @@ def create_app(
         )
 
     @app.get("/api/agents/{name}/pairs")
+    @offered(
+        "kobo_list_colleagues",
+        "The agents an agent may talk to.",
+        area="colleagues",
+        gate=Gate.SEES_AGENT,
+        guide="agents-talking-to-agents",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The agents `agent` may talk to now and share a thread with, among the
+        agents you can see: each `name`, its `group`, and `via`, which is
+        `group` (the same group, automatic), `invite` (an accepted invite) or
+        `grant` (approved in Review). Invites still waiting are `invites` in
+        `kobo_get_agent`.
+        """,
+    )
     def list_pairs(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -15440,6 +15800,22 @@ def create_app(
         return JSONResponse({"pairs": pairs})
 
     @app.get("/api/agents/{name}/requestable")
+    @offered(
+        "kobo_list_requestable_agents",
+        "The agents an agent could ask for.",
+        area="colleagues",
+        gate=Gate.MANAGER,
+        guide="agents-talking-to-agents",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The agents in other groups that `agent` could ask for with
+        `kobo_request_colleague`: `requestable`, each with its `name`, `group`,
+        `team`, `capability` and `purpose_tags`. `already` lists the ones it
+        has asked or is paired with, each with a `status`; `not_ready` the
+        ones that cannot be asked yet; and `paired_group` is the group whose
+        agents it talks to without asking.
+        """,
+    )
     def list_requestable_agents(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -15578,6 +15954,21 @@ def create_app(
         )
 
     @app.post("/api/invites/{invite_id}/decline")
+    @offered(
+        "kobo_decline_invite",
+        "Decline a colleague invite.",
+        area="colleagues",
+        gate=Gate.OWNER,
+        kind=Kind.DESTRUCTIVE,
+        guide="agents-talking-to-agents",
+        description="""
+        Decline the colleague invite `invite_id`, one waiting on an agent you
+        own (`invites.incoming` in `kobo_get_agent` lists them with their
+        ids). A declined invite is closed: the other agent's owner has to ask
+        again. Only the owner of the agent that was asked, or a room operator,
+        may. Answers the invite.
+        """,
+    )
     def decline_invite(
         invite_id: int, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -15586,6 +15977,21 @@ def create_app(
         )
 
     @app.delete("/api/invites/{invite_id}")
+    @offered(
+        "kobo_revoke_invite",
+        "Withdraw or end a colleague invite.",
+        area="colleagues",
+        gate=Gate.OWNER,
+        kind=Kind.DESTRUCTIVE,
+        guide="agents-talking-to-agents",
+        description="""
+        Walk away from the colleague invite `invite_id`, from either side:
+        withdraw one that is still pending, or end one that was accepted, and
+        then the two agents stop talking to each other at once. The owner of
+        either agent, or a room operator, may. `invites` in `kobo_get_agent`
+        lists an agent's invites with their ids. Answers the invite.
+        """,
+    )
     def revoke_invite(
         invite_id: int, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -16038,6 +16444,21 @@ def create_app(
         return {"email": grant.email, "role": grant.role, "added_by": grant.added_by}
 
     @app.get("/api/agents/{name}/grants")
+    @offered(
+        "kobo_list_agent_owners",
+        "Who an agent is shared with.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        The people `agent` is shared with one by one, as **Owners** on its page
+        lists them: each `email`, its `role` (`view` sees the agent and chats
+        with it, `manage` also changes it) and who added it (`added_by`). The
+        agent's own owner is `owner` in `kobo_get_agent` and is not in this
+        list, and neither are the members of its group.
+        """,
+    )
     def list_grants(
         name: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
@@ -16060,6 +16481,24 @@ def create_app(
         return "manage" if role == "manage" else "see"
 
     @app.post("/api/agents/{name}/grants", status_code=201)
+    @offered(
+        "kobo_add_agent_owner",
+        "Share an agent with a person.",
+        area="agents",
+        gate=Gate.OWNER,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        idempotent=True,
+        description="""
+        Share `agent` with the person at `email`. `role` is `view` (the
+        default: they see the agent and chat with it) or `manage` (they also
+        change its skills, rules, secrets, Slack and permission requests; they
+        cannot destroy it or change who it is shared with). Sending an address
+        that is already on the list with the other role changes the role. Only
+        the agent's owner or a room operator may; a person who manages the
+        agent may not. Answers the entry as `kobo_list_agent_owners` lists it.
+        """,
+    )
     def add_grant(
         name: str,
         payload: GrantCreateRequest,
@@ -16118,6 +16557,20 @@ def create_app(
         return JSONResponse(_grant_body(grant), status_code=201)
 
     @app.delete("/api/agents/{name}/grants/{email}")
+    @offered(
+        "kobo_remove_agent_owner",
+        "Stop sharing an agent with a person.",
+        area="agents",
+        gate=Gate.OWNER,
+        kind=Kind.DESTRUCTIVE,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Take `email` off the people `agent` is shared with. Unless they are in
+        the agent's group they stop seeing it at once. Only the agent's owner
+        or a room operator may. `kobo_list_agent_owners` lists who is there.
+        """,
+    )
     def remove_grant(
         name: str,
         email: str,

@@ -53,12 +53,21 @@ Look around:
 - **agent activity**: what the agent did outside the room this week, each tool call and each credential it borrowed.
 - **feed**: an agent's colleague conversations.
 - **list agent secrets**: secret names only, never values, plus plain variables.
+- **list agent owners**, **list groups**: who an agent is shared with under **Owners**, and the room's groups with the ones you are in.
+- **agent spend**, **get long task limit**: the Harness tab's **Model use** panel and **Long tasks** row.
+- **get build log**: the end of the latest build's log, as the **Build log** button shows it, with keys and tokens cut out. It answers the last 100 lines unless you ask for more.
+- **list knowledge**, **list memory files**, **list agent tools**: what the agent knows from the start, the files it was given to learn from, and the tool files it carries. **list knowledge** names the files; ask for one by name to read its text.
+- **list colleagues**, **list requestable agents**: the agents it may talk to now, and the ones in other groups it could ask for.
+- **get persona**, **list archived personas**: one catalog persona in full, and the ones that were archived.
 
 Create and shape an agent:
 - **create agent**: persona, group, name, tags, skills, model. Same rules as the form, same checklist on the agent's page.
 - **set agent persona**, **set agent skills**, **add agent tool**: change what the agent is and does. **get agent persona** reads the persona it runs, and **edit agent persona** rewrites that copy in place, as **Edit persona** does.
 - **get guardrails**, **set guardrails**: the rules the agent follows on every task, each with where it came from. Set sends the whole list back with your change, so read it first; the agent follows the new list from its next task.
-- **create persona**, **move persona**, **archive persona**: the persona builder and the Manage row from chat.
+- **create persona**, **move persona**, **archive persona**: the persona builder and the Manage row from chat. **edit persona** rewrites a catalog persona, as **Edit** on the full persona does, and **unarchive persona** brings an archived one back.
+- **save knowledge**, **delete knowledge**, **add memory file**, **remove memory file**: the files under **Harness, Memory**. Saving a knowledge file replaces one of the same name, so your assistant asks first.
+- **remove agent tool**: take a tool file off the agent.
+- **set long task limit**: give the agent its own share on the **Long tasks** row, or put it back on the room's.
 - **set agent model**: move a running agent onto another model from the room's list. The agent restarts on it.
 - **set colleague mode**: `default`, `roster-only` or `none`, the Harness tab's **Asks other agents** choice.
 - **set agent memory**: the Harness tab's **Memory** switch, on or off. **get agent** shows where it stands.
@@ -74,13 +83,19 @@ Run it:
 - **wire slack**: the older way, for a room that does not make Slack apps. Paste the tokens for an app you created from the manifest.
 - **chat**, **teach**: talk to the agent and file a note. When the agent stops to ask you a question, your assistant puts it to you and sends your answer back with the conversation so far, so the agent knows what it is an answer to.
 - **list learnings**, **decide learning**, **decide learnings bulk**: the Learnings section from chat.
-- **request colleague**, **accept invite**: ask for an agent to work with one in another group. Where the room reviews access, the request waits for a reviewer in Admin, under Review. Otherwise the other agent's owner accepts it, and **get agent** lists the invites waiting on an agent you manage.
+- **retry agent**: the **Retry** button, for an agent whose build failed or is waiting. **get agent** shows the checklist as it carries on.
+- **add agent owner**, **remove agent owner**: the **Owners** list. Add a person with **Can see** or **Can manage**, or take their access back. Only the agent's owner or an operator changes the list.
+- **request colleague**, **accept invite**: ask for an agent to work with one in another group. Where the room reviews access, the request waits for a reviewer in Admin, under Review. Otherwise the other agent's owner accepts it, and **get agent** lists the invites waiting on an agent you manage. **decline invite** turns one down, and **revoke invite** withdraws one you sent or ends one that was accepted.
 
 Give it access:
 - **set agent repositories**: which GitHub repositories the agent may work with. One taken out stops at once. One added to a set the agent already uses waits for a reviewer.
 - **request access**: ask for a permission on something the room is connected to. Where a connection offers full read access, or one area of it, your assistant asks for that by name in place of the permissions it includes. Nothing is granted by asking; a reviewer decides in Admin, under Review.
+- **remove access**: give back a permission the agent holds. It needs no review, and the agent stops being given it at once.
+- **request group**: ask a room admin to add a group the room does not list yet.
 
 Operators only: **move agent** between groups. An agent's owner or an operator can **set runtime image**.
+
+A new room's first model can be set up from a conversation too. **get setup** says whether the room still needs one. A room admin, or the person a room with no sign-in belongs to, then uses **find local models** or **find models** to see what an address serves, and **finish setup** to connect it and offer the models chosen. A key you give is kept by the room and is never read back.
 
 An agent that runs its team's own code can be read, moved, given access and given a Slack app like any other. Its variables are an operator's to change here, and its persona and skills live in its own repository.
 

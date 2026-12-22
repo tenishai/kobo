@@ -32,11 +32,13 @@ from __future__ import annotations
 
 import enum
 import inspect
+import logging
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any
 
+from fastapi import BackgroundTasks
 from fastapi.responses import Response
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -123,9 +125,9 @@ class Refusal(enum.Enum):
 # The areas an operation is filed under, in the order they are listed, each
 # with the line `kobo_operations` gives for it.
 AREAS: dict[str, str] = {
-    "room": "The room itself: its guide, who you are in it, the models it offers.",
-    "agents": "Agents: list them, read one, create one, talk to it, move, restart and re-point it.",
-    "memory": "What an agent remembers: teaching it, memory in conversation, the learnings it proposes.",
+    "room": "The room itself: its guide, who you are in it, its groups, its models, its first setup.",
+    "agents": "Agents: list, read, create, talk to, share, move, restart, retry a build, see model use.",
+    "memory": "What an agent knows and remembers: teaching it, its knowledge files, its learnings.",
     "personas": "Personas: the catalog, and the persona an agent runs.",
     "guardrails": "The rules an agent follows on every task.",
     "skills": "Skills: the catalog, and the skills an agent carries.",
@@ -166,6 +168,8 @@ DETAIL_MAX = 8
 
 _AGENT_PATH = "/api/agents/{name}"
 _OFFER_MARK = "__kobo_offer__"
+
+log = logging.getLogger(__name__)
 
 
 class OfferError(Exception):
@@ -623,8 +627,10 @@ def _from_route(app: Any, route: Any, offer: Offer) -> Callable[..., Any]:
     request is one made for the caller (`authz.room_request`), the session
     is one of the room's own, and the route function is called directly, off
     the event loop, the way every tool in `kobo_api.mcp.tools` calls its
-    route. A parameter the room cannot fill that way is refused here, when
-    the server is built: such a route is offered as a function instead.
+    route. A route that leaves work for after its answer (`BackgroundTasks`)
+    has that work run once it has answered, as FastAPI runs it for a page.
+    A parameter the room cannot fill that way is refused here, when the
+    server is built: such a route is offered as a function instead.
     """
     from kobo_api.main import get_session
     from kobo_api.mcp.tools.write import (
@@ -654,7 +660,6 @@ def _from_route(app: Any, route: Any, offer: Offer) -> Callable[..., Any]:
         *([reading.body_params[0]] if reading.body_params and not _is_model(reading.body_params[0]) else []),
     ]
     extras = [
-        reading.background_tasks_param_name,
         reading.response_param_name,
         reading.websocket_param_name,
         reading.http_connection_param_name,
@@ -704,11 +709,22 @@ def _from_route(app: Any, route: Any, offer: Offer) -> Callable[..., Any]:
                 raise ToolError(_bad_request(exc)) from exc
         if reading.request_param_name:
             call[reading.request_param_name] = authz.room_request(app, email)
+        after = BackgroundTasks() if reading.background_tasks_param_name else None
+        if after is not None:
+            call[reading.background_tasks_param_name] = after
         session = app.state.session_factory()
         try:
             if session_param:
                 call[session_param] = session
             answer = await _off_loop(endpoint, **call)
+            if after is not None:
+                # The route has answered and its change is made. What it left
+                # for afterwards failing is logged, as it is for a page, and
+                # the answer stands.
+                try:
+                    await after()
+                except Exception:
+                    log.exception("%s: the work its route left for after the answer failed", offer.name)
         finally:
             session.close()
         if not isinstance(answer, Response):
