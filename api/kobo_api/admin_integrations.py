@@ -99,6 +99,15 @@ both levels, for "read and write"). Nothing is leased and no target is
 written: the token is one shared credential, and its admin role in Okta is
 the outer wall of what any agent can do with it.
 
+Fastly (`fastly_token`) is served by the permission service alone, from tools
+of its own: the room checks the API token with Fastly
+(`GET /current_customer`), stores it in the secrets service, and hands it to
+the permission service, which keeps it and makes every call with it. Fastly's
+API is at one address for every account, so the connection has no host.
+Nothing is synced to a gateway and no target is written by the connect: the
+target is the one the service's card asks for (`_reconcile_service_targets`).
+It needs the permission service, at a version that knows Fastly.
+
 A room that names a second tool gateway (`kobo_api.gateway_pair`) serves from
 it every MCP server the permission service carries: the service adds the
 connection's credential to each call, so that gateway holds none.
@@ -112,8 +121,8 @@ back, so a connection made before that is handed over when it is saved again.
 
 A room that names only that second gateway (`gateway_credentials_on` is
 false) has nothing to serve a connection whose credential only the first
-gateway reads: another vendor's plain token, a key pair, an Azure app
-registration (`gateway_holds`). A connect of one is refused before anything
+gateway reads: a plain token for a vendor the room has no kind of its own
+for, a key pair, an Azure app registration (`gateway_holds`). A connect of one is refused before anything
 is stored, with what to do in its place, and the Integrations page is told
 not to offer them.
 
@@ -296,6 +305,9 @@ AUTH_KINDS = {
     # Okta (2026-11-16): an API token and the organization's domain. The gateway's own
     # `okta` handler reads the pair from a Secret; no vendor MCP server, nothing leased.
     "okta_token": "an Okta API token and the organization's domain, read by the gateway's own Okta tools",
+    # Fastly (2026-12-22): an API token and nothing else. The permission service keeps it and
+    # serves Fastly from tools of its own; no vendor MCP server, nothing leased to a gateway.
+    "fastly_token": "a Fastly API token, kept by the permission service and used by its own Fastly tools",
     # Google Workspace (2026-12-11): nothing to type. The permission service leases each agent
     # a token for the agent's own Google address, and the gateway's own tools call Google with
     # it, so what an agent opens is what people share with that address.
@@ -439,8 +451,19 @@ _OKTA_DOMAIN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\.(?:okta|oktapreview|okta-e
 GWORKSPACE_AUTH = "google_workspace"
 GWORKSPACE_VENDOR = "gworkspace"
 GWORKSPACE_PATTERN_KEY = "address_pattern"
-# Kinds the gateway serves from a handler built into it: no target to write or remove.
-HANDLER_AUTHS = frozenset({OKTA_AUTH, GWORKSPACE_AUTH})
+# Fastly: the kind, the vendor (also the row id) and the one address its API has for every
+# account, which is where the connect check goes and nowhere else.
+FASTLY_AUTH = "fastly_token"
+FASTLY_VENDOR = "fastly"
+FASTLY_API = "https://api.fastly.com"
+# Kinds served from tools and not from a target of the connection's own: a handler built
+# into the first gateway, or a toolset the permission service serves, whose target follows
+# the service's card. A connect writes no target for one and a disconnect removes none.
+HANDLER_AUTHS = frozenset({OKTA_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH})
+# Kinds whose stored credential no gateway reads: the permission service is handed it and
+# makes every call. Nothing of theirs is synced to a gateway's namespace, so nothing is
+# unsynced either.
+SERVICE_ONLY_AUTHS = frozenset({FASTLY_AUTH})
 # Kinds whose credential the permission service keeps for itself and hands out as a lease
 # (2026-12-02): the target is `<id>-mcp`, which the gateway leases by its name, each call
 # carries the lease's `TOKEN`, and the catalog fetch asks the service for one too
@@ -560,7 +583,9 @@ def gateway_holds(vendor: str, auth: str) -> bool:
     first tool gateway reads, from the copy the secrets service syncs to it:
     a vendor's plain token, a named key pair, an Azure app registration.
     Atlassian's token is not one: the permission service keeps a service
-    account's key (`_keep_credential`)."""
+    account's key (`_keep_credential`). Nor is a vendor with a kind of its own
+    that the permission service serves (Okta, Fastly): only the plain `token`
+    kind is, whatever vendor it names."""
     return auth in ("api_keys", "azure_federated") or (auth == "token" and vendor != ATLASSIAN_VENDOR)
 
 
@@ -577,9 +602,9 @@ def gateway_credentials_on(config: Config) -> bool:
 
 
 # What a connect of a `gateway_holds` kind is told in a room where nothing could serve it.
-NOTHING_SERVES = ("This room's tool gateway reaches a vendor through the permission service, which keeps no credential "
-                  "of this kind, so no agent could use the connection. Connect {name}'s MCP server by its address "
-                  "instead: choose MCP server under Add integration.")
+NOTHING_SERVES = ("This room cannot serve a connection of this kind yet, so no agent could use {name} through it and "
+                  "nothing was saved. If {name} has an MCP server, it can be connected as one: choose MCP server under "
+                  "Add integration.")
 
 
 def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> None:
@@ -662,6 +687,8 @@ def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> 
                                  "(okta.com, oktapreview.com or okta-emea.com; not the -admin address, not a custom domain)")
         if not secrets.get(SECRET_KEY, "").strip():
             raise ConnectRefused("Okta needs an API token, made in its admin console under Security, API, Tokens")
+    if auth == FASTLY_AUTH and not secrets.get(SECRET_KEY, "").strip():
+        raise ConnectRefused("Fastly needs an API token, made in Fastly under Account, API tokens")
     if auth == MCP_SERVER_AUTH:
         sign_in = mcp_sign_in(identity)
         if sign_in not in bab_mod.MCP_SIGN_INS:
@@ -1106,6 +1133,28 @@ def probe_okta(name: str, domain: str, token: str) -> None:
 
 
 _okta_probe = probe_okta
+
+
+def probe_fastly(name: str, token: str) -> None:
+    """Ask Fastly which account the token belongs to, the way the permission
+    service's tools will send it: in the `Fastly-Key` header, to Fastly's one
+    API address. Anything but 200 refuses the connect with one sentence; a
+    redirect is never followed, so the token goes to that address and nowhere
+    else. The token is never logged."""
+    try:
+        resp = httpx.get(f"{FASTLY_API}/current_customer", timeout=BASIC_PROBE_TIMEOUT_S,
+                         headers={"Fastly-Key": token, "Accept": "application/json"}, follow_redirects=False)
+    except httpx.HTTPError as exc:
+        raise ConnectRefused(f"{name} could not be reached from the room "
+                             f"({exc.__class__.__name__}); nothing was connected") from exc
+    if resp.status_code in (401, 403):
+        raise ConnectRefused(f"{name} did not accept the API token (HTTP {resp.status_code}); check it is active and "
+                             "has the global:read scope; nothing was connected")
+    if resp.status_code != 200:
+        raise ConnectRefused(f"{name} answered HTTP {resp.status_code} to a read of the account; nothing was connected")
+
+
+_fastly_probe = probe_fastly
 
 
 def datadog_target_spec(row: AdminIntegration) -> dict[str, Any]:
@@ -2981,6 +3030,74 @@ def _connect_okta(
     return row
 
 
+def _connect_fastly(
+    session: Session, clients: Clients | None, config: Config, bab, *, name: str, base_access: str, trust: str,
+    actor: str, secrets: dict[str, str],
+) -> AdminIntegration:
+    """Fastly: check the token with Fastly, store it, and hand it to the
+    permission service, which keeps it and serves Fastly's tools itself. One
+    row, id `fastly`. Fastly's API is at one address for every account, so
+    the connection carries no host, and no gateway reads the stored token, so
+    nothing is synced to one. A token Fastly refuses is stored nowhere."""
+    if bab is None:
+        raise ConnectRefused("Fastly needs the permission service, which decides what each agent may do there; turn Access on first")
+    sero = clients.sero if clients is not None else None
+    if sero is None or not config.sero_url:
+        raise ConnectRefused("the Secrets add-on is off, so the room has nowhere to hold the credential; turn it on first")
+    held = session.get(AdminIntegration, FASTLY_VENDOR)
+    if held is not None and (held.spec or {}).get("auth") != FASTLY_AUTH:
+        # A row of the plain token kind has a gateway target and a synced copy of its own,
+        # which only its Remove takes back.
+        raise ConnectRefused(f"{held.name} is connected here the way an earlier version did it; remove that "
+                             "connection first, then add Fastly again")
+    _service_knows(bab, FASTLY_VENDOR, "a Fastly API token", actor)
+    token = secrets[SECRET_KEY].strip()
+    _fastly_probe(name, token)
+    spec: dict[str, Any] = {
+        "address": "",
+        "trust": trust if trust in ("trusted", "untrusted") else "untrusted",
+        "auth": FASTLY_AUTH,
+        "identity": {},
+        "secret_keys": [SECRET_KEY],
+    }
+    row = admin_store.put_integration(session, vendor=FASTLY_VENDOR, name=name, base_access=base_access, spec=spec,
+                                      credential_ref=None, actor=actor)
+    path = credential_path(row.id)
+    try:
+        sero.put_secret(actor, path, {SECRET_KEY: token})
+        row.credential_ref = path
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED, detail=f"the secrets add-on refused: {exc}")
+        return row
+    detail = f"{name} accepted the API token; credential stored"
+    # "Agents may read and write" lifts the ceiling to the one level that changes something,
+    # a purge; the token's own scope at Fastly is the outer wall either way.
+    writes = base_access == "write"
+    try:
+        ceiling = bab_mod.all_permissions(bab, FASTLY_VENDOR, actor) if writes else bab_mod.read_permissions(bab, FASTLY_VENDOR, actor)
+        for_service = {"name": name}
+        bab.put_integration(row.id, FASTLY_VENDOR, for_service, ceiling, actor)
+        # The service makes every call with the token, so it is handed it here: on the first
+        # connect and on every connect after it, which is this same path.
+        kept = _keep_credential(bab, row.id, FASTLY_VENDOR, for_service, ceiling, actor, {"token": token},
+                                what="the API token")
+    except ClientError as exc:
+        admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
+                                          detail=f"{detail}; the permission service refused: {exc}")
+        return row
+    if not kept:
+        # Only the service's own tools reach Fastly: a service that took no token serves nothing.
+        admin_store.set_integration_state(
+            session, row.id, state=admin_store.STATE_FAILED,
+            detail=f"{detail}; the permission service did not take the API token, so no agent can use the connection: "
+                   "it needs a newer version first")
+        return row
+    detail += ("; connected in the permission service, agents may ask to read services, TLS, statistics and the account"
+               + (" and to purge by surrogate key" if writes else "")) + kept
+    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail=detail)
+    return row
+
+
 def server_id(name: str) -> str:
     """The id an MCP server's connection goes by, from the name the admin gave it."""
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]", "-", name.strip().lower())).strip("-")
@@ -3302,6 +3419,9 @@ def _connect(
     if auth == OKTA_AUTH:
         return _connect_okta(session, clients, config, bab, name=name, base_access=base_access, trust=trust,
                              actor=actor, identity=identity, secrets=secrets)
+    if auth == FASTLY_AUTH:
+        return _connect_fastly(session, clients, config, bab, name=name, base_access=base_access, trust=trust,
+                               actor=actor, secrets=secrets)
     if auth == GWORKSPACE_AUTH:
         return _connect_gworkspace(session, bab, name=name, base_access=base_access, actor=actor)
     if auth == MCP_SERVER_AUTH:
@@ -3389,7 +3509,7 @@ def _keep_credential(bab, integration_id: str, vendor: str, spec: dict[str, Any]
     and say so for the row's detail (`what` names it there): an Atlassian
     connection's email and API token (`{"email", "token"}`, which the service
     sends as Basic) or its service account's key (`{"token"}` alone, sent as
-    a Bearer), or Okta's API token. The service needs it to make the
+    a Bearer), or Okta's or Fastly's API token. The service needs it to make the
     connection's calls itself: carried for a second gateway
     (`carried_target`) or as tools it serves. The first gateway reads its own
     copy from the secrets service as before, so a room that runs both serves
@@ -3873,7 +3993,7 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
         sero = clients.sero if clients is not None else None
         if sero is not None and row.credential_ref:
             try:
-                if config.gateway_namespace:
+                if config.gateway_namespace and auth not in SERVICE_ONLY_AUTHS:
                     sero.unsync(actor, ROOM_APP, config.gateway_namespace, secret_name(integration_id))
                 sero.delete_secret(actor, row.credential_ref)
                 outcome["secret"] = "removed"
@@ -3881,7 +4001,8 @@ def disconnect(session: Session, clients: Clients | None, config: Config, *, int
                 outcome["secret"] = f"left: {exc}"
     # The gateway's target goes the way it came: off the admin plane, or by pull request.
     # A kind the gateway serves from its own handler never had a target: its tools stop
-    # answering when the Secret above is gone.
+    # answering when the Secret above is gone. A toolset the permission service serves has
+    # the card's target, which the next reconcile pass takes away with the card.
     nothing_there = room_only or auth in HANDLER_AUTHS
     outcome["gateway"] = "nothing to remove" if nothing_there else _remove_from_gateway(clients, config, row, actor=actor)
     if auth in LEASED_AUTHS:

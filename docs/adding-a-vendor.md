@@ -94,6 +94,17 @@ Okta has no hosted MCP server the room would trust with a shared admin token and
 
 One organization per room today. A second one (a sandbox beside production) is a second named row, a second mounted Secret and an `org` argument on the handler's tools; none of that exists yet.
 
+## A vendor the permission service serves itself, with one token (Fastly, 2026-12-22)
+
+Fastly needs no MCP server and no handler in a gateway: the permission service reads its API from the catalogue and serves it as tools of its own. So gate 5 is the service's toolset, and the room writes nothing vendor-specific for the lanes.
+
+- **Gate 1**: the catalogue rows are the permission service's: a level over five reads and one permission that purges by surrogate key (tier `mutate`). Vendor kind `service`. The room reads them from the service and names none of them.
+- **Gate 2**: no minter. The service keeps the connection's one token and uses it in its own tools alone.
+- **Gate 4**: auth kind `fastly_token`, `_connect_fastly`, row id `fastly`. The form takes the API token and nothing else: Fastly's API is at one address for every account. `probe_fastly` reads the account with the token (`GET https://api.fastly.com/current_customer`, header `Fastly-Key`, redirects never followed) and anything but 200 refuses the connect before anything is stored. The token goes to the secrets service and is handed to the permission service (`_keep_credential`); it is synced to no gateway (`SERVICE_ONLY_AUTHS`). The ceiling is the vendor's read permissions, or all of them for "read and write". It needs the permission service at a version whose catalogue has the vendor (0.4.51 or later; `_service_knows` refuses an older one up front), with `fastly` named in its `BAB_TOOLS`.
+- **Gate 5**: the service lists a card for the toolset once it keeps the token. The room's next pass over its connections puts a target of that name at the service's own address (`_reconcile_service_targets`), and takes it away when the card goes. `live_target_spec` answers None for the kind, and a disconnect has no target of the connection's to take off (`HANDLER_AUTHS`).
+- **Gate 6**: derived from the card, as for Okta: every tool behind `fastly:read`, the one that changes something behind `fastly:write` and opened by the purge permission alone.
+- **Gate 3, vendor side**: the token's scope at Fastly is the outer wall for every agent. A token made with `global:read` changes nothing whatever is granted; a room that lets agents purge adds the purge scope and no other.
+
 ## A server the room only holds a token for (any MCP server, Amplitude; 2026-12-02)
 
 Two connections take a third branch of gates 2 and 5: the gateway reaches an MCP server somebody else runs, and the credential is kept by the permission service rather than in a Secret the gateway mounts. Both need the permission service; with it off the catalogue does not offer them, and a service too old to list the vendor refuses the connect up front.

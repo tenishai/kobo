@@ -17,6 +17,9 @@
 // serves its models through the model gateway. Nothing is leased.
 // Okta (2026-11-16) is an API token and the organization's domain; the gateway serves it
 // from tools of its own (no vendor MCP server), all agents sharing the one token.
+// Fastly (2026-12-22) is an API token and nothing else: the permission service keeps it and
+// serves Fastly from tools of its own (no vendor MCP server), all agents sharing the one
+// token. It needs the permission service, so it is not offered with the service off.
 // An MCP server (2026-12-02) is any server named by its HTTPS address: a named owner, its
 // own audit log, one row per server, and one of three ways the room signs in (kobo#616,
 // `MCP_SIGN_INS`): the app behind it issues each agent a short token, trusting the room's
@@ -24,7 +27,7 @@
 // service account, read-only, one connection per data region (kobo#610). Both need the permission service, which keeps the credential
 // and leases it, so neither is offered with the service off.
 // A vendor not on this list is still connectable as "Other" with a token.
-export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
+export type AuthKind = "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
 
 export type CatalogField = {
   key: string;
@@ -111,7 +114,9 @@ export const AMPLITUDE_AUTH = "amplitude_service_account";
 /** Kinds whose credential the permission service keeps and leases: offered only with it on. */
 /** Google Workspace: nothing to type; each agent uses its own Google address. */
 export const GWORKSPACE_AUTH = "google_workspace";
-export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH]);
+/** Fastly: one API token, kept by the permission service and used by its own tools. */
+export const FASTLY_AUTH = "fastly_token";
+export const ACCESS_ONLY = new Set<string>([MCP_SERVER_AUTH, AMPLITUDE_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH]);
 
 export const CATALOG: CatalogEntry[] = [
   {
@@ -182,7 +187,11 @@ export const CATALOG: CatalogEntry[] = [
       { key: "CLIENT_SECRET", label: "Service account client secret", secret: true },
     ],
   },
-  { id: "fastly", name: "Fastly", summary: "Services, configs and purges.", auth: "token", fields: TOKEN },
+  {
+    id: "fastly", name: "Fastly", summary: "Services, TLS, traffic and purges by surrogate key.", auth: "fastly_token",
+    fields: TOKEN,
+    note: "Make the token in Fastly under Account, API tokens, signed in as a dedicated account rather than a person, with the read-only scope global:read. Add the purge scope, purge_select, only if agents may purge. A token can do whatever its scopes allow, and every agent shares the one token, so leave every other scope off. The room checks the token with Fastly before it saves.",
+  },
   {
     id: "okta", name: "Okta", summary: "People, groups and app assignments.", auth: "okta_token",
     fields: [
@@ -242,7 +251,8 @@ export const DATADOG_GATEWAY: CatalogEntry = {
 
 /** A kind whose credential only a tool gateway holds itself: a vendor's plain token, a key
  * pair, an Azure app registration. Atlassian's token is not one: the permission service
- * keeps a service account's key as it keeps a user's email and token. */
+ * keeps a service account's key as it keeps a user's email and token. Nor is a vendor with
+ * a kind of its own that the permission service serves (Okta, Fastly). */
 export function gatewayHolds(c: CatalogEntry): boolean {
   return c.auth === "api_keys" || c.auth === "azure_federated" || (c.auth === "token" && c.id !== "atlassian");
 }
