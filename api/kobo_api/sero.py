@@ -50,7 +50,7 @@ from typing import Protocol
 
 import httpx
 
-from kobo_api.clients import VERSION_TIMEOUT_S, ClientError, read_version, version_text
+from kobo_api.clients import ClientError, read_version
 
 log = logging.getLogger(__name__)
 
@@ -561,24 +561,11 @@ class HttpxSeroClient:
             raise ClientError(f"{what}: the cluster did not release {', '.join(blocked)}")
 
     def version(self) -> str | None:
-        """`GET /version`, read as an object with a `version` or as the bare
-        word; a platform that answers neither is asked for its API
-        description (`info.version`). The workload's identity is not minted
-        for this: a version is not worth a token."""
-        try:
-            resp = self._client.get(f"{self._base_url}/version", timeout=VERSION_TIMEOUT_S)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-            # A line on a page, never a failure (the same three `_send` meets).
-            return None
-        if resp.status_code == 200:
-            try:
-                body: object = resp.json()
-            except ValueError:
-                body = resp.text
-            found = version_text(body.get("version") if isinstance(body, dict) else body)
-            if found:
-                return found
-        return read_version(self._client, f"{self._base_url}/openapi.json", "info", "version")
+        """`GET /healthz`, its `version`: where the platform states its
+        release, with no sign-in (0.1.6 and later; an older one states none
+        and reads as not reported). The workload's identity is not minted for
+        this: a version is not worth a token."""
+        return read_version(self._client, f"{self._base_url}/healthz", "version")
 
     def _post(self, route: str, body: dict, what: str) -> object | None:
         """POST `body` and hand back the decoded 2xx body (None when it is

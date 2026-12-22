@@ -6,6 +6,12 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The Secrets row on Admin > Services reads its version from the secrets service's health
+  answer.** That is where the service states its release, from 0.1.6 on. An older one states
+  none and the row reads **Not reported**, as before.
+
 ## [0.3.127] - 2026-12-22
 
 ### Added
