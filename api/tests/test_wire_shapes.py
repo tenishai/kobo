@@ -7314,13 +7314,19 @@ def test_a_service_line_says_what_the_room_knows_of_each_kind_of_connection(tmp_
     """Wire shape: the line an agent's model and its router read for a service. A vendor
     reached as two services has a line for each, a listed MCP vendor says its own summary, a
     server connected by its address its name and its first tools, a handler of a vendor the
-    room has no words for what its own card says, and a retired pattern nothing."""
+    room has no words for, or one of several handlers of one vendor, what its own card says,
+    and a retired pattern nothing."""
     _, _, session_factory, _, _ = _helper_room(tmp_path)
     cards = gateway_lane.parse_cards([
         {"name": "ledger", "card": {"description": "Invoices  and\nledger entries.", "required_scope": "ledger:read",
                                     "labels": {"vendor": "ledger"}, "tools": [{"name": "find", "permissions": ["*"]}]}},
         {"name": "github-write", "card": {"description": "github-write", "required_scope": "github:review",
                                           "labels": {"vendor": "github"}, "tools": [{"name": "comment", "permissions": ["*"]}]}},
+        {"name": "fastly", "card": {"description": "Fastly through the room's permissions.", "required_scope": "fastly:read",
+                                    "labels": {"vendor": "fastly"}, "tools": [{"name": "read", "permissions": ["*"]}]}},
+        *({"name": name, "card": {"description": said, "required_scope": "gcp:read", "labels": {"vendor": "gcp"},
+                                  "tools": [{"name": "read", "permissions": ["*"]}]}}
+          for name, said in (("gcp-logs", "Log entries of a project."), ("gcp-compute", "Virtual machines and disks."))),
     ])
     with session_factory() as session:
         for row_id, name, spec in (
@@ -7339,6 +7345,8 @@ def test_a_service_line_says_what_the_room_knows_of_each_kind_of_connection(tmp_
     assert lines["billing-mcp"] == (
         "Billing tools. An MCP server this room connects to, with tools such as list_invoices, get_invoice, refund.")
     assert lines["ledger"] == "Invoices and ledger entries."
+    assert lines["fastly"] == "Fastly. Services, TLS, traffic and purges by surrogate key."
+    assert (lines["gcp-logs"], lines["gcp-compute"]) == ("Log entries of a project.", "Virtual machines and disks.")
     assert lines["amplitude-eu-mcp"] == "Amplitude. Product analytics: charts, dashboards and queries. The EU data region."
     assert "github" not in lines and all("\n" not in line and len(line) <= 200 for line in lines.values())
 

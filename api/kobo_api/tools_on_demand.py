@@ -65,6 +65,7 @@ from __future__ import annotations
 import json
 import logging
 import tempfile
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -125,7 +126,8 @@ OFF_COMMIT = "kobo: every tool is sent with every request"
 # different work; `VENDOR_LINES` by the vendor, for every other service of
 # it. A listed MCP vendor's line is its own summary (`kobo_api.mcp_vendors`),
 # a server connected by its address is described from its row, and a handler
-# of a vendor not listed here says what its own card says (`lines`).
+# of a vendor not listed here, or one of several handlers of one vendor,
+# says what its own card says (`lines`).
 SERVICE_LINES: dict[str, str] = {
     "github-mcp": "GitHub, reading. Code, issues, pull requests and workflow runs.",
     "github-mcp-write": "GitHub, changes. Branches, commits, file edits, comments, reviews and new pull requests.",
@@ -240,11 +242,14 @@ def lines(session: Session | None, lanes: gateway_lane.Lanes) -> dict[str, str]:
     list, by service: an agent's bundle gets the lines of the services its
     own allow list names and no others (`apply`). A connected MCP server
     says what its row says; a service or a vendor the room has a line for
-    says that; any other handler says what its card says, or its vendor's
-    name alone."""
+    says that, except that one of several handlers of one vendor says what
+    its own card says, so the lines tell them apart; any other handler says
+    what its card says, or its vendor's name alone."""
     servers = {value: connection for kind, value, connection in lanes.servers if kind == "allow"}
     rows = {row.id: row for row in admin_store.list_integrations(session)} if servers and session is not None else {}
     cards = {card.name: card for card in lanes.cards}
+    # A vendor served by several handlers: its one line would not tell them apart.
+    handlers = Counter(card.vendor for card in lanes.cards if not card.own_code)
     out: dict[str, str] = {}
     for pattern, vendor in lanes.allow_vendor.items():
         service = service_of(pattern)
@@ -257,11 +262,13 @@ def lines(session: Session | None, lanes: gateway_lane.Lanes) -> dict[str, str]:
             # A second Amplitude region is a vendor of its own name (`amplitude-eu`).
             region = vendor[len(gateway_lane.AMPLITUDE_VENDOR) + 1:] if vendor.startswith(f"{gateway_lane.AMPLITUDE_VENDOR}-") else ""
             card = cards.get(service)
+            own = card.description if card is not None and card.description and card.description != service else None
             said = (
                 SERVICE_LINES.get(service)
                 or (f"{VENDOR_LINES[gateway_lane.AMPLITUDE_VENDOR]} The {region.upper()} data region." if region else None)
+                or (own if handlers[vendor] > 1 else None)
                 or VENDOR_LINES.get(vendor)
-                or (card.description if card is not None and card.description and card.description != service else None)
+                or own
                 or f"{vendor or service} tools."
             )
         out[service] = _one_line(said)
