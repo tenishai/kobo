@@ -14,12 +14,12 @@ from __future__ import annotations
 import base64
 import copy
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
 
-from kobo_api.bab import ServiceRefused
+from kobo_api.bab import KEEP, ServiceRefused
 from kobo_api.clients import (
     COMMIT_AUTHOR_EMAIL,
     BranchComparison,
@@ -2615,6 +2615,51 @@ class FakeStorage:
         return True
 
 
+# Google Workspace as a permission service with scoped changes lists it: the read level, the
+# write permission that is no longer offered, and the one write shape. Not in the default
+# catalogue: a test that connects Workspace adds it to `_catalogue`.
+SHEET_WRITE = "gworkspace_sheet_write"
+GWORKSPACE_SCOPED_CATALOGUE = {
+    "vendor": "gworkspace",
+    "groups": [{"name": "Files", "permissions": [
+        {"name": "gworkspace_files_read", "tier": "read", "label": "Read shared files", "hidden": False,
+         "description": "Read the Drive files, Docs, Sheets and Slides shared with the agent"},
+        {"name": "gworkspace_files_write", "tier": "mutate", "label": "Change shared files", "hidden": True,
+         "description": "Edit the Docs, Sheets and Slides shared with the agent as an editor"},
+        {"name": SHEET_WRITE, "tier": "mutate", "label": "Change cells in a Sheet", "hidden": False, "shape": True,
+         "description": "Write values into the cells of the Google Sheets a request names, and add rows to them"}]}],
+    "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None},
+              {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}],
+}
+# The shape as `GET /integrations/{id}/shapes` describes it. `vendor` and `rules` are the
+# fake's own: whose shape it is, and what a scope opens (`*` is a value of the first
+# listed dimension, `{text}` one of the first pattern dimension).
+SHEET_SHAPE = {
+    "vendor": "gworkspace",
+    "rules": [{"service": "sheets", "method": "PUT", "path": "spreadsheets/*/values/{text}",
+               "about": "Write values into a range of a sheet, replacing what is there."}],
+    "shape": SHEET_WRITE, "label": "Change cells in a Sheet",
+    "description": "Write values into the cells of the Google Sheets a request names, and add rows to them",
+    "say": "Change cells of {range} in {spreadsheet}",
+    "does_not_open": ["Any other spreadsheet, and any Doc, Slides file or other file.",
+                      "Deleting, renaming, moving or sharing a spreadsheet, or changing who can open it."],
+    "dimensions": [
+        {"name": "spreadsheet", "about": "The Google Sheets the agent may change, by id.", "required": True,
+         "values": "listed", "max": 3, "wildcard": "refused", "when_absent": "every spreadsheet the agent can edit",
+         "example": "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdEF"},
+        {"name": "range", "about": "The cells the agent may change, in A1 form with the sheet's name first.",
+         "required": False, "values": "pattern", "max": 5, "wildcard": "refused", "pattern": {"form": "a1"},
+         "under": "spreadsheet", "when_absent": "any sheet", "example": "Sheet1!A1:D50"}],
+    "days": {"default": None, "min": 1, "max": 365},
+}
+BUDGET_SHEET, FORECAST_SHEET = "1BudgetBudgetBudgetBudgetBudgetBudget0001", "1ForecastForecastForecastForecastForecast01"
+SPREADSHEETS = [{"value": BUDGET_SHEET, "label": "Budget 2027"}, {"value": FORECAST_SHEET, "label": "Forecast"}]
+
+
+def _listed(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
 # The permission service's Azure rows as a test wants them: a level over two reads, the shape
 # its catalogue has. Not in the default catalogue.
 AZURE_CATALOGUE = {
@@ -2727,7 +2772,19 @@ class FakeBab:
     shaped like the service's; `events` lists them and `last_call` answers the
     newest for an agent, recording who it was asked about in `last_call_asks`.
     With no such event the fake is a service from before it recorded calls:
-    `events` lists none and `last_call` is None."""
+    `events` lists none and `last_call` is None.
+
+    Scoped changes (permission service 0.4.54): `shape_book` is the write shapes it
+    knows, as `GET /integrations/{id}/shapes` describes each (`SHEET_SHAPE` by default,
+    offered on a connection of its vendor whose ceiling names it), and `scope_listing`
+    the real values of a listed dimension. `check_request` is the service's one check
+    in small: it refuses what is not a real request (a shape it does not know, a value
+    that is not listed, no reason, days outside 1 to 365) and flags and suggests for
+    the rest; `request_scoped` files what the check passes, as a request of kind
+    `scoped`; `request` refuses a shape asked for whole; `decide` approves one as a
+    grant with its scope, narrowed by `scope` (values taken away, or an open dimension
+    held) and ended by `days`. Every call is kept in `scoped_calls` as
+    `(what, actor, body)`."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2788,6 +2845,10 @@ class FakeBab:
         self._requests: dict[int, dict] = {}
         self._grants: dict[int, dict] = {}
         self._leases: list[dict] = []
+        # Scoped changes: the shapes known, the values a listed dimension has, every call made.
+        self.shape_book: dict[str, dict] = {SHEET_WRITE: copy.deepcopy(SHEET_SHAPE)}
+        self.scope_listing: dict[tuple[str, str], list[dict]] = {(SHEET_WRITE, "spreadsheet"): list(SPREADSHEETS)}
+        self.scoped_calls: list[tuple[str, str, dict]] = []
         # The ledger's events (kobo#371), as `GET /events` lists them; a test
         # appends rows shaped like the service's.
         self._events: list[dict] = []
@@ -2885,8 +2946,202 @@ class FakeBab:
         return next((x["tier"] for v in self._catalogue.values() for g in v["groups"] for x in g["permissions"]
                      if x["name"] == permission), "read")
 
+    # ---- scoped changes ---------------------------------------------------------------
+
+    def _row(self, integration):
+        row = next((i for i in self._integrations if i["integration"] == integration), None)
+        if row is None:
+            raise ServiceRefused(f"the permission service refused it: no integration {integration!r}", status=404,
+                                 said=f"no integration {integration!r}")
+        return row
+
+    @staticmethod
+    def _described(book: dict) -> dict:
+        return {k: copy.deepcopy(v) for k, v in book.items() if k not in ("vendor", "rules")}
+
+    def shapes(self, integration, actor):
+        self._guard()
+        row = self._row(integration)
+        found = [b for b in self.shape_book.values() if b["vendor"] == row["vendor"]]
+        out = []
+        for book in found:
+            why = None if book["shape"] in (row.get("ceiling") or []) else (
+                f"{integration} grants nothing to agents as it is saved: an admin saves the connection with what "
+                "agents may hold there")
+            out.append({**self._described(book), "offered": why is None, "why_not": why})
+        return {"integration": integration, "vendor": row["vendor"], "shapes": out,
+                "why_not": None if found else f"{row['vendor']} has no change that can be asked for this way yet"}
+
+    def _refuse(self, what: str, said: str, status: int = 422):
+        raise ServiceRefused(f"the permission service refused {what}: {said}", status=status, said=said)
+
+    def scope_values(self, integration, agent, shape, dimension, actor, *, within=None, search=None):
+        self._guard()
+        row = self._row(integration)
+        self.scoped_calls.append(("values", actor, {"agent": agent, "integration": integration, "shape": shape,
+                                                    "dimension": dimension, "within": within, "search": search}))
+        book = self.shape_book.get(shape)
+        what = f"the values of {dimension}"
+        if book is None or book["vendor"] != row["vendor"]:
+            self._refuse(what, f"{shape} is not offered yet: no change of that name can be asked for on {integration}")
+        d = next((x for x in book["dimensions"] if x["name"] == dimension), None)
+        if d is None:
+            self._refuse(what, f"{dimension} is not something {book['label']} is narrowed by; it takes "
+                               f"{', '.join(x['name'] for x in book['dimensions'])}")
+        if d["values"] == "pattern":
+            self._refuse(what, f"{dimension} is written, not picked from a list. {d['about']} One looks like {d['example']}")
+        values = [v for v in self.scope_listing.get((shape, dimension), [])
+                  if not search or search.lower() in v["label"].lower()]
+        return {"integration": integration, "shape": shape, "dimension": dimension, "values": values[:50],
+                "truncated": len(values) > 50}
+
+    def _checked(self, integration, shape, scope, reason, days, widened_because) -> dict:
+        """The service's one check, in small: the answer of `POST /requests/check`."""
+        row = self._row(integration)
+        out: dict = {"ok": False, "shape": shape, "problems": [], "suggestions": [], "flags": [], "said": "", "opens": [],
+                     "does_not_open": [], "days": None, "expires": None, "term": "no end date", "scope": None}
+        book = self.shape_book.get(shape)
+        if book is None or book["vendor"] != row["vendor"]:
+            out["problems"].append({"dimension": None, "sentence": (
+                f"{shape} is not offered yet: no change of that name can be asked for this way")})
+            return out
+        label = book["label"]
+        if not isinstance(scope, dict):
+            out["problems"].append({"dimension": None, "sentence": (
+                f"scope names, for each thing {label} is narrowed by, the values asked for")})
+            scope = {}
+        if not (reason or "").strip():
+            out["problems"].append({"dimension": None, "sentence": (
+                "a request says why the agent needs this, in a sentence a reviewer can read")})
+        if days is not None and not (isinstance(days, int) and not isinstance(days, bool) and 1 <= days <= 365):
+            out["problems"].append({"dimension": None, "sentence": (
+                "days is a whole number from 1 to 365, or left out for a change with no end date")})
+            days = None
+        names = [d["name"] for d in book["dimensions"]]
+        for name in scope:
+            if name not in names:
+                out["problems"].append({"dimension": name, "sentence": f"{name} is not something {label} is narrowed by"})
+        where, labels, words = {}, {}, {}
+        for d in book["dimensions"]:
+            name, given = d["name"], scope.get(d["name"])
+            values = [given] if isinstance(given, str) else [str(v) for v in given or []]
+            listing = self.scope_listing.get((shape, name), [])
+            if values in (["all"], ["*"]):
+                out["flags"].append({"dimension": name, "value": values[0], "sentence": (
+                    f"{name} was given as {values[0]}: this request is for {d['when_absent']}")})
+                values = []
+            elif not values and d["required"]:
+                out["flags"].append({"dimension": name, "sentence": f"no {name} named: this request is for {d['when_absent']}"})
+                out["suggestions"].append({"dimension": name, "sentence": f"name each {name} the agent needs, at most {d['max']}",
+                                           "values": listing[:5]})
+            elif not values:
+                out["suggestions"].append({"dimension": name, "sentence": f"{name} can make this narrower. {d['about']}"})
+            if d["values"] == "listed":
+                known = {v["value"]: v["label"] for v in listing}
+                for v in values:
+                    if v not in known:
+                        out["problems"].append({"dimension": name, "sentence": (
+                            f"{v} is not a {name} this agent's access on {integration} can change: list them and "
+                            "pick from the list")})
+                if values:
+                    labels[name] = {v: known[v] for v in values if v in known}
+            if len(values) > d["max"]:
+                out["flags"].append({"dimension": name, "sentence": (
+                    f"{len(values)} {name}s named: a request is meant to name at most {d['max']}")})
+            if values:
+                where[name] = values
+            words[name] = _listed([labels.get(name, {}).get(v, v) for v in values]) if values else d["when_absent"]
+        kept = list(out["flags"])
+        if out["flags"] and not (widened_because or "").strip():
+            out["flags"].append({"dimension": None, "sentence": "no reason given for the wider scope"})
+            out["suggestions"].append({"dimension": None, "sentence": (
+                "say in widened_because why the wider scope is needed, or make the request narrower")})
+        listed = next((d["name"] for d in book["dimensions"] if d["values"] == "listed"), None)
+        text = next((d["name"] for d in book["dimensions"] if d["values"] == "pattern"), None)
+        for rule in book["rules"]:
+            for value in where.get(listed) or ["*"]:
+                out["opens"].append({**rule, "path": rule["path"].replace("*", value),
+                                     **({"text": list(where[text])} if where.get(text) else {})})
+        out["ok"] = not out["problems"]
+        out["said"] = book["say"].format(**words)
+        out["does_not_open"] = list(book["does_not_open"])
+        out["days"] = days
+        out["term"] = f"{days} day{'' if days == 1 else 's'} from the day it is approved" if days else "no end date"
+        out["scope"] = {"v": 1, "where": where, "flags": kept, "labels": labels,
+                        "widened_because": widened_because, "days": days}
+        return out
+
+    def check_request(self, agent, integration, shape, scope, reason, actor, *, days=None, widened_because=None):
+        self._guard()
+        self.scoped_calls.append(("check", actor, {"agent": agent, "integration": integration, "shape": shape, "scope": scope,
+                                                   "reason": reason, "days": days, "widened_because": widened_because}))
+        return self._checked(integration, shape, scope, reason, days, widened_because)
+
+    @staticmethod
+    def _summary(checked: dict) -> dict:
+        """What a listing says of a scoped row besides."""
+        return {"shape": checked["shape"], "scope": checked["scope"], "said": checked["said"], "opens": checked["opens"],
+                "does_not_open": checked["does_not_open"], "flags": list(checked["scope"]["flags"]),
+                "days": checked["days"], "term": checked["term"]}
+
+    def request_scoped(self, agent, integration, shape, scope, reason, actor, *, days=None, widened_because=None):
+        self._guard()
+        self.scoped_calls.append(("request", actor, {"agent": agent, "integration": integration, "shape": shape, "scope": scope,
+                                                     "reason": reason, "days": days, "widened_because": widened_because}))
+        checked = self._checked(integration, shape, scope, reason, days, widened_because)
+        if not checked["ok"]:
+            self._refuse(f"a change for {agent}", checked["problems"][0]["sentence"])
+        rid = len(self._requests) + 1
+        row = {"id": rid, "agent": agent, "integration": integration, "permissions": [shape], "tiers": {"mutate": 1},
+               "kind": "scoped", "status": "pending", "requested_by": actor, "note": reason.strip(),
+               "created_at": "2026-10-29T12:00:00", "decided_at": None, "decided_by": None, "reason": None, "outcome": {},
+               "proposal": None, **self._summary(checked)}
+        self._requests[rid] = row
+        return copy.deepcopy(row)
+
+    def _decide_scoped(self, r: dict, scope, days, actor: str) -> dict:
+        """Approve one scoped request as filed, or narrowed: the result row."""
+        filed = copy.deepcopy(r["scope"])
+        where = dict(filed["where"])
+        if scope is not None:
+            if not isinstance(scope, dict):
+                self._refuse("the decision", "scope names, for each dimension, the values that stay")
+            for name, asked in filed["where"].items():
+                kept = [scope[name]] if isinstance(scope.get(name), str) else list(scope.get(name) or [])
+                if not kept:
+                    self._refuse("the decision", f"{name} keeps at least one of the values asked for: without it the "
+                                                 "grant would be wider than the request")
+                added = next((v for v in kept if v not in asked), None)
+                if added is not None:
+                    self._refuse("the decision", f"a reviewer removes values and adds none: {added} was not asked for as {name}")
+            where = {name: ([v] if isinstance(v, str) else list(v)) for name, v in scope.items() if v}
+        ends_in = filed.get("days") if days is KEEP else days
+        checked = self._checked(r["integration"], r["shape"], where, r["note"], ends_in,
+                                filed.get("widened_because") or "narrowed at review")
+        if not checked["ok"]:
+            self._refuse("the decision", checked["problems"][0]["sentence"])
+        checked["scope"]["widened_because"] = filed.get("widened_because")
+        expires = (datetime(2026, 10, 29, 12, 5) + timedelta(days=ends_in)).isoformat() if ends_in else None
+        term = f"{ends_in} day{'' if ends_in == 1 else 's'}, until {expires}" if ends_in else "no end date"
+        gid = len(self._grants) + 1
+        said = {**self._summary(checked), "term": term}
+        self._grants[gid] = {"id": gid, "agent": r["agent"], "integration": r["integration"], "permission": r["shape"],
+                             "tier": "mutate", "gated": False, "expires_at": expires, "granted_by": actor,
+                             "created_at": "2026-10-29T12:05:00", "request_id": r["id"], "state": "active",
+                             "kind": "scoped", **said, "reason": r["note"], "requested_by": r["requested_by"]}
+        r.update(said)
+        r["outcome"] = {r["shape"]: "granted", **({"narrowed_from": filed} if checked["scope"]["where"] != filed["where"] else {})}
+        r["status"] = "approved"
+        return {"id": r["id"], "status": "approved", "outcome": copy.deepcopy(r["outcome"]), "leases_ended": 0}
+
     def request(self, agent, integration, permissions, note, actor):
         self._guard()
+        whole = next((self.shape_book[p] for p in permissions if p in self.shape_book), None)
+        if whole is not None:
+            self._refuse(f"a request for {agent}", (
+                f"{whole['label']} is granted for a scope and never whole: ask for it with scope, naming "
+                f"{', '.join(d['name'] for d in whole['dimensions'])}; POST /requests/check says what a scope would "
+                "open before it is filed"))
         row = next((i for i in self._integrations if i["integration"] == integration), None)
         if row is not None and (row.get("spec") or {}).get("all_repositories") and any(
                 self._tier(p) != "read" for p in permissions):
@@ -2917,8 +3172,15 @@ class FakeBab:
                 and row["integration"] == f"{row['parent']}-{r['agent']}"
                 and bool((row.get("spec") or {}).get("repositories")))
 
-    def decide(self, ids, verdict, reason, actor):
+    def decide(self, ids, verdict, reason, actor, *, scope=None, days=KEEP):
         self._guard()
+        narrows = scope is not None or days is not KEEP
+        self.scoped_calls.append(("decide", actor, {"ids": list(ids), "verdict": verdict, "reason": reason,
+                                                    **({"scope": scope} if scope is not None else {}),
+                                                    **({"days": days} if days is not KEEP else {})}))
+        if narrows and (len(ids) != 1 or verdict != "approve"
+                        or (self._requests.get(ids[0]) or {}).get("kind") != "scoped"):
+            self._refuse("the decision", "scope and days are set on the approval of one scoped request: decide it by itself")
         if self.reviewers is not None and actor not in self.reviewers:
             by_room = self.room_decides and actor == "room@kobo" and verdict == "approve"
             if not (by_room and all(self._room_default(rid) for rid in ids)):
@@ -2934,6 +3196,9 @@ class FakeBab:
             if verdict == "deny":
                 r["status"] = "denied"
                 results.append({"id": rid, "status": "denied", "reason": reason})
+                continue
+            if r["kind"] == "scoped":
+                results.append(self._decide_scoped(r, scope, days, actor))
                 continue
             if r["kind"] == "repositories" and r["proposal"].get("all"):
                 row = next(i for i in self._integrations if i["integration"] == r["integration"])

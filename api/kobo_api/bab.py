@@ -55,11 +55,26 @@ long it took. Never the call's arguments or its answer."""
 
 
 class ServiceRefused(ClientError):
-    """The permission service answered with an error status; `status` is that status."""
+    """The permission service answered with an error status; `status` is that status,
+    and `said` its own sentence with nothing of the room's in front of it (None when a
+    caller raised one without it)."""
 
-    def __init__(self, message: str, *, status: int):
+    def __init__(self, message: str, *, status: int, said: str | None = None):
         super().__init__(message)
         self.status = status
+        self.said = said
+
+
+class _Keep:
+    """Nothing was said: what the service already holds stands."""
+
+    def __repr__(self) -> str:
+        return "KEEP"
+
+
+KEEP = _Keep()
+"""`decide(days=KEEP)`: the reviewer said nothing of the term, so the request's own
+stands. None is not that: it clears the end a request asked for."""
 
 
 def _external_id(token: str, subject: str) -> str:
@@ -78,7 +93,15 @@ class BabClient(Protocol):
     def put_topology(self, agents: list[dict], actor: str) -> dict: ...
     def request(self, agent: str, integration: str, permissions: list[str], note: str | None, actor: str) -> dict: ...
     def requests(self, status: str, agent: str | None, actor: str) -> list[dict]: ...
-    def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str) -> list[dict]: ...
+    def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str, *, scope: dict | None = None,
+               days: object = KEEP) -> list[dict]: ...
+    def shapes(self, integration: str, actor: str) -> dict: ...
+    def scope_values(self, integration: str, agent: str, shape: str, dimension: str, actor: str, *,
+                     within: str | None = None, search: str | None = None) -> dict: ...
+    def check_request(self, agent: str, integration: str, shape: str, scope: object, reason: str | None, actor: str, *,
+                      days: int | None = None, widened_because: str | None = None) -> dict: ...
+    def request_scoped(self, agent: str, integration: str, shape: str, scope: object, reason: str | None, actor: str, *,
+                       days: int | None = None, widened_because: str | None = None) -> dict: ...
     def grants(self, agent: str, actor: str) -> list[dict]: ...
     def revoke(self, grant_id: int, actor: str, on_behalf_of: str | None = None) -> dict: ...
     def leases(self, agent: str, since: datetime | None, actor: str) -> list[dict]: ...
@@ -151,6 +174,7 @@ def mcp_connection(*, name: str, address: str, owner: str, sign_in: str = MCP_SI
 
 
 DISCOVER_TIMEOUT_S = 120.0  # an organization of a few dozen accounts, probed eight at a time
+SCOPE_TIMEOUT_S = 45.0  # a scoped check reads each named value at the vendor before it answers
 
 
 class HttpxBabClient:
@@ -171,7 +195,8 @@ class HttpxBabClient:
         except httpx.HTTPError as exc:
             raise ClientError(f"the permission service is unreachable: {exc.__class__.__name__}") from exc
         if resp.status_code >= 400:
-            raise ServiceRefused(f"the permission service refused {what}: {_detail(resp)}", status=resp.status_code)
+            said = _detail(resp)
+            raise ServiceRefused(f"the permission service refused {what}: {said}", status=resp.status_code, said=said)
         try:
             body = resp.json()
         except ValueError as exc:
@@ -223,9 +248,61 @@ class HttpxBabClient:
             params["agent"] = agent
         return self._call("GET", "/requests", actor, params=params, what="the requests").get("requests", [])
 
-    def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str) -> list[dict]:
-        body = {"ids": ids, "verdict": verdict, "reason": reason}
+    def decide(self, ids: list[int], verdict: str, reason: str | None, actor: str, *, scope: dict | None = None,
+               days: object = KEEP) -> list[dict]:
+        """Approve or deny. The approval of ONE scoped request may narrow it (permission
+        service 0.4.54): `scope` is the request's own with values taken away, or with
+        values for a dimension it left open, and `days` sets the grant's end (None
+        clears the one asked for; `KEEP`, the default, sends nothing and the request's
+        own stands). Neither key is sent unless it was given, so a service from before
+        scoped requests is called exactly as it was."""
+        body: dict = {"ids": ids, "verdict": verdict, "reason": reason}
+        if scope is not None:
+            body["scope"] = scope
+        if days is not KEEP:
+            body["days"] = days
         return self._call("POST", "/requests/decide", actor, json=body, what="the decision").get("results", [])
+
+    # ---- scoped changes (permission service 0.4.54): a change asked for one scope ----
+    # A write shape is a permission above read that is never granted whole. A request
+    # names the shape and, for each of its dimensions, the values the change is for;
+    # a person approves it. The service checks nothing about who owns an agent: the
+    # room's routes do, before any of these is called.
+
+    def shapes(self, integration: str, actor: str) -> dict:
+        """`GET /integrations/{id}/shapes`: the changes a connection can take, as
+        `{integration, vendor, shapes: [{shape, label, description, say, does_not_open,
+        dimensions, days, offered, why_not}], why_not}`."""
+        return self._call("GET", f"/integrations/{integration}/shapes", actor, what=f"the changes {integration} takes")
+
+    def scope_values(self, integration: str, agent: str, shape: str, dimension: str, actor: str, *,
+                     within: str | None = None, search: str | None = None) -> dict:
+        """`POST /integrations/{id}/scope-values`: up to 50 real values of one dimension,
+        read with the connection's own access for `agent`: `{values: [{value, label}],
+        truncated}`. 422 for a shape, a dimension or a search it does not take, 409 where
+        the connection cannot be read for the agent, 502 when the vendor refused."""
+        body = {"agent": agent, "shape": shape, "dimension": dimension, "within": within, "search": search}
+        return self._call("POST", f"/integrations/{integration}/scope-values", actor, json=body,
+                          what=f"the values of {dimension}", timeout=SCOPE_TIMEOUT_S)
+
+    def check_request(self, agent: str, integration: str, shape: str, scope: object, reason: str | None, actor: str, *,
+                      days: int | None = None, widened_because: str | None = None) -> dict:
+        """`POST /requests/check`: what a scoped request would be, and nothing written:
+        `{ok, shape, problems, suggestions, flags, said, opens, does_not_open, days,
+        expires, term, scope}`."""
+        body = {"agent": agent, "integration": integration, "shape": shape, "scope": scope, "reason": reason,
+                "days": days, "widened_because": widened_because}
+        return self._call("POST", "/requests/check", actor, json=body, what=f"the check of a change for {agent}",
+                          timeout=SCOPE_TIMEOUT_S)
+
+    def request_scoped(self, agent: str, integration: str, shape: str, scope: object, reason: str | None, actor: str, *,
+                       days: int | None = None, widened_because: str | None = None) -> dict:
+        """`POST /requests` with a scope: the request row (kind `scoped`) with `shape`,
+        `scope`, `said`, `opens`, `does_not_open`, `flags`, `days` and `term`. What is
+        not a real request is 422 with the first problem's sentence."""
+        body = {"agent": agent, "integration": integration, "permissions": [shape], "scope": scope, "reason": reason,
+                "days": days, "widened_because": widened_because}
+        return self._call("POST", "/requests", actor, json=body, what=f"a change for {agent}", timeout=SCOPE_TIMEOUT_S)
 
     def grants(self, agent: str, actor: str) -> list[dict]:
         return self._call("GET", f"/agents/{agent}/grants", actor, what=f"{agent}'s grants").get("grants", [])
@@ -814,7 +891,8 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
     `read.other` are read rows outside that choice: a read permission no level covers, or
     every read row of a vendor with no `all` level. `read.individual` are the permissions no
     longer offered (`hidden`) that the agent still holds. `write` is one row per mutate or
-    destroy permission; no level ever includes one.
+    destroy permission; no level ever includes one. A write shape (`shape: true` in the
+    catalogue) is in neither block: it is asked for with a scope and is never a row to tick.
 
     Every row carries `name`, `label`, `description`, `tier`, `status` (one of the `STATUS_*`
     values above, the first that applies in that order), `grant_id` and `expires_at` when
@@ -824,8 +902,11 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
     which keeps the searchable list. What a level includes is the permission service's to
     say (`covers`); nothing here grants or widens anything."""
     every = [p for g in vendor.get("groups", []) for p in g.get("permissions", [])]
-    hidden = [p for p in every if p.get("hidden")]
-    shown = [p for p in every if not p.get("hidden")]
+    # A permission no longer offered that changes things is not a read row: a grant of
+    # one is listed with the connection's approved changes (`scoped_changes`).
+    hidden = [p for p in every if p.get("hidden") and p.get("tier") == READ_TIER]
+    # A write shape is asked for with a scope, through an assistant, and never ticked.
+    shown = [p for p in every if not p.get("hidden") and not p.get("shape")]
     full = next((p for p in shown if p.get("level") == LEVEL_ALL), None)
     areas = [p for p in shown if p.get("level") == LEVEL_AREA]
     plain = [p for p in shown if p.get("level") not in (LEVEL_ALL, LEVEL_AREA)]
@@ -899,21 +980,93 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
     }
 
 
+SCOPED_KIND = "scoped"
+"""A request, and a grant, for a write shape with the scope it is for."""
+NO_END = "no end date"
+BEFORE_SCOPED = "Approved before scoped changes"
+
+
+def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> dict:
+    """The changes one connection carries for the agent, as the Access tab and an assistant
+    read them: `{"approved_changes": [...], "pending_changes": [...]}`.
+
+    An approved change is a scoped grant: `said` is the permission service's own line for
+    what it opens, `approved_by` and `approved_at` who approved it and when, `term` how long
+    it lasts in the service's words with `days` and `expires_at` beside it, `flags` what its
+    reviewer was shown as wider than suggested, and `grant_id` what Revoke takes. A grant of a
+    permission that changes things and is no longer offered (`hidden`, above the read tier)
+    is listed too, as `legacy`: it was approved whole before changes were scoped, it is
+    never widened, and it runs to its own end. A pending change is a scoped request that
+    waits for a reviewer. Nothing here grants anything."""
+    here = account["id"]
+    by_name = {p["name"]: p for g in vendor.get("groups", []) for p in g.get("permissions", [])}
+    approved, waiting = [], []
+    for g in grants:
+        if g.get("integration") != here or g.get("state", "active") == "expired":
+            continue
+        row = by_name.get(g.get("permission")) or {}
+        named = row.get("label") or g.get("permission")
+        if g.get("kind") == SCOPED_KIND:
+            approved.append({
+                "grant_id": g.get("id"), "said": g.get("said") or named, "shape": g.get("shape") or g.get("permission"),
+                "approved_by": g.get("granted_by"), "approved_at": g.get("created_at"), "term": g.get("term") or NO_END,
+                "days": g.get("days"), "expires_at": g.get("expires_at"), "flags": list(g.get("flags") or []),
+                "requested_by": g.get("requested_by"), "reason": g.get("reason"), "request_id": g.get("request_id"),
+                "legacy": False})
+        elif row.get("hidden") and row.get("tier") != READ_TIER:
+            ends = g.get("expires_at")
+            approved.append({
+                "grant_id": g.get("id"), "said": f"{BEFORE_SCOPED}: {named}", "shape": None,
+                "permission": g.get("permission"), "approved_by": g.get("granted_by"),
+                "approved_at": g.get("created_at"), "term": f"until {ends}" if ends else NO_END, "days": None,
+                "expires_at": ends, "flags": [], "requested_by": None, "reason": None,
+                "request_id": g.get("request_id"), "legacy": True})
+    for r in pending:
+        if r.get("integration") != here or r.get("kind") != SCOPED_KIND:
+            continue
+        shape = r.get("shape") or next(iter(r.get("permissions") or []), None)
+        waiting.append({
+            "request_id": r.get("id"), "said": r.get("said") or (by_name.get(shape) or {}).get("label") or shape,
+            "shape": shape, "requested_by": r.get("requested_by"), "requested_at": r.get("created_at"),
+            "term": r.get("term") or NO_END, "days": r.get("days"), "flags": list(r.get("flags") or []),
+            "reason": r.get("note")})
+    return {"approved_changes": approved, "pending_changes": waiting}
+
+
 def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[dict], *, known: bool) -> list[dict]:
-    """`vendors` with `read` and `write` (`connection_access`) on every connected account of
-    every vendor they fit, when the permission service knows levels (`known`, from
-    `levels_known` over the picker's whole answer). Unknown, or a vendor they do not fit:
-    the account is left as it was."""
-    if not known:
-        return vendors
+    """`vendors` with, on every connected account, the changes it carries (`scoped_changes`:
+    `approved_changes` and `pending_changes`, always) and `read` and `write`
+    (`connection_access`) for every vendor those two fit, when the permission service knows
+    levels (`known`, from `levels_known` over the picker's whole answer). Unknown, or a
+    vendor they do not fit: the account gets the changes alone."""
     out = []
     for v in vendors:
         accounts = []
         for a in v.get("accounts", []):
-            blocks = connection_access(v, a, grants, pending) if a.get("connected") else None
-            accounts.append({**a, **blocks} if blocks else a)
+            if not a.get("connected"):
+                accounts.append(a)
+                continue
+            blocks = connection_access(v, a, grants, pending) if known else None
+            accounts.append({**a, **(blocks or {}), **scoped_changes(v, a, grants, pending)})
         out.append({**v, "accounts": accounts})
     return out
+
+
+def write_shapes(bab: BabClient, integration: str, actor: str) -> dict[str, dict]:
+    """The write shapes of the vendor `integration` is a connection of, by name, each as its
+    catalogue row. Empty when the connection is not there, its vendor has none, or the
+    service predates them."""
+    vendor = next((i.get("vendor") for i in bab.integrations(actor) if i.get("integration") == integration), None)
+    if not vendor:
+        return {}
+    tree = bab.catalogue(vendor, actor)
+    return {p["name"]: p for g in tree.get("groups", []) for p in g.get("permissions", []) if p.get("shape")}
+
+
+def flag_words(flags: list[dict] | None) -> list[str]:
+    """Each flag as the few words in front of its sentence's colon: "no spreadsheet
+    named", "4 spreadsheets named". The whole sentence stays on the flag itself."""
+    return [str(f.get("sentence") or "").split(":", 1)[0].strip() for f in flags or [] if f.get("sentence")]
 
 
 def read_permissions(bab: BabClient, vendor: str, actor: str) -> list[str]:
@@ -1189,6 +1342,8 @@ __all__ = [
     "TOOL_CALLED",
     "BabClient",
     "HttpxBabClient",
+    "KEEP",
+    "SCOPED_KIND",
     "ServiceRefused",
     "actor_for",
     "agent_access_summary",
@@ -1205,6 +1360,8 @@ __all__ = [
     "read_permissions",
     "remove_agent",
     "remove_agent_integration",
+    "scoped_changes",
     "since_days",
     "topology_agent",
+    "write_shapes",
 ]

@@ -220,7 +220,9 @@ def access_md(agent: Agent, grants: list[dict], book: Book, revoked: list[dict[s
     for integration in sorted(held, key=lambda i: _place(book, i).lower()):
         said: list[str] = []
         for g in sorted(held[integration], key=lambda g: book.label(integration, str(g.get("permission") or "")).lower()):
-            label = book.label(integration, str(g.get("permission") or ""))
+            # A change that was approved for one scope is said in the permission service's own
+            # line, so the agent knows what it may change and not only that it may.
+            label = str(g.get("said") or "") or book.label(integration, str(g.get("permission") or ""))
             said.append(f"{label} (until {_day(g['expires_at'])})" if g.get("expires_at") else label)
         more = len(said) - PERMISSIONS_SPELLED
         shown = ", ".join(said[:PERMISSIONS_SPELLED]) + (f", and {more} more" if more > 0 else "")
