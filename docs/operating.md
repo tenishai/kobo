@@ -82,7 +82,14 @@ Slack's refresh token is single-use, so both replicas rotate against that one ob
 re-reads it before spending a refresh token and again after a failed rotation, and takes the
 other's pair when it finds one. The nightly learnings sweep is claimed by a Postgres advisory
 lock, so exactly one replica sweeps per round and the other logs that it skipped; the catalog
-rebuild takes one too.
+rebuild takes one too. So does a write to an agent's repository: two changes to one agent made
+at the same moment, from two replicas or from a replica and the worker, wait for each other
+instead of pushing over each other. That lock is held from the clone to the push on a
+connection of its own, opened for it and closed after, outside the room's connection pool, so
+count one more database connection for each agent being changed at that moment. A change
+that waits two minutes for another to finish is refused with the usual "couldn't reach your
+agent's files" answer and can be made again. On SQLite there is one process and no such lock.
+A few writes do not take it yet (`api/kobo_api/repo_lock.py` names them).
 
 **The room's key.** An agent's Slack app has three secrets the room keeps in its own database,
 because it reads them on every event Slack sends. Set `KOBO_ROOM_KEY` (at least 32 random

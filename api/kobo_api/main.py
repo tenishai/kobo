@@ -12,7 +12,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -368,7 +368,8 @@ from kobo_api.purpose_tags import (
     normalize_tags,
 )
 from kobo_api.redact import redact_secrets
-from kobo_api.repo_lock import repo_write_lock
+from kobo_api.repo_lock import RepoWriteLockError, repo_write_lock
+from kobo_api.repo_lock import configure as configure_repo_lock
 from kobo_api.repo_search import MAX_QUERY_CHARS, RepoIndex, RepoWarmer
 from kobo_api.roles import (
     ROLE_ALL,
@@ -2091,6 +2092,20 @@ SETTINGS_OF_A_CONTRACT_AGENT = (
     "this agent's model, runtime, secrets and environment are in the settings the "
     "room sent to the deploy platform; they can't be shown or changed here yet"
 )
+
+
+def _agent_write_turn(held: ExitStack, agent: Agent) -> JSONResponse | None:
+    """Take `agent`'s repository write lock (`kobo_api.repo_lock`) for as long
+    as `held` stays open. Answers None, or what the route returns in place of
+    writing when another part of the room keeps the lock past the wait: the
+    lock is taken in the route here, outside the `except ClientError` a
+    writer's own failure is answered by."""
+    try:
+        held.enter_context(repo_write_lock(agent.repo_full_name))
+    except RepoWriteLockError as exc:
+        log.warning("no turn to write agent %s's files: %s", agent.name, exc)
+        return JSONResponse({"error": AGENT_FILES_UNREADABLE}, status_code=502)
+    return None
 
 
 def _contract_without_files(agent: Agent) -> bool:
@@ -10004,7 +10019,9 @@ def create_app(
         except GuardrailsError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         content = render_file(rules)
-        with repo_write_lock(agent.repo_full_name):
+        with ExitStack() as held:
+            if (busy := _agent_write_turn(held, agent)) is not None:
+                return busy
             mode, refused = _deliver_guardrails(agent, payload.base_sha, content)
         if refused is not None:
             return refused
@@ -14119,7 +14136,9 @@ def create_app(
             return not_found
         # The read and the write hold the repository's write lock, so a swap and an
         # edit in place (`edit_agent_persona`) cannot interleave.
-        with repo_write_lock(agent.repo_full_name):
+        with ExitStack() as held:
+            if (busy := _agent_write_turn(held, agent)) is not None:
+                return busy
             # An agent whose rules live in its guardrails keeps them: the new
             # persona brings who it is and what it does, and its rules stay out of
             # persona.md so a rule is never in two places (issue #524). An agent
@@ -14294,7 +14313,9 @@ def create_app(
         if is_connected(agent):
             return JSONResponse({"error": PERSONA_OF_A_CONNECTED_AGENT}, status_code=409)
         github = app.state.clients.github
-        with repo_write_lock(agent.repo_full_name):
+        with ExitStack() as held:
+            if (busy := _agent_write_turn(held, agent)) is not None:
+                return busy
             try:
                 current = github.read_file(agent.repo_full_name, PERSONA_FILE) or ""
                 in_guardrails = _rules_live_in_guardrails(agent.repo_full_name)
@@ -17249,6 +17270,12 @@ def build_default_app() -> FastAPI:
     config.workdir.mkdir(parents=True, exist_ok=True)
     engine = make_engine(config.db_url)
     init_db(engine)
+    # One writer per agent repository across every process of the room, when
+    # the database is PostgreSQL (`kobo_api.repo_lock`): the API replicas and
+    # the worker all boot through here. Before anything below can write a
+    # repository, and never in `create_app`, so a test's app takes no lock on
+    # a database it does not have.
+    configure_repo_lock(engine)
     # The secrets the room stores sealed (a Slack app's, today). With the
     # room's key set, the plain ones from before are sealed here. Sealed ones
     # the key cannot open stop the boot: the room would start and then fail

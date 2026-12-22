@@ -51,6 +51,7 @@ from kobo_api.composer import (
 )
 from kobo_api.kinds import KIND_DIRECTORY, is_connected
 from kobo_api.models import Agent, AgentStatus
+from kobo_api.repo_lock import repo_write_lock
 
 log = logging.getLogger(__name__)
 
@@ -141,7 +142,7 @@ def commit_runtime_image(
     redeploy step for a caller to forget; landing the commit is what moves
     the running agent onto the new runtime.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         moved = update_dockerfile_runtime_image(workdir / "Dockerfile", runtime_image) is not None

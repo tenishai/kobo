@@ -6,6 +6,23 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Two changes to one agent made at the same moment wait for each other.** A room on
+  PostgreSQL runs as more than one process, and each can change an agent's files: a
+  person's save on one replica, another on the second, a pass of the worker. Two of
+  them on one agent at once now go one after the other, and both land. Before, only
+  changes made through the same process waited.
+  - A runtime move and a model change wait their turn too, with each other and with
+    every other change. They did not before, even within one process.
+  - A new picture, the colleague mode, the directory details, a knowledge file and
+    the Slack wiring do not wait yet.
+  - A change that waits two minutes for another to finish is refused with the answer
+    for files the room could not reach, and can be made again.
+  - The room opens one more database connection for each agent being changed at that
+    moment, outside its connection pool, and closes it when the change is written.
+    A room on SQLite is one process and works as before.
+
 ## [0.3.131] - 2026-12-22
 
 ### Changed

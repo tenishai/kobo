@@ -36,8 +36,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 import kobo_api.personas as personas_module
 from kobo_api import (
@@ -48,8 +49,9 @@ from kobo_api import (
     copy_db,
     db,
     model_providers,
+    repo_lock,
 )
-from kobo_api.agent_env import SECRETS_WIRING_BRANCH
+from kobo_api.agent_env import SECRETS_WIRING_BRANCH, apply_env, edit_gojira_yaml
 from kobo_api.archetypes import render_team_guide
 from kobo_api.bootstrap import _exit_code, run_bootstrap
 from kobo_api.bundle_publish import (
@@ -143,6 +145,7 @@ from kobo_api.provisioner import (
 from kobo_api.purpose_tags import encode_tags
 from kobo_api.repo_search import RepoIndex
 from kobo_api.room_services import RoomServices, slack_client
+from kobo_api.runtime import commit_runtime_image
 from kobo_api.search import (
     CATALOG_INGEST_LOCK_ID,
     CATALOG_TTL_S,
@@ -4117,6 +4120,7 @@ def test_concurrent_callers_share_one_run_and_sequential_callers_run_again():
 
 
 REPO__repo_lock = "acme/agent-x"
+REPO_LOCK_KEY = -3462415209101325101
 
 
 CONTENT = "---\nname: n\ndescription: d\n---\nBody.\n"
@@ -4125,8 +4129,8 @@ CONTENT = "---\nname: n\ndescription: d\n---\nBody.\n"
 class _OverlapCountingGitHub(FakeGitHub):
     """Counts how many writers are between clone and push at once."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
         self._guard = threading.Lock()
         self.inside = 0
         self.max_inside = 0
@@ -4157,6 +4161,196 @@ def test_writes_to_one_repo_queue_instead_of_overlapping():
 
     assert len(github.pushes) == 4
     assert github.max_inside == 1
+
+
+def test_a_runtime_move_and_a_model_change_on_one_agent_queue(tmp_path):
+    """Data integrity: A runtime move and a model change on one agent queue.
+
+    Pressed in the same second, the two used to clone the same head and the
+    second push was refused. Both ways a model changes are here: through the
+    room's model gateway, and by the agent's own environment."""
+    github = _OverlapCountingGitHub(
+        extra_clone_files={"bundle/agent.yaml": "name: agent-x\nmodel:\n  id: vertex_ai/a-model\n  max_tokens: 8192\n"}
+    )
+    config = Config(workdir=tmp_path / "work", models_gateway_url="http://models-gateway.models.svc")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        futures = [
+            pool.submit(commit_runtime_image, github, REPO__repo_lock, "reg.example/agents/runtime:v9"),
+            pool.submit(
+                model_providers.commit_gateway_model, github, None, repo=REPO__repo_lock,
+                gojira_app_id=None, agent_name="agent-x", config=config, gateway_model="some-model",
+            ),
+            pool.submit(
+                edit_gojira_yaml, github, None, repo=REPO__repo_lock, connected=False, gojira_app_id=None,
+                edit=lambda data: apply_env(data, {"SOME_SETTING": "on"}, []), message="kobo: a setting",
+            ),
+        ]
+        for future in futures:
+            future.result()
+
+    assert len(github.pushes) == 3
+    assert github.max_inside == 1
+
+
+class _LockServer:
+    """The database's side of an advisory lock, shared by the engines of two
+    stand-in processes: which keys are held, and by which connection. A key
+    another connection holds is answered as PostgreSQL answers a wait that
+    `lock_timeout` cut short."""
+
+    def __init__(self):
+        self.held: dict[int, object] = {}
+
+
+class _LockConnection:
+    def __init__(self, server: _LockServer, drops: bool):
+        self._server = server
+        self._drops = drops
+        self.statements: list[tuple[str, dict | None]] = []
+        self.options: dict = {}
+        self.closed = False
+
+    def execution_options(self, **options):
+        self.options.update(options)
+        return self
+
+    def execute(self, statement, params=None):
+        sql = str(statement)
+        self.statements.append((sql, params))
+        if "pg_advisory_lock" in sql:
+            if params["key"] in self._server.held:
+                raise OperationalError(sql, params, SimpleNamespace(pgcode="55P03"))
+            self._server.held[params["key"]] = self
+        elif "pg_advisory_unlock" in sql:
+            if self._drops:
+                # The connection is gone, and its lock went with it.
+                self._server.held.pop(params["key"], None)
+                raise OperationalError(sql, params, SimpleNamespace(pgcode=None))
+            assert self._server.held.pop(params["key"]) is self, "unlocked a lock it did not hold"
+
+    def close(self):
+        self.closed = True
+
+    def ran(self, word: str) -> list[dict | None]:
+        return [params for sql, params in self.statements if word in sql]
+
+
+class _LockEngine:
+    """One stand-in process's lock engine: a NEW connection per `connect()`,
+    as an engine with no pool gives."""
+
+    def __init__(self, server: _LockServer | None = None, *, drops: bool = False):
+        self.server = server or _LockServer()
+        self._drops = drops
+        self.connections: list[_LockConnection] = []
+
+    def connect(self):
+        connection = _LockConnection(self.server, self._drops)
+        self.connections.append(connection)
+        return connection
+
+
+def test_repo_lock_key_is_the_same_for_a_name_in_every_process():
+    """Data integrity: Repo lock key is the same for a name in every process."""
+    # Written out, not computed: a key that changed between releases would let
+    # an old replica and a new one write the same repository during a roll.
+    assert repo_lock.lock_key("acme/agent-x") == REPO_LOCK_KEY
+    assert repo_lock.lock_key("Acme/Agent-X") == REPO_LOCK_KEY
+    assert repo_lock.lock_key("acme/agent-y") != REPO_LOCK_KEY
+    assert -(2**63) <= REPO_LOCK_KEY < 2**63
+
+
+def test_write_lock_on_postgres_is_held_on_its_own_connection_for_the_block(monkeypatch):
+    """Data integrity: Write lock on postgres is held on its own connection for the block."""
+    engine = _LockEngine()
+    monkeypatch.setattr(repo_lock, "_lock_engine", engine)
+
+    with repo_lock.repo_write_lock(REPO__repo_lock):
+        (connection,) = engine.connections
+        assert engine.server.held == {REPO_LOCK_KEY: connection}
+        assert connection.closed is False and not connection.ran("pg_advisory_unlock")
+
+    # The wait is bounded before it starts, and the lock and the unlock are on
+    # the one connection, which no transaction keeps open and nothing reuses.
+    assert connection.statements[0][1] == {"wait": f"{repo_lock.LOCK_WAIT_S}s"}
+    assert connection.ran("pg_advisory_lock") == connection.ran("pg_advisory_unlock") == [{"key": REPO_LOCK_KEY}]
+    assert connection.options == {"isolation_level": "AUTOCOMMIT"}
+    assert connection.closed is True and engine.server.held == {}
+
+    # A block that raises gives the lock back too, in the database and in the process.
+    with pytest.raises(SkillsError), repo_lock.repo_write_lock(REPO__repo_lock):
+        raise SkillsError("the write failed")
+    assert engine.server.held == {} and all(c.closed for c in engine.connections)
+    assert not repo_lock._lock_for(REPO__repo_lock).locked()
+
+
+def test_write_lock_another_process_holds_is_a_client_error_when_the_wait_runs_out(monkeypatch):
+    """Data integrity: Write lock another process holds is a client error when the wait runs out."""
+    replica = _LockEngine()
+    worker = _LockEngine(replica.server)
+    monkeypatch.setattr(repo_lock, "_lock_engine", worker)
+
+    with repo_lock._database_lock(replica, REPO__repo_lock):
+        with pytest.raises(ClientError, match="still being written"), repo_lock.repo_write_lock(REPO__repo_lock):
+            raise AssertionError("wrote while another process held the lock")
+        # The one that gave up took nothing with it: not the holder's lock
+        # (it unlocked nothing), not a connection, not this process's lock.
+        (waited,) = worker.connections
+        assert not waited.ran("pg_advisory_unlock") and waited.closed is True
+        assert REPO_LOCK_KEY in replica.server.held
+        assert not repo_lock._lock_for(REPO__repo_lock).locked()
+
+    with repo_lock.repo_write_lock(REPO__repo_lock):
+        assert replica.server.held == {REPO_LOCK_KEY: worker.connections[-1]}
+
+
+def test_a_save_that_cannot_have_the_write_lock_is_answered_not_crashed(tmp_path, monkeypatch):
+    """Data integrity: A save that cannot have the write lock is answered not crashed.
+
+    The guardrails and persona routes take the lock themselves, outside the
+    `except` a writer's failure is answered by."""
+    from tests.test_wire_bundle import GUARDRAILS_REPO, _guardrails_room
+
+    client, github, cabal = _guardrails_room(tmp_path, monkeypatch)
+    replica = _LockEngine()
+    monkeypatch.setattr(repo_lock, "_lock_engine", _LockEngine(replica.server))
+
+    with repo_lock._database_lock(replica, GUARDRAILS_REPO):
+        response = client.put("/api/agents/gate/guardrails", json={"rules": [{"text": "Never guess."}]})
+
+    assert response.status_code == 502
+    assert response.json() == {"error": "couldn't reach your agent's files. Try again."}
+    assert cabal.relay_calls == [] and github.pushes == []
+
+
+def test_write_lock_whose_connection_drops_still_lets_the_block_finish(monkeypatch, caplog):
+    """Data integrity: Write lock whose connection drops still lets the block finish."""
+    engine = _LockEngine(drops=True)
+    monkeypatch.setattr(repo_lock, "_lock_engine", engine)
+
+    with caplog.at_level(logging.WARNING, logger="kobo_api.repo_lock"), repo_lock.repo_write_lock(REPO__repo_lock):
+        wrote = True
+
+    assert wrote and engine.connections[0].closed is True
+    assert not repo_lock._lock_for(REPO__repo_lock).locked()
+    assert "was not given back" in caplog.text
+
+
+def test_write_lock_asks_the_database_only_on_postgres_and_never_from_the_rooms_pool(monkeypatch, tmp_path):
+    """Data integrity: Write lock asks the database only on postgres and never from the rooms pool."""
+    monkeypatch.setattr(repo_lock, "_lock_engine", None)
+
+    repo_lock.configure(make_engine(f"sqlite:///{tmp_path}/room.db"))
+    assert repo_lock._lock_engine is None
+    with repo_lock.repo_write_lock(REPO__repo_lock):
+        pass
+
+    room = make_engine("postgresql+psycopg2://kobo:kobo@localhost:5432/kobo")
+    repo_lock.configure(room)
+    locks = repo_lock._lock_engine
+    assert locks is not room and locks.pool is not room.pool
+    assert isinstance(locks.pool, NullPool) and locks.url == room.url
 
 
 # --- from test_learnings.py ---
