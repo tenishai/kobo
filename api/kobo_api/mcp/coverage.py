@@ -112,41 +112,11 @@ NOT_YET: dict[Route, str] = {
     # Taking on a team's own repository.
     ("POST", "/api/agents/connect"): "kobo_connect_agent: take on a repository a team already owns",
     ("POST", "/api/connect/scan"): "kobo_scan_repository: what the room can say about a repository before it is connected",
-    # A build that did not finish.
-    ("GET", "/api/agents/{name}/build-log"): "kobo_get_build_log: why a build failed",
-    ("POST", "/api/agents/{name}/retry"): "kobo_retry_agent: run a failed or waiting step again",
-    # Who an agent is shared with (Owners, in the agent's header).
-    ("GET", "/api/agents/{name}/grants"): "kobo_list_agent_owners: who can see and manage the agent",
-    ("POST", "/api/agents/{name}/grants"): "kobo_add_agent_owner: share the agent with a person",
-    ("DELETE", "/api/agents/{name}/grants/{email}"): "kobo_remove_agent_owner: stop sharing it with a person",
-    # Access: giving a permission up needs no review, so the agent's owner does it on the Access tab.
-    ("DELETE", "/api/agents/{name}/access/grants/{grant_id}"): "kobo_remove_access: remove a permission the agent holds",
-    # Groups.
-    ("GET", "/api/catalog/groups"): "kobo_list_groups: the room's groups and which of them the caller may create in",
-    ("POST", "/api/group-requests"): "kobo_request_group: ask an admin for a group the room does not have",
-    # Colleagues and invites.
-    ("GET", "/api/agents/{name}/pairs"): "kobo_list_colleagues: the agents it is paired with now",
-    ("GET", "/api/agents/{name}/requestable"): "kobo_list_colleagues: the agents it could ask for",
-    ("POST", "/api/invites/{invite_id}/decline"): "kobo_decline_invite",
-    ("DELETE", "/api/invites/{invite_id}"): "kobo_revoke_invite: walk away from a pending or accepted invite",
-    # What an agent knows: knowledge files and files given to its memory.
-    ("GET", "/api/agents/{name}/knowledge"): "kobo_list_knowledge: the agent's knowledge files",
-    ("PUT", "/api/agents/{name}/knowledge/{filename}"): "kobo_save_knowledge: add or rewrite a knowledge file",
-    ("DELETE", "/api/agents/{name}/knowledge/{filename}"): "kobo_delete_knowledge",
-    ("GET", "/api/agents/{name}/intake"): "kobo_list_memory_files: files given to the agent's memory",
-    ("POST", "/api/agents/{name}/intake"): "kobo_add_memory_file: give the agent a file to remember",
-    ("DELETE", "/api/agents/{name}/intake/{filename}"): "kobo_remove_memory_file",
-    # Usage and the long task setting (Harness).
-    ("GET", "/api/agents/{name}/spend"): "kobo_agent_spend: what its model calls cost, by day and by model",
-    ("GET", "/api/agents/{name}/context"): "kobo_get_long_task_limit: where a long task is trimmed",
-    ("PUT", "/api/agents/{name}/context"): "kobo_set_long_task_limit: the agent's own percent, or the room's",
     # Skills and tooling the agent carries.
     ("GET", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_get_agent_skill: the text of a skill the agent keeps itself",
     ("PUT", "/api/agents/{name}/skills/local/{skill_id}"): "kobo_edit_agent_skill: rewrite a skill the agent keeps itself",
     ("GET", "/api/skills/vendor"): "kobo_list_vendor_skills: the skills of the publishers an admin offers",
     ("GET", "/api/skills/vendor/preview"): "kobo_get_vendor_skill: one offered skill's instructions before it is added",
-    ("GET", "/api/agents/{name}/tooling"): "kobo_list_agent_tools: the tool files the agent carries",
-    ("DELETE", "/api/agents/{name}/tooling/{filename}"): "kobo_remove_agent_tool",
     ("POST", "/api/agents/{name}/tooling/import"): "kobo_add_agent_tool, from a file in another repository (no page offers this either)",
     # The agent's details and rules.
     ("POST", "/api/agents/{name}/metadata/regenerate"): "kobo_regenerate_agent_details: write its purpose and description again from its persona",
@@ -156,16 +126,6 @@ NOT_YET: dict[Route, str] = {
     ("GET", "/api/agents/{name}/slack/manifest"): "kobo_get_slack_manifest: the manifest a person makes the app from, for kobo_wire_slack",
     ("POST", "/api/agents/{name}/slack/move"): "kobo_move_slack_app: from an app a person made to one the room makes",
     ("DELETE", "/api/agents/{name}/slack/app"): "kobo_remove_slack_app: take the agent's Slack app away",
-    # Personas in the catalog.
-    ("GET", "/api/personas/{persona_id}"): "kobo_get_persona: one catalog persona in full",
-    ("PUT", "/api/personas/{persona_id}"): "kobo_edit_persona: rewrite a catalog persona",
-    ("GET", "/api/personas/archived"): "kobo_list_personas, the archived ones",
-    ("POST", "/api/personas/{persona_id}/unarchive"): "kobo_unarchive_persona",
-    # First-run setup: the room's first model.
-    ("GET", "/api/setup"): "kobo_get_setup: whether the room still needs its first model",
-    ("POST", "/api/setup"): "kobo_finish_setup: connect an address and offer its models",
-    ("GET", "/api/setup/local"): "kobo_find_local_models: look for a model server beside the room",
-    ("POST", "/api/setup/models"): "kobo_find_models: ask an address what models it serves",
     # Threads: one conversation with several agents.
     ("POST", "/api/threads"): "kobo_start_thread",
     ("GET", "/api/threads/{thread_id}"): "kobo_get_thread",

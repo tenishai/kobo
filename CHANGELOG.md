@@ -6,6 +6,39 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An assistant can do 31 more of the things a person does on the room's pages, by name.**
+  Each is an operation found with `kobo_operations` and run with `kobo_read`, `kobo_change`
+  or `kobo_change_destructive`. None is a tool of its own, so `tools/list` is the size it
+  was. Who may run each is who may press the button on the page.
+  - Owners: `kobo_list_agent_owners`, `kobo_add_agent_owner`, `kobo_remove_agent_owner`.
+  - Groups: `kobo_list_groups`, `kobo_request_group`.
+  - Colleagues: `kobo_list_colleagues`, `kobo_list_requestable_agents`, `kobo_decline_invite`,
+    `kobo_revoke_invite`.
+  - Knowledge and memory files: `kobo_list_knowledge`, `kobo_save_knowledge`,
+    `kobo_delete_knowledge`, `kobo_list_memory_files`, `kobo_add_memory_file`,
+    `kobo_remove_memory_file`.
+  - Model use and long tasks: `kobo_agent_spend`, `kobo_get_long_task_limit`,
+    `kobo_set_long_task_limit`.
+  - A build: `kobo_get_build_log`, and `kobo_retry_agent` for an agent whose build failed or
+    is waiting.
+  - Tool files: `kobo_list_agent_tools`, `kobo_remove_agent_tool`.
+  - Catalog personas: `kobo_get_persona`, `kobo_edit_persona`, `kobo_list_archived_personas`,
+    `kobo_unarchive_persona`.
+  - Access: `kobo_remove_access` gives back a permission an agent holds.
+  - A new room's first model: `kobo_get_setup`, `kobo_find_local_models`, `kobo_find_models`,
+    `kobo_finish_setup`, for a room admin or the person a room with no sign-in belongs to.
+
+  Eight of them remove something or replace a file, and run only through
+  `kobo_change_destructive`: removing a person an agent is shared with, declining or ending
+  a colleague invite, saving or removing a knowledge file, removing a memory file or a tool
+  file, and giving a permission back. `kobo_list_knowledge` names an agent's files and gives
+  one file's text when asked for it by name, and `kobo_get_build_log` answers the last 100
+  lines unless asked for more, so both answers stay small. No answer carries a key: setup
+  takes one and answers with what it found and offered, and the build log is the page's,
+  with keys and tokens cut out.
+
 ### Changed
 
 - **An admin offers a vendor's skills with one switch, and an agent's owner picks from two
@@ -42,6 +75,9 @@ All notable changes to kobo are documented here. The format follows
   room's own catalog and take it off again are unchanged and no page calls them; a skill
   a room copied that way stays in its catalog under Company skills. No assistant tool
   lists or adds a vendor skill yet.
+- **An operation declared on a route runs the work the route leaves for after its answer.**
+  A route that takes `BackgroundTasks` can carry `@offered(...)` now; the work runs once the
+  route has answered, as it does for a page.
 - **The room's MCP server offers 15 tools where it offered 49, and runs the rest by name.**
   Eleven are still tools of their own: `kobo_guide`, `kobo_whoami`, `kobo_list_agents`,
   `kobo_get_agent`, `kobo_list_personas`, `kobo_create_agent`, `kobo_chat`, `kobo_teach`,
