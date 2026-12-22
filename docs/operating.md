@@ -509,7 +509,13 @@ each key stands alone.
   `agent_endpoint_templates_before`: the room then moves each of its own listings once the
   agent answers at the new address. A listing at any other address was registered by hand
   and is left alone.
-- *Skills.* `skill_sources` lists the public repositories the admin Skills page reads.
+- *Skills.* `skill_sources` lists the public repositories the admin Skills page reads:
+  `owner/repo` on GitHub or `gitlab.com/group/project`, with `:folder` after it to read one
+  folder of the repository. Left unset, a room reads the verified sources: the publishers'
+  own repositories for the vendors the room can connect to (`api/kobo_api/skill_publishers.py`
+  holds the list). The room downloads each repository's archive from codeload.github.com
+  shortly after it starts and every six hours, a few at a time, and asks again with the ETag
+  it was given, so an unchanged repository costs one small request.
   `skill_sources: []` keeps the room from calling github.com and gitlab.com.
 - *Slack.* The one-press Slack app (`slack_relay: true`) needs an address Slack can reach.
   Set `slack_relay_url` to it: the room gives Slack that address for events and for the

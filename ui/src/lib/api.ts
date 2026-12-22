@@ -296,6 +296,12 @@ export type CatalogEntry = {
   tags: string[];
   sha?: string;
   builtin?: boolean;
+  /** A skill the room copied from its publisher's own repository: the
+   * vendor that publishes it, by id. Absent on every other skill. */
+  publisher?: string;
+  /** The vendors a skill is named for (a whole word of its id or name),
+   * besides its publisher. Absent when there are none. */
+  about?: string[];
 };
 
 /** The persona builder's form (Persona builder v2 addendum, then the
@@ -1095,10 +1101,34 @@ function searchQueryString(q: string, team: string | null): string {
  * it in the page (`lib/skillSearch`), so typing asks the room nothing. The
  * room sends it with an ETag, so asking again for one that has not changed
  * costs a 304 and no body. */
-export async function fetchSkillsCatalogue(): Promise<CatalogEntry[]> {
+export async function fetchSkillsCatalogue(): Promise<SkillsCatalogue> {
   const res = await fetch("/api/skills/catalog");
-  const data = await parse<{ skills?: CatalogEntry[] }>(res);
-  return data.skills ?? [];
+  const data = await parse<Partial<SkillsCatalogue>>(res);
+  return { skills: data.skills ?? [], connected: data.connected ?? [], publishers: data.publishers ?? {} };
+}
+
+/** The skills catalogue with what the picker's "For this room's connections"
+ * goes by: the vendors the room holds a connection to (`connected`, by id)
+ * and the name of every vendor the answer mentions (`publishers`). */
+export type SkillsCatalogue = {
+  skills: CatalogEntry[];
+  connected: string[];
+  publishers: Record<string, string>;
+};
+
+/** A catalog skill suggested for an agent: the vendor it is suggested for
+ * and why, `publisher` (that vendor publishes it) or `name` (it is named
+ * for that vendor). */
+export type SuggestedSkill = CatalogEntry & { for: string; by: "publisher" | "name" };
+/** `GET /api/agents/{name}/skills/suggested`: the vendors behind the
+ * connections the agent holds something on, and the catalog skills for them
+ * the agent does not carry yet, the vendors' own first. */
+export type SuggestedSkills = { connections: { id: string; name: string }[]; skills: SuggestedSkill[] };
+
+export async function fetchSuggestedSkills(name: string): Promise<SuggestedSkills> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/skills/suggested`);
+  const data = await parse<Partial<SuggestedSkills>>(res);
+  return { connections: data.connections ?? [], skills: data.skills ?? [] };
 }
 
 /** Which personas a search covers (persona team scope): `"mine"` is the
@@ -1666,6 +1696,10 @@ export async function fetchAdminMcpSetup(): Promise<AdminMcpSetup> {
   return parse<AdminMcpSetup>(res);
 }
 
+/** What a person may do with a skill from a source: copy it, copy it with
+ * the publisher's notice, or only follow a link to it. */
+export type SkillTerms = "copy" | "notice" | "link";
+
 /** Community skills: the public repositories the room reads and the skills each
  * holds. The page reads the room's own copy, in two answers: the sources and
  * where each stands (`GET /api/admin/skills/sources`), then one source's skills
@@ -1682,6 +1716,9 @@ export type CommunitySkill = {
   files: number;
   bytes: number;
   scripts: number;
+  terms: SkillTerms;
+  /** The vendors it is named for, besides the one that publishes it. */
+  about: string[];
 };
 /** One source and where the room's copy of it stands. `revision` moves when the
  * source's skills change; `read_at` is the last read that worked, `tried_at` the
@@ -1691,6 +1728,19 @@ export type SkillSource = {
   id: string;
   spec: string;
   page: string;
+  /** The repository alone, which is what an added skill is recorded under,
+   * and the folder of it this source reads ("" for all of it). */
+  repo: string;
+  under: string;
+  /** Read from its publisher's own repository, on the room's list. */
+  verified: boolean;
+  /** The publisher's vendor id, "" for a source an admin added. */
+  vendor: string;
+  terms: SkillTerms;
+  /** A line a person reads beside the source, or "". */
+  note: string;
+  /** Its skills are listed only when the page is kept to the room's connections. */
+  when_connected: boolean;
   commit: string;
   count: number;
   revision: number;
@@ -1700,14 +1750,19 @@ export type SkillSource = {
   error: string | null;
 };
 /** Where a community skill in the room's catalog came from, and at which version. */
-export type AddedSkill = { source: string; path: string; commit: string };
+export type AddedSkill = { source: string; path: string; commit: string; vendor?: string };
 export type SkillSources = {
   sources: SkillSource[];
   /** Whether the room's catalog is the room's to add to; null until the room has looked. */
   writable: boolean | null;
   /** The community skills the room's catalog holds, by skill id. */
   added: Record<string, AddedSkill>;
-  defaults: string[];
+  /** The vendors this room holds a connection to, by id. */
+  connected: string[];
+  /** The name of every vendor the room lists, by id. */
+  publishers: Record<string, string>;
+  /** The verified sources the room could read, as a source is written. */
+  verified: string[];
 };
 export type SkillSourceEntries = { id: string; revision: number; commit: string; skills: CommunitySkill[] };
 export type CommunitySkillPreview = { source: string; path: string; commit: string; text: string; files: string[] };

@@ -6,6 +6,53 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Verified skill sources.** The admin Skills page reads skills from the publishers' own
+  repositories, for the vendors a room can connect to: its kinds of connection (GitHub, Datadog,
+  Atlassian, Google Workspace, Slack, AWS, Google Cloud, Azure, Amplitude), the MCP servers
+  the Integrations page lists by name, and Anthropic and OpenAI. That is 31 sources in 30
+  repositories (`api/kobo_api/skill_publishers.py` holds the list, each row opened and counted
+  on 2026-12-21). A skill from one is marked **Verified** with its publisher's name, on the
+  admin page and in an agent's picker once it is in the catalog. Verified means the room read
+  the skill from the repository its publisher keeps it in, and nothing else earns it: a
+  repository an admin adds by hand is listed as before, without the mark.
+- **A source is a repository and, when it names one, a folder of it.** `owner/repo:folder`
+  reads one folder (`skill_sources` in the room's settings and the admin page's Sources both
+  take it). The reader lists a skill once: a `SKILL.md` inside a skill's folder is part of that
+  skill, older versions, templates, test cases and the copies packaged for one assistant or
+  another are passed over, and the same skill under two paths is listed at the shorter one.
+- **What a person may do with a skill follows its publisher's licence.** A skill whose
+  publisher does not allow copies, or states no licence, is marked **Link only**: it is listed
+  with **Open at** its publisher and has no Add, and the add route refuses it. Every other copy
+  now carries the repository's licence and notice files beside the skill when the skill has
+  none of its own.
+- **For this room's connections.** A box on the admin Skills page and in an agent's
+  **Browse the catalog** keeps the list to the vendors the room is connected to: those
+  vendors' own skills first, then skills named for them. A skill is matched by its publisher,
+  then by a whole word of its id or name, never by its description. Google Cloud's skills for
+  single products (217) are listed only there, in a room connected to Google Cloud.
+- **Suggestions from the connections an agent holds.** An agent's **Suggestions** opens with
+  **For this agent's connections**: the catalog's skills for what that agent has access to
+  under Access, its vendors' own first (`GET /api/agents/{name}/skills/suggested`).
+  `GET /api/skills/catalog` and the **list skills** tool say each skill's `publisher` and the
+  vendors it is named for (`about`), and the catalogue answer names the room's connections.
+
+### Changed
+
+- **A room starts on the verified sources.** `skill_sources` now defaults to them, where it
+  was three of Anthropic's repositories. **Upgrading:** a room that never changed its sources,
+  or whose own list is still exactly those three, reads the verified sources from its next
+  read, and the skills it already added stay in its catalog (one from a source it no longer
+  reads is listed under its own heading on the admin page, with Remove). A room whose admin
+  changed the list keeps its list, and **Change** under Sources offers the verified sources it
+  does not read. A room set to `skill_sources: []` still calls nothing.
+- **Reading many sources stays light.** A repository is downloaded once for every source that
+  names a folder in it, four repositories at a time, each with two minutes to arrive, so one
+  that is slow or gone does not hold up the others and its reason shows beside it under
+  Sources. An unchanged repository still costs one conditional request. The first read after
+  this upgrade downloads every repository once (about 64 MB in all, the largest 22 MB).
+
 ## [0.3.120] - 2026-12-22
 
 ### Added

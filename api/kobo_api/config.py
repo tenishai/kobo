@@ -15,6 +15,8 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from kobo_api import skill_publishers
+
 
 class ModelChoice(BaseModel):
     id: str  # LiteLLM route, e.g. vertex_ai/claude-sonnet-4-5
@@ -479,12 +481,14 @@ class Config(BaseModel):
     local_models_host: str = ""
     # Public repositories whose skills an admin may add to the room's catalog
     # (`kobo_api.community_skills`): `owner/repo` on GitHub or
-    # `gitlab.com/group/project`, read with no key. What the room starts
-    # with; an admin changes the list on the Skills page and the room then
-    # keeps its own. Empty turns the page's sources off until one is added.
-    skill_sources: list[str] = Field(default_factory=lambda: [
-        "anthropics/skills", "anthropics/knowledge-work-plugins", "anthropics/claude-plugins-official",
-    ])
+    # `gitlab.com/group/project`, with `:folder` after it for one folder of
+    # the repository, read with no key. What the room starts with, which is
+    # the verified sources unless this says otherwise: the publishers' own
+    # repositories for the vendors the room lists
+    # (`kobo_api.skill_publishers`). An admin changes the list on the Skills
+    # page and the room then keeps its own. Empty turns the page's sources
+    # off until one is added.
+    skill_sources: list[str] = Field(default_factory=skill_publishers.seed_specs)
     # Where destroy tells the running set an agent is gone: a POST with
     # `{"name"}`, answered once what ran it has been taken down (its memory
     # with it). Empty leaves the running set to notice the folder is gone on

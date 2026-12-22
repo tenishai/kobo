@@ -79,3 +79,17 @@ export function searchSkills(index: IndexedSkill[], q: string, team = ""): Catal
 export function skillTeams(entries: CatalogEntry[]): string[] {
   return [...new Set(entries.map((e) => e.team).filter((t) => t !== ""))].sort((a, b) => a.localeCompare(b));
 }
+
+/** The skills for the vendors a room, or an agent, is connected to, out of
+ * `entries` and in their order: first the ones a connected vendor publishes
+ * itself, then the ones named for one. The room says both of each skill
+ * (`publisher`, `about`), from a whole word of its id or name and never its
+ * description, so this is a pass over the list. */
+export function forConnections(entries: CatalogEntry[], connected: string[]): CatalogEntry[] {
+  const vendors = new Set(connected);
+  const published = entries.filter((e) => e.publisher !== undefined && vendors.has(e.publisher));
+  const named = entries.filter(
+    (e) => !(e.publisher !== undefined && vendors.has(e.publisher)) && (e.about ?? []).some((v) => vendors.has(v)),
+  );
+  return [...published, ...named];
+}

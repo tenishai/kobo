@@ -15,7 +15,11 @@
   // answer for the whole catalogue that the browser keeps. Browsing and
   // searching the catalogue is a pass over that list in the page
   // (`lib/skillSearch`): no request per keystroke, no list cut short.
-  // Suggestions are asked for when that list is opened.
+  // Suggestions are asked for when that list is opened: skills for the
+  // connections this agent holds, then skills for what it does. The
+  // catalogue says which vendors the room is connected to and which skills
+  // are theirs or named for them, so "For this room's connections" is a
+  // pass over the same list.
   //
   // Three affordances, three different shapes:
   //   - One picker over two lists (issue #266): "Browse the catalog" (an
@@ -52,7 +56,7 @@
     reportDelivery as noteDeliveryState,
   } from "../lib/delivery.svelte";
   import { lineDiff, type DiffLine } from "../lib/diff";
-  import { indexSkills, searchSkills, skillTeams } from "../lib/skillSearch";
+  import { forConnections, indexSkills, searchSkills, skillTeams } from "../lib/skillSearch";
   import { relativeTime } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import {
@@ -63,6 +67,7 @@
     recommendedSkillsQuery,
     saveLocalSkillMutation,
     skillsCatalogueQuery,
+    suggestedSkillsQuery,
   } from "../lib/queries";
 
   let {
@@ -109,6 +114,9 @@
   const recommended = createQuery(() =>
     recommendedSkillsQuery(recommendWho, recommendWhat, shown && suggestionsOpen),
   );
+  // Skills for the connections this agent holds, asked for with the list.
+  // svelte-ignore state_referenced_locally
+  const suggested = createQuery(() => suggestedSkillsQuery(agentName, shown && suggestionsOpen));
   // svelte-ignore state_referenced_locally
   const addPicked = createMutation(() => (addCatalogSkillsMutation(queryClient, agentName)));
   // svelte-ignore state_referenced_locally
@@ -299,9 +307,25 @@
 
   // The catalogue with each skill's search text made once, the teams that
   // publish in it, and what the search box and team filter leave of it.
-  const catalogIndex = $derived(indexSkills(catalogue.data ?? []));
-  const catalogTeams = $derived(skillTeams(catalogue.data ?? []));
-  const catalogMatches = $derived(searchSkills(catalogIndex, catalogQ, catalogTeamFilter));
+  const catalogIndex = $derived(indexSkills(catalogue.data?.skills ?? []));
+  const catalogTeams = $derived(skillTeams(catalogue.data?.skills ?? []));
+  // The vendors this room is connected to, and whether the list is kept to
+  // skills for them. Offered only in a room that has a connection.
+  const connected = $derived(catalogue.data?.connected ?? []);
+  let catalogForConnections = $state(false);
+  const catalogMatches = $derived.by(() => {
+    const found = searchSkills(catalogIndex, catalogQ, catalogTeamFilter);
+    return catalogForConnections && connected.length > 0 ? forConnections(found, connected) : found;
+  });
+
+  /** A vendor's name as the room gives it, or its id. */
+  function vendorName(id: string): string {
+    return catalogue.data?.publishers[id] ?? id;
+  }
+
+  function namesOf(ids: string[]): string {
+    return ids.map(vendorName).join(", ");
+  }
   // A long list is drawn a screenful at a time; the count and the button
   // under it say how many there are, so nothing is left out unsaid.
   const CATALOG_ROWS_AT_FIRST = 100;
@@ -335,6 +359,7 @@
     if (catalogOpen) {
       catalogQ = "";
       catalogTeamFilter = "";
+      catalogForConnections = false;
       pickerError = null;
       catalogShowAll = false;
       catalogDropdownOpen = false;
@@ -734,6 +759,11 @@
         <span class="catalog-row__head">
           <span class="catalog-row__name">{entry.name}</span>
           <span class="skills-panel__badge">{entry.team}</span>
+          {#if entry.publisher}
+            <span class="skills-panel__badge skills-panel__badge--verified" title="Copied from {vendorName(entry.publisher)}'s own repository">
+              Verified · {vendorName(entry.publisher)}
+            </span>
+          {/if}
         </span>
         <span class="catalog-row__description">{entry.description}</span>
       </span>
@@ -755,8 +785,39 @@
       {#if pickerError}
         <p class="panel__note panel__note--fail" role="alert">{pickerError}</p>
       {/if}
+      <p class="panel__note">Select everything you want, then add them together: one update, one restart.</p>
+
+      <h3 class="skills-panel__group">For this agent's connections</h3>
+      {#if suggested.isPending}
+        <Skeleton rows={2} />
+      {:else if suggested.isError}
+        <p class="skills-panel__group-note">
+          {errorMessage(suggested.error, "Couldn't read this agent's connections just now.")}
+        </p>
+      {:else if suggested.data.connections.length === 0}
+        <p class="skills-panel__group-note">
+          This agent holds no connection yet. Give it one under Access, and the skills for it are listed here.
+        </p>
+      {:else if suggested.data.skills.length === 0}
+        <p class="skills-panel__group-note">
+          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. The catalog has no
+          skill for {suggested.data.connections.length === 1 ? "it" : "them"} that this agent does not carry already.
+          A room admin adds publishers' skills to the catalog under Admin, Skills.
+        </p>
+      {:else}
+        <p class="skills-panel__group-note">
+          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. A publisher's own
+          skills come first, then skills named for it.
+        </p>
+        <ul class="skills-panel__catalog-list">
+          {#each suggested.data.skills as entry (entry.team + "/" + entry.id)}
+            {@render pickRow(entry)}
+          {/each}
+        </ul>
+      {/if}
+
+      <h3 class="skills-panel__group">For what this agent does</h3>
       {#if recommended.data && recommended.data.length > 0}
-        <p class="panel__note">Recommended for this agent. Select everything you want, then add them together: one update, one restart.</p>
         <ul class="skills-panel__catalog-list">
           {#each recommended.data as entry (entry.team + "/" + entry.id)}
             {@render pickRow(entry)}
@@ -765,7 +826,7 @@
       {:else if recommended.isFetching}
         <Skeleton rows={2} />
       {:else}
-        <p class="panel__note">
+        <p class="skills-panel__group-note">
           Nothing to suggest yet. Write what this agent is for, and suggestions follow.
         </p>
       {/if}
@@ -811,6 +872,13 @@
             {/each}
           </select>
         </div>
+        {#if connected.length > 0}
+          <label class="skills-panel__connections">
+            <input type="checkbox" bind:checked={catalogForConnections} disabled={frozen} />
+            <span>For this room's connections</span>
+            <span class="skills-panel__connections-names">{namesOf(connected)}</span>
+          </label>
+        {/if}
 
         {#if catalogDropdownOpen}
           <div class="skills-panel__dropdown" aria-label="Skills catalog">
@@ -823,13 +891,18 @@
               />
             {:else if catalogMatches.length === 0}
               <p class="skills-panel__catalog-help">
-                {catalogQ.trim().length > 0 || catalogTeamFilter !== ""
-                  ? "Nothing matches your search."
-                  : "No skills in the catalog yet."}
+                {#if catalogForConnections && catalogQ.trim().length === 0 && catalogTeamFilter === ""}
+                  The catalog has no skill for this room's connections yet. A room admin adds publishers' skills under Admin, Skills.
+                {:else}
+                  {catalogQ.trim().length > 0 || catalogTeamFilter !== "" || catalogForConnections
+                    ? "Nothing matches your search."
+                    : "No skills in the catalog yet."}
+                {/if}
               </p>
             {:else}
               <p class="skills-panel__catalog-help" role="status">
-                {catalogMatches.length === 1 ? "1 skill" : `${catalogMatches.length} skills`}
+                {catalogMatches.length === 1 ? "1 skill" : `${catalogMatches.length} skills`}{#if catalogForConnections}
+                  {" "}for this room's connections. A publisher's own skills come first, then skills named for it.{/if}
               </p>
               <ul class="skills-panel__catalog-list">
                 {#each catalogRows as entry (entry.team + "/" + entry.id)}
@@ -1195,8 +1268,10 @@
      (deleted in the create-modal skills-station removal): the dropdown
      floats over whatever sits below it rather than pushing it down, closing
      on focusout via `closeCatalogDropdownOnFocusout` above. */
+  /* Wide enough for a publisher's skill: a long name, its team and who published it. */
   .skills-panel__combobox {
     position: relative;
+    width: min(100%, 44rem);
   }
 
   .skills-panel__dropdown {
@@ -1244,6 +1319,7 @@
 
   .catalog-row__head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-xs);
   }
@@ -1268,6 +1344,39 @@
     color: var(--muted);
     font-size: 0.7rem;
     white-space: nowrap;
+  }
+
+  .skills-panel__badge--verified {
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+
+  .skills-panel__connections {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-xs);
+    margin-top: var(--space-xs);
+    color: var(--ink);
+    font-size: 0.9rem;
+  }
+
+  .skills-panel__connections-names {
+    color: var(--ink);
+    font-size: 0.8rem;
+  }
+
+  .skills-panel__group {
+    margin: var(--space-sm) 0 var(--space-2xs);
+    color: var(--ink);
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  .skills-panel__group-note {
+    margin: 0 0 var(--space-xs);
+    color: var(--ink);
+    font-size: 0.85rem;
   }
 
   .catalog-row__pick {

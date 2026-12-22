@@ -3,7 +3,9 @@
 // reads, neither of which waits on a source, and everything a person does
 // with the list after that (search, filter) happens in the page. Refresh
 // starts a read in the background and the page follows it to the new
-// revision.
+// revision. A skill from its publisher's own repository wears Verified, one
+// that may not be copied has a link and no Add, and "For this room's
+// connections" keeps the list to the vendors the room is connected to.
 import { fireEvent, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SkillsPane from "./SkillsPane.svelte";
@@ -13,13 +15,22 @@ const READ_AT = "2026-12-21T09:00:00.000000Z";
 
 function source(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    id: "acme", spec: "acme/skills", page: "https://github.com/acme/skills", commit: "0123456789abcdef", count: 2,
+    id: "acme", spec: "acme/skills", page: "https://github.com/acme/skills", repo: "acme/skills", under: "",
+    verified: false, vendor: "", terms: "copy", note: "", when_connected: false, commit: "0123456789abcdef", count: 2,
     revision: 5, read_at: READ_AT, tried_at: READ_AT, reading: false, error: null, ...over,
   };
 }
 
-function skill(id: string, name: string, description: string): Record<string, unknown> {
-  return { id, name, description, path: `writing/${id}`, group: "writing", license: "MIT", files: 2, bytes: 900, scripts: 0 };
+/** A publisher's own repository on the room's list. */
+function verified(id: string, repo: string, vendor: string, revision: number, over: Record<string, unknown> = {}) {
+  return source({ id, spec: repo, repo, page: `https://github.com/${repo}`, verified: true, vendor, revision, ...over });
+}
+
+function skill(id: string, name: string, description: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id, name, description, path: `writing/${id}`, group: "writing", license: "MIT", files: 2, bytes: 900, scripts: 0,
+    terms: "copy", about: [], ...over,
+  };
 }
 
 const NOTES = skill("release-notes", "Release notes", "Write release notes from merged changes.");
@@ -34,6 +45,7 @@ function room(sources: Record<string, unknown>[], entries: Record<string, unknow
     sources,
     entries,
     added: {} as Record<string, unknown>,
+    connected: [] as string[],
     asked: [] as string[],
     onRefresh: () => {},
   };
@@ -49,7 +61,10 @@ function room(sources: Record<string, unknown>[], entries: Record<string, unknow
         return json({ started: true, asked_at: "2026-12-21T10:00:00.000000Z" }, 202);
       }
       if (url === "/api/admin/skills/sources") {
-        return json({ sources: state.sources, writable: true, added: state.added, defaults: [] });
+        return json({
+          sources: state.sources, writable: true, added: state.added, connected: state.connected, verified: [],
+          publishers: { atlassian: "Atlassian", aws: "AWS", datadog: "Datadog", gcp: "Google Cloud" },
+        });
       }
       const hit = /^\/api\/admin\/skills\/sources\/([^/]+)\/entries\?rev=(\d+)$/.exec(url);
       if (hit && state.entries[hit[2]]) {
@@ -149,5 +164,40 @@ describe("the admin Skills page", () => {
     expect(alert.textContent).toContain("The list shows what the room read");
     expect(await screen.findByText("Release notes")).not.toBeNull();
     expect(screen.getByText(/the last read failed/)).not.toBeNull();
+  });
+
+  it("marks a publisher's own skills Verified, links one that may not be copied, and keeps to the room's connections", async () => {
+    const state = room(
+      [
+        verified("dd", "datadog-labs/agent-skills", "datadog", 5),
+        verified("twg", "atlassian/twg-cli", "atlassian", 6, { spec: "atlassian/twg-cli:skills", under: "skills", terms: "link" }),
+        // Google Cloud's long list is read, and listed only when the page is kept to the room's connections.
+        verified("cloud", "google/skills", "gcp", 7, { when_connected: true }),
+        source({ revision: 8 }),
+      ],
+      {
+        "5": [skill("dd-monitors", "Monitors", "Manage monitors.")],
+        "6": [skill("twg-plan", "Plan", "Plan the work.", { path: "skills/twg-plan", terms: "link" })],
+        "7": [skill("gke-basics", "GKE basics", "Run a cluster.")],
+        // Named for AWS; the other one only mentions it.
+        "8": [skill("aws-notes", "AWS notes", "Notes.", { about: ["aws"] }), skill("standup", "Standup", "Posts to AWS.")],
+      },
+    );
+    state.connected = ["aws", "gcp"];
+    renderWithClient(SkillsPane);
+
+    expect(await screen.findByText("Monitors")).not.toBeNull();
+    expect(names()).toEqual(["AWS notes", "Monitors", "Plan", "Standup"]);
+    expect(screen.getAllByText("Verified · Datadog").length).toBeGreaterThan(0);
+    // Three can be copied. The fourth has a link to its publisher at the version listed, and no Add.
+    expect(screen.getAllByRole("button", { name: "Add" }).length).toBe(3);
+    const link = screen.getByRole("link", { name: "Open at Atlassian" });
+    expect(link.getAttribute("href")).toBe("https://github.com/atlassian/twg-cli/tree/0123456789abcdef/skills/twg-plan");
+
+    // The vendor's own skills first, then the one named for a connected vendor. Nothing more is asked of the room.
+    const asked = state.asked.length;
+    await fireEvent.click(screen.getByLabelText(/For this room's connections \(2\)/));
+    expect(names()).toEqual(["GKE basics", "AWS notes"]);
+    expect(state.asked.length).toBe(asked);
   });
 });

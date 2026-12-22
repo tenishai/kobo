@@ -3,9 +3,12 @@ fakes, seeded with a handful of agents in every state the UI draws.
 
 Nothing here reaches the cluster, the switchboard or any bucket, and nothing
 reaches GitHub but one thing: like any room, the lab reads the public skill
-sources (three public repositories, no key) half a minute after it starts,
-so the admin Skills page has something to show. KOBO_LAB_SKILL_SOURCES=0
-gives the lab no sources and keeps it offline. The database is a throwaway
+sources (the verified sources, about thirty public repositories, no key)
+half a minute after it starts, so the admin Skills page has something to
+show. KOBO_LAB_SKILL_SOURCES=0 gives the lab no sources and keeps it
+offline. With the permission service on, the lab holds three connections
+(AWS, Datadog, GitHub) and clio holds access on Datadog, so the pages that
+go by a room's or an agent's connections have some. The database is a throwaway
 SQLite file under api/.lab/, re-seeded on every start unless KOBO_LAB_KEEP=1.
 
     cd api && .venv/bin/python scripts/ui_lab.py        # API on :8100
@@ -37,6 +40,7 @@ import uvicorn
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from kobo_api import admin_store
 from kobo_api.avatars import cache_portrait
 from kobo_api.clients import Clients
 from kobo_api.config import Config, GroupChoice, ModelChoice
@@ -513,6 +517,26 @@ def _seed(session_factory) -> None:
         s.commit()
 
 
+def _access(session_factory, fresh: bool) -> FakeBab:
+    """The lab's permission service, with the connections the room's own
+    rows name and one agent that holds access on one of them."""
+    connections = (("aws-prod", "aws", "AWS production"), ("datadog", "datadog", "Datadog"), ("github", "github", "GitHub"))
+    bab = FakeBab()
+    held = {i["integration"] for i in bab._integrations}
+    bab._integrations += [{"integration": cid, "vendor": vendor, "ceiling": []} for cid, vendor, _ in connections if cid not in held]
+    bab._grants[1] = {"id": 1, "agent": "clio", "integration": "datadog", "permission": "datadog_monitors_read",
+                      "tier": "read", "gated": False, "expires_at": None, "granted_by": ME,
+                      "created_at": "2026-10-29T12:05:00", "request_id": 1, "state": "active"}
+    if fresh:
+        with session_factory() as s:
+            for cid, vendor, name in connections:
+                admin_store.put_integration(s, vendor=vendor, name=name, base_access="read", spec={}, credential_ref=None,
+                                            actor=ME, integration_id=cid)
+                admin_store.set_integration_state(s, cid, state=admin_store.STATE_APPLIED, detail=None)
+            s.commit()
+    return bab
+
+
 def main() -> None:
     if os.environ.get("KOBO_LAB_KEEP") != "1" and LAB.exists():
         shutil.rmtree(LAB)
@@ -562,7 +586,7 @@ def main() -> None:
         sero=FakeSero(),
     )
     if ACCESS_ON:
-        clients.bab = FakeBab()
+        clients.bab = _access(session_factory, fresh)
     app = create_app(session_factory, config=config, clients=clients)
     app.add_middleware(LabIdentity, email=ME)
     print(f"ui lab: API on http://127.0.0.1:{PORT} as {ME}; db {db}", flush=True)

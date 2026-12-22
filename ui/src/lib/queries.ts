@@ -13,6 +13,8 @@
 //                                                      queue, every status
 //                                                      (daily-learnings spec)
 //   ["agents", name, "skills"]                      - an agent's skills (catalog + local)
+//   ["agents", name, "skills", "suggested"]         - catalog skills for the
+//                                                      connections it holds
 //   ["agents", name, "intake"]                      - an agent's intake files
 //   ["agents", name, "tooling"]                     - an agent's tooling files
 //   ["agents", name, "slack", "manifest"]           - an agent's rendered
@@ -232,6 +234,7 @@ import {
   getAgentPersona,
   fetchRecommendedSkills,
   fetchSkillsCatalogue,
+  fetchSuggestedSkills,
   fetchSkillSourceEntries,
   fetchSkillSources,
   fetchRequestable,
@@ -520,6 +523,19 @@ export function skillsCatalogueQuery(enabled = true) {
     queryFn: fetchSkillsCatalogue,
     enabled,
     staleTime: SKILLS_CATALOGUE_STALE_MS,
+  });
+}
+
+/** Catalog skills for the connections an agent holds something on. Asked
+ * for when the Skills section's suggestions are opened; kept a short while,
+ * since a grant made on the Access section changes it. */
+export function suggestedSkillsQuery(name: string, enabled = true) {
+  return queryOptions({
+    queryKey: ["agents", name, "skills", "suggested"] as const,
+    queryFn: () => fetchSuggestedSkills(name),
+    enabled,
+    staleTime: 60_000,
+    retry: shouldRetry,
   });
 }
 

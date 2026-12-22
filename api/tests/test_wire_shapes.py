@@ -4643,8 +4643,10 @@ def test_the_skills_catalogue_is_one_kept_answer_with_no_cap_checked_by_its_etag
         tag = packed.headers["etag"]
         skills = packed.json()["skills"]
     assert len(skills) == 61
+    # Named for a vendor the room lists, which the picker's connections filter goes by.
     assert skills[0] == {"id": "gcp-costs", "name": "Gcp Costs", "description": "Does gcp-costs.", "team": "finops",
-                         "tags": ["ops"], "sha": "sha-gcp-costs"}
+                         "tags": ["ops"], "sha": "sha-gcp-costs", "about": ["gcp"]}
+    assert "about" not in skills[1] and "publisher" not in skills[1]
     held = client.get("/api/skills/catalog", headers={"If-None-Match": tag})
     assert held.status_code == 304 and held.content == b""
 
