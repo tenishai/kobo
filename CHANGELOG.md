@@ -6,6 +6,31 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Atlassian by a service account's key is served through the permission service.** The
+  room hands the key to a permission service that keeps Atlassian's credential, the way it
+  hands over a user account's email and API token: the key alone, which the service sends
+  as a Bearer. The connection's target is one the service carries, so a room with two tool
+  gateways serves it from the second, and a room with only the second can serve it.
+  The tool rules, and the agent's name on a new issue or a comment, apply to it as they do
+  to a connection made with a user account. This needs the permission service at 0.4.50 or
+  later: an older one refuses a key alone, and the row carries its sentence. A connection
+  made with a key before this release is handed over when it is saved again, so in a room
+  with two tool gateways press **Replace** on it once after the upgrade.
+- **A room with only the tool gateway that reaches vendors through the permission service
+  offers the connections that gateway serves.** Azure, Wiz, Fastly and any other vendor
+  connected with a plain token or a key pair are kinds whose credential the first tool
+  gateway holds itself. In a room that names no first gateway, **Add integration** leaves
+  them out, and a connect of one is refused before anything is stored, with what to do in
+  its place: connect the vendor's MCP server by its address. `GET /api/admin/integrations`
+  answers `gateway_credentials`, false in such a room. A row the room already holds is left
+  as it is. A room that names the first gateway, and a room with no tool gateway, connect
+  these kinds as before.
+- **A row says a credential is not synced to the gateway only where a gateway reads the
+  synced copy.** "no gateway namespace is set, so it is not synced to the gateway yet" is
+  added to a connection's detail only in a room that names the first tool gateway.
+
 ## [0.3.125] - 2026-12-22
 
 ### Added

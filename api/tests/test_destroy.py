@@ -2529,7 +2529,7 @@ def test_disconnect_reverses_the_three_steps(tmp_path, fake_storage):
     assert response.json()["secret"] == "removed"
     assert sero.deletes == [("ops@example.com", "apps/kobo/integrations/datadog")]
     assert sero.unsyncs[0][1:] == ("kobo", "liminal", "integration-datadog")
-    assert client.get("/api/admin/integrations", headers=headers).json() == {"integrations": []}
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
     assert client.delete("/api/admin/integrations/datadog", headers=headers).status_code == 404
 
 
@@ -2551,7 +2551,7 @@ def test_disconnecting_datadog_removes_the_permission_services_secret_and_row(tm
     kubectl = client.app.state.clients.kubectl
     assert kubectl.secrets_deleted == [("bab", "bab-datadog")] and ("bab", "bab-datadog") not in kubectl.secrets
     assert bab.integrations("x") == []
-    assert client.get("/api/admin/integrations", headers=headers).json() == {"integrations": []}
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
 
 
 def test_disconnecting_okta_takes_the_token_back_from_the_gateway_and_the_secrets_service(tmp_path, fake_storage, monkeypatch):
@@ -2579,7 +2579,7 @@ def test_disconnecting_okta_takes_the_token_back_from_the_gateway_and_the_secret
     assert [d[-1] for d in sero.deletes] == ["apps/kobo/integrations/okta"]
     assert [(u[2], u[3]) for u in sero.unsyncs] == [("liminal", "integration-okta")]
     assert bab.integrations("x") == [] and not github.open_pr_calls
-    assert client.get("/api/admin/integrations", headers=headers).json() == {"integrations": []}
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
 
 
 # --- from test_web_secrets.py ---

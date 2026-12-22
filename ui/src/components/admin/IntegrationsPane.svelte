@@ -39,10 +39,15 @@
   // address the room knows, so its tile asks for the key alone. The permission service
   // keeps the key, so they are offered only with it on.
   const vendors = createQuery(() => adminMcpVendorsQuery(accessOn));
-  const catalog = $derived([...catalogFor(accessOn), ...(accessOn ? (vendors.data ?? []).map(vendorEntry) : [])]);
-
   const queryClient = useQueryClient();
   const integrations = createQuery(() => (adminIntegrationsQuery()));
+  const listed = $derived(accessOn ? (vendors.data ?? []).map(vendorEntry) : []);
+  // What Add integration offers. A room whose tool gateway reaches every vendor through the
+  // permission service says so (`gateway_credentials: false`), and the kinds only a gateway
+  // holds the credential for are left out: nothing there could serve one. `known` is every
+  // kind, so a row the room already holds still opens its form on Replace.
+  const catalog = $derived([...catalogFor(accessOn, integrations.data?.gateway_credentials !== false), ...listed]);
+  const known = $derived([...catalogFor(accessOn), ...listed]);
   const connect = createMutation(() => (connectAdminIntegrationMutation(queryClient)));
   const disconnect = createMutation(() => (disconnectAdminIntegrationMutation(queryClient)));
   // Check accounts (#275): the organization's accounts are probed through its hub and the
@@ -64,7 +69,7 @@
   // needs read their credential from the row. An older install whose deployment config
   // still carries one shows it as a row marked so, with Replace and no Remove.
   let search = $state("");
-  const all = $derived(integrations.data ?? []);
+  const all = $derived(integrations.data?.integrations ?? []);
   const matches = $derived((i: AdminIntegration) => i.name.toLowerCase().includes(search.trim().toLowerCase()));
   // Top-level rows: organizations, flat roles and service connections. Accounts sit under their organization.
   // A row with no parent is a root, whatever its kind: a Google Cloud project connected on
@@ -369,7 +374,7 @@
    * or the one the deployment config stands behind; the room's value wins. */
   function openReplace(row: AdminIntegration): void {
     // A connection made from a listed vendor's tile opens that tile again.
-    const entry = (row.spec.catalog && catalog.find((c) => c.preset?.id === row.spec.catalog)) || catalog.find((c) => !c.preset && c.id === row.vendor);
+    const entry = (row.spec.catalog && known.find((c) => c.preset?.id === row.spec.catalog)) || known.find((c) => !c.preset && c.id === row.vendor);
     if (entry) openConnect(entry, row);
   }
 

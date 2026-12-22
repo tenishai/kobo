@@ -102,12 +102,20 @@ the outer wall of what any agent can do with it.
 A room that names a second tool gateway (`kobo_api.gateway_pair`) serves from
 it every MCP server the permission service carries: the service adds the
 connection's credential to each call, so that gateway holds none.
-`carried_target` says which targets those are. Atlassian by an account's
-email and API token is the one whose credential the room hands over for it:
-the pair goes to the secrets service joined, for the first gateway, and to
-the permission service apart, to keep (`_keep_basic_credential`). The room
-cannot read a stored value back, so a connection made before that is handed
-over when it is saved again.
+`carried_target` says which targets those are. Atlassian is the one whose
+credential the room hands over for it, in either sign-in (`_keep_credential`):
+a service account's key goes to the secrets service, for the first gateway,
+and to the permission service alone, which sends it as a Bearer; an account's
+email and API token go to the secrets service joined and to the permission
+service apart, which sends them as Basic. The room cannot read a stored value
+back, so a connection made before that is handed over when it is saved again.
+
+A room that names only that second gateway (`gateway_credentials_on` is
+false) has nothing to serve a connection whose credential only the first
+gateway reads: another vendor's plain token, a key pair, an Azure app
+registration (`gateway_holds`). A connect of one is refused before anything
+is stored, with what to do in its place, and the Integrations page is told
+not to offer them.
 
 A connection every agent signs in to with one credential (`shares_one_credential`:
 Atlassian, and an MCP server connected with a single token) also tells the
@@ -121,7 +129,7 @@ connection and writes the rules again, alone, where they differ.
 
 Where the permission service carries a vendor's server it can also sign what
 an agent writes there: a room that names agentgateway, for GitHub's write
-target and for Atlassian by an account's email and API token
+target and for Atlassian's target, in either sign-in
 (`service_carries`). The room sends such a connection `spec.sign`
 (`sign_rules`), the text the service puts in front of a comment, a review, a
 new pull request, a new issue. A connection counts as signed (`signs_writes`)
@@ -187,6 +195,7 @@ from .liminal_admin import (
     targets_unsupported,
 )
 from .models import AdminIntegration
+from .steps import first_gateway_on, tool_gateway_on
 
 log = logging.getLogger(__name__)
 
@@ -544,6 +553,33 @@ def signing_for(config: Config, admin, session_factory=None) -> Signing | None:
     return Signing(carries=serves, github_org=config.github_org.strip(),
                    room_url=room_url if room_url.startswith("https://") else "", confirmed=confirmed,
                    carrier=config.bab_url.strip().rstrip("/"))
+
+
+def gateway_holds(vendor: str, auth: str) -> bool:
+    """Whether a connection of this kind is one whose credential only the
+    first tool gateway reads, from the copy the secrets service syncs to it:
+    a vendor's plain token, a named key pair, an Azure app registration.
+    Atlassian's token is not one: the permission service keeps a service
+    account's key (`_keep_credential`)."""
+    return auth in ("api_keys", "azure_federated") or (auth == "token" and vendor != ATLASSIAN_VENDOR)
+
+
+def gateway_credentials_on(config: Config) -> bool:
+    """Whether the room can serve a connection whose credential a tool
+    gateway holds itself (`gateway_holds`). False only in a room that names
+    the gateway which reaches every vendor through the permission service
+    (`steps.tool_gateway_on`) and not the one it had first
+    (`steps.first_gateway_on`): the service keeps no credential of those
+    kinds, so nothing there could make the connection's calls. A room with
+    the first gateway, and a room with no tool gateway at all, connect them
+    as they always have."""
+    return first_gateway_on(config) or not tool_gateway_on(config)
+
+
+# What a connect of a `gateway_holds` kind is told in a room where nothing could serve it.
+NOTHING_SERVES = ("This room's tool gateway reaches a vendor through the permission service, which keeps no credential "
+                  "of this kind, so no agent could use the connection. Connect {name}'s MCP server by its address "
+                  "instead: choose MCP server under Add integration.")
 
 
 def check_auth(auth: str, identity: dict[str, str], secrets: dict[str, str]) -> None:
@@ -1197,15 +1233,15 @@ def carried_target(spec: dict[str, Any]) -> bool:
       fetch asks the service for a lease;
     - Datadog: each call carries the keys the service leased, as headers;
     - GitHub, both targets: the catalog fetch mints from the room's App;
-    - Atlassian by an account's email and API token (`BASIC_AUTH`): the basic
-      scheme, behind the scope Atlassian's lane names. The service keeps that
-      pair (`_keep_basic_credential`);
+    - Atlassian, in either sign-in: a service account's key, sent as a
+      Bearer, or an account's email and API token (`BASIC_AUTH`), sent as
+      Basic, behind the scope Atlassian's lane names. The service keeps
+      either (`_keep_credential`);
     - a toolset the service serves itself (`service_target_spec`): the spec
       names the path the service answers on.
 
-    Every other target is the first gateway's own. That is any other token
-    vendor's, whose token only that gateway holds, and Atlassian connected
-    with a service account's key, which the service does not keep."""
+    Every other target is the first gateway's own: any other token vendor's,
+    whose token only that gateway holds."""
     if spec.get(SERVICE_PATH):
         return True
     provider = str(spec.get("catalog_token_provider") or "")
@@ -1213,7 +1249,9 @@ def carried_target(spec: dict[str, Any]) -> bool:
         return True
     if spec.get("auth_method") == "service-headers":
         return True
-    return (spec.get("auth_scheme") == "basic"
+    # A token target signs in as a bearer, with the basic scheme for a pair; only Atlassian's
+    # sits behind its lane's scope, so no other vendor's token target reads as carried.
+    return ((spec.get("auth_method") == "bearer" or spec.get("auth_scheme") == "basic")
             and spec.get("required_scope") == gateway_lane.TARGET_LANES[ATLASSIAN_VENDOR].scopes[0])
 
 
@@ -1255,9 +1293,9 @@ def service_carries(name: str, spec: dict[str, Any]) -> bool:
 def _carries_writes(row: AdminIntegration) -> bool:
     """Whether the words agents write on this connection go through the
     permission service: the room's GitHub App, asked of its write target, or
-    Atlassian, asked of its one target. Any other connection has no words to
-    sign. Atlassian connected with a service account's key is not carried, so
-    it keeps the first gateway's handler."""
+    Atlassian, asked of its one target, whichever way the connection signs in
+    (a service account's key or an account's email and API token). Any other
+    connection has no words to sign."""
     spec = row.spec or {}
     if _signing is None or spec.get("room_only"):
         return False
@@ -1439,7 +1477,7 @@ def service_spec(row: AdminIntegration, permissions: list[str], lanes: gateway_l
     connection every agent signs in to with one credential; None for any
     other kind. A put replaces the spec the service holds, so every put of
     such a connection sends this: a connect, and the hand-over of an
-    Atlassian pair (`_keep_basic_credential`).
+    Atlassian credential (`_keep_credential`).
 
     It is what the service is told of the connection (an MCP server's name,
     address and owner, `bab.mcp_connection`; nothing for Atlassian) plus
@@ -2919,7 +2957,8 @@ def _connect_okta(
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED, detail=f"the secrets add-on refused: {exc}")
         return row
     detail = f"{name} accepted the API token for {domain}; credential stored"
-    if not config.gateway_namespace:
+    if not config.gateway_namespace and first_gateway_on(config):
+        # Only the first gateway reads the synced copy; a room without one owes nobody a sync.
         detail += "; no gateway namespace is set, so it is not synced to the gateway yet"
     # "Agents may read and write" lifts the ceiling to the level that changes things; the
     # token's own admin role in Okta is the outer wall either way.
@@ -2930,8 +2969,8 @@ def _connect_okta(
         bab.put_integration(row.id, OKTA_VENDOR, for_service, ceiling, actor)
         # A service that serves Okta's tools itself makes each call with the token, so it is
         # handed it here: on the first connect and on every Replace, which is this same path.
-        kept = _keep_basic_credential(bab, row.id, OKTA_VENDOR, for_service, ceiling, actor, {"token": token},
-                                      what="the API token")
+        kept = _keep_credential(bab, row.id, OKTA_VENDOR, for_service, ceiling, actor, {"token": token},
+                                what="the API token")
     except ClientError as exc:
         admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED,
                                           detail=f"{detail}; the permission service refused: {exc}")
@@ -3253,6 +3292,9 @@ def _connect(
     check_auth(auth, identity, secrets)
     if groups and auth != MCP_SERVER_AUTH:
         raise ConnectRefused("only an MCP server can be offered to some groups and not to others")
+    if gateway_holds(vendor, auth) and not gateway_credentials_on(config):
+        # Nothing is stored and nobody is asked: no gateway this room names could use the credential.
+        raise ConnectRefused(NOTHING_SERVES.format(name=name.strip() or "the vendor"))
     bab = notes if notes is not None and notes.service is not None else _bab(clients)
     if auth == SLACK_AUTH:
         return _connect_slack(session, clients, vendor=vendor, name=name, base_access=base_access, trust=trust,
@@ -3341,20 +3383,23 @@ def connect(session: Session, clients: Clients | None, config: Config, **fields)
     return row
 
 
-def _keep_basic_credential(bab, integration_id: str, vendor: str, spec: dict[str, Any], ceiling: list[str], actor: str,
-                           pair: dict[str, str], what: str = "the email and API token") -> str:
+def _keep_credential(bab, integration_id: str, vendor: str, spec: dict[str, Any], ceiling: list[str], actor: str,
+                     credential: dict[str, str], what: str = "the email and API token") -> str:
     """Hand a connection's own credential to the permission service to keep,
-    and say so for the row's detail: an Atlassian connection's email and API
-    token, or Okta's API token (`what` names it in the detail). The service
-    needs it to make the connection's calls itself: carried for a second
-    gateway (`carried_target`) or as tools it serves. The first gateway reads
-    its own copy from the secrets service as before, so a room that runs both
-    serves the connection from either.
+    and say so for the row's detail (`what` names it there): an Atlassian
+    connection's email and API token (`{"email", "token"}`, which the service
+    sends as Basic) or its service account's key (`{"token"}` alone, sent as
+    a Bearer), or Okta's API token. The service needs it to make the
+    connection's calls itself: carried for a second gateway
+    (`carried_target`) or as tools it serves. The first gateway reads its own
+    copy from the secrets service as before, so a room that runs both serves
+    the connection from either. The service keeps one shape for a connection:
+    saving either replaces the other.
 
     Saving the connection is the only hand-over there is: the secrets service
-    never gives a value back, so the room cannot pass on a pair it was given
-    before. A connection made earlier is handed over when an admin saves it
-    again.
+    never gives a value back, so the room cannot pass on a credential it was
+    given before. A connection made earlier is handed over when an admin
+    saves it again.
 
     The hand-over is a put of the connection, and a put replaces the spec the
     service holds, so it carries `spec`: the one the put before it sent, tool
@@ -3363,12 +3408,13 @@ def _keep_basic_credential(bab, integration_id: str, vendor: str, spec: dict[str
     Only a service that keeps this vendor's credential is handed one. Its
     listing says so by answering `credential_kept` for the row; a service that
     does not answer is left as it was and nothing is added to the detail. A
-    refusal (`ClientError`) is the caller's to put on the row. The pair is
-    never logged and never part of what is returned."""
+    refusal (`ClientError`) is the caller's to put on the row: that is where
+    a service that does not take a credential in this shape says so. The
+    credential is never logged and never part of what is returned."""
     listed = next((i for i in bab.integrations(actor) if i.get("integration") == integration_id), {})
     if listed.get("credential_kept") is None:
         return ""
-    bab.put_integration(integration_id, vendor, spec, ceiling, actor, credential=dict(pair))
+    bab.put_integration(integration_id, vendor, spec, ceiling, actor, credential=dict(credential))
     return f"; the permission service keeps {what} as well"
 
 
@@ -3422,7 +3468,9 @@ def _connect_cloud_or_token(
     if secrets and (sero is None or not config.sero_url):
         raise ConnectRefused("the Secrets add-on is off, so the room has nowhere to hold the credential; turn it on first")
     probe_note = ""
-    basic_pair: dict[str, str] | None = None
+    # An Atlassian connection's credential as the permission service keeps it, and what the
+    # row's detail calls it (`_keep_credential`); None for every other vendor.
+    kept: tuple[dict[str, str], str] | None = None
     if auth in TOKEN_AUTHS:
         address = mcp_address(address)
     if auth == BASIC_AUTH:
@@ -3432,13 +3480,17 @@ def _connect_cloud_or_token(
             _basic_probe(name, address, identity[BASIC_USER_KEY], secrets[SECRET_KEY])
             probe_note = f"{name} accepted the email and API token; "
         if vendor == ATLASSIAN_VENDOR:
-            # The same pair, apart, as the permission service keeps it (`_keep_basic_credential`).
-            basic_pair = {"email": identity[BASIC_USER_KEY], "token": secrets[SECRET_KEY]}
+            # The same pair, apart: the service sends it as Basic.
+            kept = ({"email": identity[BASIC_USER_KEY], "token": secrets[SECRET_KEY]}, "the email and API token")
         secrets = {SECRET_KEY: f"{identity[BASIC_USER_KEY]}:{secrets[SECRET_KEY]}"}
-    elif auth == "token" and address and vendor in PROBED_TOKEN_VENDORS:
-        # A service account's key is checked the same way, as the Bearer the gateway sends.
-        _bearer_probe(name, address, secrets[SECRET_KEY])
-        probe_note = f"{name} accepted the service account API key; "
+    elif auth == "token":
+        if address and vendor in PROBED_TOKEN_VENDORS:
+            # A service account's key is checked the same way, as the Bearer the gateway sends.
+            _bearer_probe(name, address, secrets[SECRET_KEY])
+            probe_note = f"{name} accepted the service account API key; "
+        if vendor == ATLASSIAN_VENDOR:
+            # The key alone: the service sends it as a Bearer.
+            kept = ({"token": secrets[SECRET_KEY]}, "the service account API key")
     spec: dict[str, Any] = {
         # An MCP server's whole address is `url`; a kind with none keeps the empty `address` it always had.
         **({"url": address} if address and auth in TOKEN_AUTHS else {"address": address}),
@@ -3488,7 +3540,8 @@ def _connect_cloud_or_token(
         detail = f"AWS agreed: {minter} assumed the role in account {probe['account']}"
     elif auth == "aws_role":
         detail = "not checked with AWS: the gateway\'s admin plane is not wired; the role is taken at its word"
-    if secrets and not config.gateway_namespace:
+    if secrets and not config.gateway_namespace and first_gateway_on(config):
+        # Only the first gateway reads the synced copy; a room without one owes nobody a sync.
         detail += "; no gateway namespace is set, so it is not synced to the gateway yet"
     if models:
         # No Bedrock read at connect: the permission service's AWS probe assumes the role
@@ -3530,8 +3583,9 @@ def _connect_cloud_or_token(
                 detail += "; connected in the permission service with nothing to grant: it serves Bedrock models only"
             else:
                 detail += "; connected in the permission service, agents may ask for its read permissions"
-            if basic_pair is not None:
-                detail += _keep_basic_credential(bab, row.id, vendor, spec_for_bab, ceiling, actor, basic_pair)
+            if kept is not None:
+                credential, what = kept
+                detail += _keep_credential(bab, row.id, vendor, spec_for_bab, ceiling, actor, credential, what=what)
         except ClientError as exc:
             admin_store.set_integration_state(session, row.id, state=admin_store.STATE_FAILED, detail=f"{detail}; the permission service refused: {exc}")
             return row

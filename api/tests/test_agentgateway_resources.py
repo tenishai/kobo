@@ -190,6 +190,7 @@ def _owed(row: AdminIntegration) -> dict[str, dict]:
 
 
 ATLASSIAN = _row("atlassian", auth=ai.BASIC_AUTH, url="https://mcp.atlassian.com/v2/mcp", identity={"email": "bot@example.com"})
+ATLASSIAN_BY_KEY = _row("atlassian", auth="token", url="https://mcp.atlassian.com/v2/mcp")
 GITHUB = _row("github", auth=ai.GITHUB_AUTH)
 
 
@@ -233,8 +234,8 @@ def test_a_room_with_two_gateways_moves_every_server_the_permission_service_carr
     stays = _owed(_row("tracker", auth="token", url="https://tracker.example/mcp"))
     assert sorted(carried) == ["amplitude-mcp", "atlassian", "datadog-mcp", "github-mcp", "github-mcp-write", "notes-mcp"]
     assert all(ai.carried_target(spec) for spec in carried.values()) and not ai.carried_target(stays["tracker"])
-    # Atlassian by a service account's key is a credential the permission service does not keep.
-    assert not ai.carried_target(ai.target_spec(_row("atlassian", auth="token", url="https://mcp.atlassian.com/v2/mcp")))
+    # Atlassian by a service account's key is carried as the pair is: the service keeps either.
+    assert ai.carried_target(ai.target_spec(ATLASSIAN_BY_KEY)) and "auth_scheme" not in ai.target_spec(ATLASSIAN_BY_KEY)
 
     first, cluster = _FirstGateway(), _Cluster()
     first.targets = {**carried, **stays}
@@ -390,6 +391,8 @@ def test_the_permission_service_signs_a_server_only_where_the_second_gateway_ser
     for name, spec in owed().items():
         pair.put_target(name, spec)
     assert first.targets == {} and ai.sign_rules(GITHUB) and ai.sign_rules(ATLASSIAN)
+    # A connection made with a service account's key is sent the same rules as one made with a pair.
+    assert ai.sign_rules(ATLASSIAN_BY_KEY) == ai.sign_rules(ATLASSIAN)
     served = {t["name"]: t["spec"] for t in pair.list_targets()}
     assert sorted(served) == ["atlassian", "github-mcp", "github-mcp-write"]
     assert {name: spec["tool_scopes"] for name, spec in served.items() if "tool_scopes" in spec} == {
@@ -402,6 +405,8 @@ def test_the_permission_service_signs_a_server_only_where_the_second_gateway_ser
         pair.put_target(name, spec)
     served = {t["name"]: t["spec"] for t in pair.list_targets()}
     assert served["github-mcp"]["required_scope"] == plain["github-mcp"]["required_scope"]
+    assert ai.signs_writes(ATLASSIAN_BY_KEY)
+    assert ai.target_spec(ATLASSIAN_BY_KEY)["tool_scopes"] == served["atlassian"]["tool_scopes"]
     for agent, scopes, target in (
         ("reader", ("atlassian:read",), "atlassian"),
         ("editor", ("atlassian:jira-write", "atlassian:read"), "atlassian"),

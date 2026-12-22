@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AdminPanel from "../../pages/AdminPanel.svelte";
 import { navigate } from "../../lib/router.svelte";
+import { catalogFor, gatewayHolds } from "../../lib/admin/catalog";
 import { renderWithClient, stubFetch } from "../../test-utils/render";
 
 // The demo's contract: the panel mounts from the hash, a pane opens from a
@@ -363,6 +364,33 @@ describe("AdminPanel", () => {
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(screen.queryByLabelText(/token/i)).toBeNull();
     expect(document.querySelector("#integration-form input[type=password]")).toBeNull();
+  });
+
+  it("a room whose tool gateway keeps no credential itself does not offer the kinds only a gateway holds", async () => {
+    // The room says so on the page's answer; a row it already holds of such a kind still shows.
+    const FASTLY = {
+      id: "fastly", vendor: "fastly", name: "Fastly", base_access: "read", state: "applied", state_detail: "credential stored",
+      credential_ref: "apps/kobo/integrations/fastly", spec: { auth: "token", identity: {}, secret_keys: ["TOKEN"] },
+      created_by: "kyle@example.com", created_at: "", updated_at: "",
+    };
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": ADDONS,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r@sha256:1", cluster: "agents-dev", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [FASTLY], gateway_credentials: false },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    expect(await screen.findByText("Fastly")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    expect(await screen.findByRole("button", { name: "Add Atlassian" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Okta" })).toBeTruthy();
+    for (const vendor of ["Azure", "Wiz", "Fastly"]) {
+      expect(screen.queryByRole("button", { name: `Add ${vendor}` })).toBeNull();
+    }
+    expect(catalogFor(true, false).filter(gatewayHolds)).toEqual([]);
+    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure", "wiz", "fastly"]);
+    expect(catalogFor(false, false).some((c) => c.id === "datadog")).toBe(false);
   });
 
   it("Atlassian asks for a service account's API key first, and for a user's email with their token on request", async () => {

@@ -1628,10 +1628,20 @@ export async function putAdminModels(changes: AdminModelChange[]): Promise<Admin
   return parse<AdminModelsView & { changed: string[]; gateway_result: string | null }>(res);
 }
 
-export async function fetchAdminIntegrations(): Promise<AdminIntegration[]> {
+/** The Integrations page as the room answers it. */
+export type AdminIntegrationsPage = {
+  integrations: AdminIntegration[];
+  /** A kind whose credential a tool gateway holds itself (a vendor's plain token, a key
+   * pair, an Azure app registration) can be connected here. False in a room whose tool
+   * gateway reaches every vendor through the permission service, which keeps none of
+   * those: the page does not offer them and a connect is refused. A room that predates
+   * the key leaves it out, which reads as true. */
+  gateway_credentials?: boolean;
+};
+
+export async function fetchAdminIntegrations(): Promise<AdminIntegrationsPage> {
   const res = await fetch("/api/admin/integrations");
-  const body = await parse<{ integrations: AdminIntegration[] }>(res);
-  return body.integrations;
+  return parse<AdminIntegrationsPage>(res);
 }
 
 export async function connectAdminIntegration(input: AdminConnectIntegration): Promise<AdminIntegration> {

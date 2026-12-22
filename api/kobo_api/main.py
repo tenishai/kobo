@@ -6380,7 +6380,12 @@ def create_app(
         # move it into the room; a row whose values the room no longer holds says so.
         rows.extend(room_credentials.deployment_rows({r["id"] for r in rows}, app.state.clients, app.state.config))
         room_credentials.annotate(rows, app.state.clients, app.state.config)
-        return JSONResponse({"integrations": rows})
+        # `gateway_credentials`: whether a kind whose credential a tool gateway holds itself can
+        # be connected here; false, the page does not offer those kinds and a connect is refused.
+        return JSONResponse({
+            "integrations": rows,
+            "gateway_credentials": admin_integrations_flow.gateway_credentials_on(app.state.config),
+        })
 
     @app.get("/api/admin/models")
     def admin_models(

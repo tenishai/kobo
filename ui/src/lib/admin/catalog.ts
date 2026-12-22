@@ -240,11 +240,22 @@ export const DATADOG_GATEWAY: CatalogEntry = {
   note: "Make the application key under a service account, not a person, so it outlives them.",
 };
 
+/** A kind whose credential only a tool gateway holds itself: a vendor's plain token, a key
+ * pair, an Azure app registration. Atlassian's token is not one: the permission service
+ * keeps a service account's key as it keeps a user's email and token. */
+export function gatewayHolds(c: CatalogEntry): boolean {
+  return c.auth === "api_keys" || c.auth === "azure_federated" || (c.auth === "token" && c.id !== "atlassian");
+}
+
 /** The catalog as this room offers it: Datadog's shape follows whether the permission
  * service is on. Slack and GitHub are offered either way: the room's own needs ride
- * their credential (kobo#377), whatever agents may be granted. */
-export function catalogFor(accessOn: boolean): CatalogEntry[] {
-  return accessOn ? CATALOG : CATALOG.filter((c) => !ACCESS_ONLY.has(c.auth)).map((c) => (c.id === "datadog" ? DATADOG_GATEWAY : c));
+ * their credential (kobo#377), whatever agents may be granted. `gatewayCredentials` is
+ * the room's word on the kinds a tool gateway holds the credential for (`gatewayHolds`):
+ * false in a room whose gateway reaches every vendor through the permission service,
+ * where nothing could serve one, so they are left out. */
+export function catalogFor(accessOn: boolean, gatewayCredentials = true): CatalogEntry[] {
+  const all = accessOn ? CATALOG : CATALOG.filter((c) => !ACCESS_ONLY.has(c.auth)).map((c) => (c.id === "datadog" ? DATADOG_GATEWAY : c));
+  return gatewayCredentials ? all : all.filter((c) => !gatewayHolds(c));
 }
 
 /** A listed vendor as a tile: the MCP server form with everything but the key filled in. */
