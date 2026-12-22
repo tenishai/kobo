@@ -8,6 +8,72 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **A waiting request can be taken back.** With the permission service's release after
+  0.4.54, a request that still waits for a reviewer can be withdrawn by its own side.
+  - On an agent's Access tab, **Take back** sits beside a change that waits under
+    **Approved changes**, and under a Read access switch that reads **Waiting for
+    review**. One press, and the change is off the list or the switch is off again.
+    Nothing was granted, so nothing is revoked.
+  - Who may: the person who filed the request, or whoever may file one for that agent,
+    which is its owner, a person who manages it or a room operator. A person who only
+    sees the agent may not, and the agent's own account never. The permission service
+    takes a withdrawal from any caller of the room's, so the room checks this before
+    it asks.
+  - It reads **withdrawn** from then on, with who took it back: on Admin, Review, on
+    the Access tab and in `kobo_get_write_request`. It is never shown as denied, and a
+    reviewer who had it open can no longer decide it. Only a request that still waits
+    can be taken back: one already decided answers 409 with what it is.
+  - `POST /api/agents/{name}/access/requests/{id}/withdraw`, which is also the
+    operation `kobo_withdraw_write_request`, takes a waiting write request, a waiting
+    request for permissions and the one a Read access switch filed, with an optional
+    `reason`. Each is one audit row, `access.withdraw`, that says what was taken back
+    and who had asked for it.
+  - `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it, carries
+    `can_take_back` on a waiting change and on a `read_access` that waits, and
+    `requests` under `read_access`: each read request that waits.
+  - In front of a permission service without the route, **Take back** is not shown
+    and the operation says in a sentence that it needs a newer permission service. A
+    reviewer ends the request there, as before.
+- **A custom change over REST is said in words.** The permission service's release
+  after 0.4.54 takes a custom change on Google Cloud, Azure, Okta, Fastly and Google
+  Workspace: a service, a method, a path and the keys of a body. On Admin, Review and
+  under **What it opens** on the Access tab, each call it opens reads "A POST call to
+  compute" with the exact path under it, then **Any body** or the body keys it may
+  set, that a `*` in the path is any one whole segment, and the address it is sent
+  to. A custom change keeps its **Custom change** label once it is approved, denied or
+  taken back, on Review and on the Access tab: the label is read from the row itself.
+  A permission service that does not mark its rows is labelled as before, while the
+  request waits.
+- **A Google Cloud project names the service account its changes run as.** A change
+  on Google Cloud runs as an account of its own, never the one reads use. Where the
+  permission service takes changes on Google Cloud, the connect sheet for a project
+  has one more field, **Service account for changes (optional)**, and a connected
+  project's row has **Edit**, which sets, changes or clears it without connecting the
+  project again. That works for a project picked under an organization too.
+  - It must be a service account's email. Anything else is refused and nothing is
+    saved. It goes to the permission service as `change_service_account`, and only
+    when one is named: a project with none is described as it always was.
+  - `PUT /api/admin/integrations/{id}/change-account` is the route behind **Edit**.
+    The ceiling, the parent and everything an agent holds on the project stay as
+    they are.
+  - A change requested on a project that names none is flagged for its reviewer by
+    the permission service, and the flag reads on Review as every flag does.
+  - In front of a permission service that takes no change on Google Cloud, neither
+    the field nor **Edit** is shown (`gcp_changes` on `GET /api/admin/integrations`).
+- **A change on Google Cloud or Azure reaches its tool.** The permission service's
+  own tools for the two clouds each have one tool that changes things, behind a
+  gateway scope of its own (`gcp:write`, `azure:write`). An agent earns that scope
+  when a change is approved for it on the vendor and loses it when the change is
+  revoked or runs out, on the passes every grant rides. Read access never earns it,
+  whichever way the tool's card names what opens it.
+- `kobo_list_write_options` answers `ask_on`, the connection to name from here on for
+  that agent: the connection itself, or the agent's own repository set on GitHub, or
+  null with why not where none can be asked for yet. The permission service is asked
+  for the agent, and the answer agrees with `change_reach.ask_on` in the agent's
+  access. `kobo_get_write_option` passes on what the service says of an option
+  besides: `family`, the tools it can open, and `ask_on`. A permission service that
+  does not say leaves `ask_on` out.
+- `tools/list` is 19,678 characters, from 19,458.
 - **Read access is one switch for each connection.** On an agent's Access tab every
   connected account has one switch, **Read access**, on or off, with one line that says
   what read covers there in the catalogue's own words. Nothing is ticked.
@@ -81,13 +147,21 @@ All notable changes to kobo are documented here. The format follows
   - What an agent is told about its own access names the parts of a change this room
     keeps closed, and says a call outside a change is refused.
   - An MCP server connected with one token sends the permission service its tools by
-    name (`spec.tools`), which a change that names tools is picked from. A server
-    connected before this is connected again by a room admin to send them: the service
-    takes the list only with a save of the connection.
+    name (`spec.tools`), which a change that names tools is picked from.
   - `tools/list` is 18,863 characters, from 18,558.
 
 ### Changed
 
+- **A connected MCP server's tools reach the permission service with nobody connecting
+  it again.** A change that names tools is picked from the list the permission service
+  keeps for the server. The room sent that list only when a server was connected, so a
+  server connected earlier had to be connected again. With the permission service's
+  release after 0.4.54 the room sends it, by name and from its own row, on the pass
+  that keeps the tool rules current: within five minutes, and again whenever the
+  room's list changes. An agent's access stops saying a request cannot name a tool
+  once the list is there. A permission service from before that is sent the list
+  with a save of the connection, as before. A server whose app issues its own tokens
+  has no list, and a change there is still for every tool.
 - **A change is never read as a permission held whole.** A change approved for one scope
   on Atlassian no longer brings the read scope of Atlassian's target with it on a
   gateway that holds nothing to the scope.
