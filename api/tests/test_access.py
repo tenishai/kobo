@@ -6808,7 +6808,7 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
     assert not any(admin_integrations.gateway_holds("azure", kind)
                    for kind in ("azure_parent", "azure_subscription", "azure_federated"))
     page = client.get("/api/admin/integrations", headers=headers).json()
-    assert page == {"integrations": [], "gateway_credentials": False, "write_by_request": []}
+    assert page == {"integrations": [], "gateway_credentials": False, "write_by_request": [], "gcp_changes": False}
     assert sero.puts == [] and bab.integrations("x") == []
     key = {"vendor": "atlassian", "name": "Atlassian", "base_access": "read", "auth": "token",
            "secrets": {"TOKEN": "key-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
@@ -10563,3 +10563,321 @@ def test_what_a_change_reaches_is_read_off_the_target_the_service_carries_and_a_
     assert offered == ["atlassian_jira_issues_read", "atlassian_jira_issues_write"]
     rules = admin_integrations.service_spec(atlassian, offered, signed)["tool_rules"]
     assert rules["default"] == offered and rules["tools"]["createJiraIssue"] == ["atlassian_jira_issues_write"]
+
+
+# --- the last slice: a request taken back, a change tool's scope, Google Cloud's change account ---
+
+def test_a_waiting_request_is_taken_back_by_whoever_filed_it_or_may_ask_and_never_reads_as_denied(tmp_path, fake_storage):
+    """Gate (authorization) and wire shape (`POST /api/agents/{name}/access/requests/{id}/withdraw`,
+    `kobo_withdraw_write_request`): the permission service takes a withdrawal from any console
+    caller, so the room checks who asks. The person who filed the request may, and so may whoever
+    may file one for the agent: its owner, a person who manages it, a room operator. A person who
+    only sees the agent may not, and the agent's own account never, whatever else it was made
+    (here a room operator). It works for a write request and for the request a Read switch
+    filed. The request then reads `withdrawn`, with who took it back, on Review, on the Access tab
+    and in `kobo_get_write_request`; it is never denied, nothing is granted, and one audit row
+    says what was taken back. Only a request that still waits can be. In front of a permission
+    service with no such route the access answer offers nothing and the route says so."""
+    from kobo_api import main
+    from kobo_api.models import AuditLog
+
+    c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
+    owner, ops, manager = as_("owner@example.com"), as_("ops@example.com"), as_("manager@example.com")
+    stranger, itself = as_("stranger@example.com"), as_("agent-ledger@room-project.iam.gserviceaccount.com")
+    bab._catalogue["datadog"] = _DATADOG_LEVELS
+    bab.put_integration("datadog", "datadog", {"name": "Datadog"},
+                        [p["name"] for g in _DATADOG_LEVELS["groups"] for p in g["permissions"]], "ops@example.com")
+    take_back = lambda rid, who, **body: c.post(f"/api/agents/ledger/access/requests/{rid}/withdraw", headers=who, json=body)
+
+    def account(who, connection):
+        page = c.get("/api/agents/ledger/access", headers=who).json()
+        return next(a for v in page["vendors"] for a in v["accounts"] if a["id"] == connection)
+
+    change = c.post("/api/agents/ledger/access/write/requests", headers=owner, json=_SHEET_ASK).json()["id"]
+    (waiting,) = account(owner, "gworkspace")["pending_changes"]
+    assert (waiting["request_id"], waiting["can_take_back"]) == (change, True)
+    assert account(stranger, "gworkspace")["pending_changes"][0]["can_take_back"] is False
+
+    # Not theirs to take back: a person who only sees the agent, and the agent itself.
+    assert take_back(change, stranger).status_code == 403
+    refused = take_back(change, itself)
+    assert (refused.status_code, refused.json()["error"]) == (
+        403, "An agent cannot take back a request made for it. Its owner, a person who manages it or a room operator does.")
+    assert take_back(9999, owner).status_code == 404 and bab.withdrawals == []
+
+    # A person who manages the agent takes back what its owner filed.
+    taken = take_back(change, manager, reason="Asked for the wrong sheet.")
+    assert taken.status_code == 200, taken.text
+    assert {k: taken.json()[k] for k in ("id", "status", "connection", "kind", "requested_by", "decided_by", "reason")} == {
+        "id": change, "status": "withdrawn", "connection": "gworkspace", "kind": "scoped",
+        "requested_by": "owner@example.com", "decided_by": "manager@example.com", "reason": "Asked for the wrong sheet."}
+    assert bab.withdrawals == [(change, "Asked for the wrong sheet.", "manager@example.com")]
+    assert bab.grants("ledger", "x") == [] and account(owner, "gworkspace")["pending_changes"] == []
+    read = c.get(f"/api/agents/ledger/access/write/requests/{change}", headers=owner).json()
+    assert (read["status"], read["decided_by"], read["decision_reason"]) == (
+        "withdrawn", "manager@example.com", "Asked for the wrong sheet.")
+    assert c.get("/api/admin/access/requests", headers=ops).json()["requests"] == []
+    (listed,) = c.get("/api/admin/access/requests", params={"status": "all"}, headers=ops).json()["requests"]
+    assert (listed["id"], listed["status"], listed["decided_by"]) == (change, "withdrawn", "manager@example.com")
+    again = take_back(change, owner)
+    assert (again.status_code, again.json()["error"]) == (
+        409, f"request {change} is withdrawn: only a request that is still waiting can be taken back")
+
+    # The person who filed a request takes it back, though they no longer run the agent.
+    filed = bab.request("ledger", "gworkspace", ["gworkspace_files_read"], None, "stranger@example.com")["id"]
+    assert take_back(filed, as_("someone@example.com")).status_code == 403
+    assert take_back(filed, stranger).json()["status"] == "withdrawn"
+
+    # The Read switch's own request: the switch says which, and goes back to off.
+    assert c.put("/api/agents/ledger/access/read", headers=owner, json={"connection": "datadog"}).json()["changed"] is True
+    switch = account(owner, "datadog")["read_access"]
+    (asked,) = switch["requests"]
+    assert (switch["state"], asked["requested_by"], switch["can_take_back"]) == ("waiting", "owner@example.com", True)
+    assert account(stranger, "datadog")["read_access"]["can_take_back"] is False
+    assert take_back(asked["id"], owner).json()["kind"] == "standing"
+    switch = account(owner, "datadog")["read_access"]
+    assert (switch["state"], switch["requests"], switch["can_take_back"], switch["asks"]) == (
+        "off", [], False, ["datadog_all_read"])
+
+    # A permission service from before the route: nothing is offered, and the route says why.
+    bab.withdraw_route = False
+    older = c.post("/api/agents/ledger/access/write/requests", headers=owner, json=_SHEET_ASK).json()["id"]
+    assert account(owner, "gworkspace")["pending_changes"][0]["can_take_back"] is False
+    said = take_back(older, owner)
+    assert (said.status_code, said.json()["error"]) == (404, main.TAKE_BACK_NEEDS_NEWER)
+    assert [r["status"] for r in bab.requests("all", "ledger", "x") if r["id"] == older] == ["pending"]
+
+    with session_factory() as s:
+        rows = s.query(AuditLog).filter_by(action="access.withdraw").order_by(AuditLog.id).all()
+    assert [(r.target_id, r.outcome) for r in rows] == [(str(change), "ok"), (str(filed), "ok"), (str(asked["id"]), "ok")]
+    assert rows[0].summary == ("manager took back a change (Change cells of Totals and Notes!A:B in Budget 2027 and Forecast) "
+                               "for agent ledger on gworkspace, asked by owner@example.com")
+    assert rows[2].summary == "owner took back a request for datadog_all_read for agent ledger on datadog"
+
+
+def test_the_scope_of_a_tool_that_only_changes_things_is_earned_by_a_change_in_force_and_by_nothing_else():
+    """Gate (authorization): the permission service's Google Cloud and Azure toolsets put their one
+    tool that changes things behind a scope of its own (`gcp:write`, `azure:write`). Which change
+    a call may make is decided on each call, so the card may name no permission for that tool
+    (`*`), or it may name the changes. Either way the scope is earned by a change approved for a
+    scope and still in force on the vendor, and by nothing held whole: a read permission, a level
+    that covers it. A change that runs out gives it up. A tool that names `*` behind the card's
+    own scope opens for any permission of its vendor, as it always did."""
+    from kobo_api import gateway_lane
+    from kobo_api.gateway_lane import Change, Lanes, parse_cards
+
+    def card(vendor: str, named: list[str]) -> dict:
+        return _card(vendor, vendor, f"{vendor}:read", [
+            ("read", {"permissions": ["*"], "risk": "low"}),
+            ("change", {"permissions": named, "risk": "write", "required_scope": f"{vendor}:write"})])
+
+    for vendor in ("gcp", "azure"):
+        shape, read, write = f"{vendor}_dns_records_change", (f"{vendor}:read",), f"{vendor}:write"
+        for named in (["*"], [shape, f"{vendor}_custom_change"]):
+            lanes = Lanes(cards=parse_cards([card(vendor, named)]), known=True)
+            assert [lanes.lane_for(vendor, p).scopes for p in (f"{vendor}_compute_read", f"{vendor}_all_read")] == [read, read]
+            earned = lanes.change_lane(Change(vendor, shape, "example-prod"))
+            assert (earned.scopes, earned.handlers, earned.allow) == ((*read, write), (vendor,), (f"{vendor}.*",))
+            # The room manages the scope, so an agent that stops earning it loses it.
+            assert write in lanes.managed_scopes
+
+    # Read off what the agent holds in the permission service: a read grant, then a change, then one that ran out.
+    lanes = Lanes(cards=parse_cards([card("gcp", ["*"])]), known=True)
+    bab = FakeBab(integrations=[{"integration": "example-prod", "vendor": "gcp", "ceiling": ["gcp_compute_read"]}])
+    bab._catalogue["gcp"] = GCP_CATALOGUE
+    bab._grants[1] = {"id": 1, "agent": "ledger", "integration": "example-prod", "permission": "gcp_compute_read",
+                      "state": "active"}
+    scopes = lambda: {s for lane in gateway_lane.held_lanes(bab, "ledger", "x", lanes=lanes) for s in lane.scopes}
+    assert scopes() == {"gcp:read"}
+    bab._grants[2] = {"id": 2, "agent": "ledger", "integration": "example-prod", "permission": "gcp_dns_records_change",
+                      "state": "active", "kind": "scoped", "opens": [{"service": "dns", "method": "POST", "path": "x"}]}
+    assert scopes() == {"gcp:read", "gcp:write"}
+    bab._grants[2]["state"] = "expired"
+    assert scopes() == {"gcp:read"}
+    del bab._grants[1]
+    assert scopes() == set()
+
+    # A tool that names `*` behind its card's scope is any permission's, whatever its risk.
+    aws = _lanes().lane_for("aws", "aws_inventory_read")
+    assert (aws.scopes, aws.handlers) == (("aws:read",), ("aws",))
+
+
+def test_a_google_cloud_project_names_the_service_account_its_changes_run_as(tmp_path, fake_storage):
+    """Gate (authorization) and wire shape: a Google Cloud project may name the service account its
+    approved changes run as, at connect and afterwards without connecting again
+    (`PUT /api/admin/integrations/{id}/change-account`). It is an email of a service account or
+    it is refused and nothing is saved. The permission service is sent it as
+    `change_service_account` beside what it already holds: the ceiling, the parent and the
+    account reads act as stay as they were, and the probe that reads the project never names it.
+    A project that names none is described to the service exactly as before. The Integrations
+    page asks for it only where the service offers a change on Google Cloud (`gcp_changes`)."""
+    bab = _gcp_bab()
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab)
+    changes = "changes@example-prod-1234.iam.gserviceaccount.com"
+    body = {"vendor": "gcp", "name": "Example prod", "base_access": "read", "auth": "gcp_identity",
+            "identity": {"project": GCP_PROJECT}}
+    named = lambda account: {**body, "identity": {**body["identity"], "change_service_account": account}}
+    held = lambda: {i["integration"]: i for i in bab.integrations("x")}
+
+    refused = client.post("/api/admin/integrations", json=named("dana@example.com"), headers=headers)
+    assert refused.status_code == 409 and "service account's email address" in refused.json()["error"]
+    assert bab.integrations("x") == [] and bab.gcp_probes == []
+    org = {**body, "name": "example-platform", "auth": "gcp_parent",
+           "identity": {"parent_resource": "folders/123", "change_service_account": changes}}
+    assert "named on a project" in client.post("/api/admin/integrations", json=org, headers=headers).json()["error"]
+
+    row = client.post("/api/admin/integrations", json=named(changes), headers=headers).json()
+    assert row["state"] == "applied" and row["spec"]["change_service_account"] == changes
+    assert row["state_detail"].endswith(f"; approved changes run as {changes}")
+    assert bab.gcp_probes == [{"project": GCP_PROJECT, "service_account": None}]
+    assert held()["example-prod"]["spec"] == {"project": GCP_PROJECT, "service_account": None, "name": "Example prod",
+                                               "change_service_account": changes}
+
+    # A project picked under a folder is connected with none, and is given one afterwards.
+    org["identity"].pop("change_service_account")
+    assert client.post("/api/admin/integrations", json=org, headers=headers).status_code == 201
+    client.post("/api/admin/integrations/example-platform/accounts/connect", json={"projects": ["example-data-5678"]},
+                headers=headers)
+    before = held()["example-data-5678"]
+    assert before["spec"] == {"project": "example-data-5678", "service_account": None, "name": "Example data"}
+    edit = lambda account: client.put("/api/admin/integrations/example-data-5678/change-account", headers=headers,
+                                      json={"service_account": account})
+    assert edit("not-an-account").status_code == 409 and held()["example-data-5678"]["spec"] == before["spec"]
+    data = "changes@example-data-5678.iam.gserviceaccount.com"
+    saved = edit(data)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["spec"]["change_service_account"] == data and saved.json()["state"] == "applied"
+    after = held()["example-data-5678"]
+    assert after["spec"] == {**before["spec"], "change_service_account": data}
+    assert (after["ceiling"], after["parent"]) == (before["ceiling"], "example-platform") and len(bab.gcp_probes) == 2
+    # Cleared: the service is told of the project as it was before it named one.
+    cleared = edit("")
+    assert "change_service_account" not in cleared.json()["spec"] and held()["example-data-5678"]["spec"] == before["spec"]
+    assert cleared.json()["state_detail"].endswith("; no service account for changes is named")
+    assert client.put("/api/admin/integrations/example-platform/change-account", headers=headers,
+                      json={"service_account": data}).status_code == 409
+
+    # The page asks for the account only where the service offers a change on Google Cloud.
+    setup = lambda: client.get("/api/admin/integrations", headers=headers).json()["gcp_changes"]
+    assert setup() is False
+    bab._catalogue["gcp"] = {**GCP_CATALOGUE, "groups": [*GCP_CATALOGUE["groups"], {"name": "Changes", "permissions": [
+        {"name": "gcp_dns_records_change", "tier": "mutate", "shape": True}]}]}
+    assert setup() is True
+
+
+def test_a_connected_servers_tools_reach_the_permission_service_on_the_rules_pass_with_nobody_connecting_it_again(
+        session__admin_store):
+    """Data integrity: a change that names tools is picked from the list the permission service
+    keeps for the server (`spec.tools`). A server connected before the room passed that list on
+    has none there. The pass that keeps the rules current sends it, by name, from the room's own
+    row, on the same write as the rules; the row then says the list was sent, and an agent's
+    access stops saying a request cannot name a tool. A list the service already keeps is not
+    sent again. A service from before it took the list on that route is sent none and the access
+    answer still says so. An app that issues its own tokens has no list to send."""
+    from datetime import datetime
+
+    from kobo_api import admin_integrations, gateway_lane
+    from kobo_api.models import AdminIntegration
+    session = session__admin_store
+    listed = {"read": ["get_order", "search_orders"], "write": ["refund_order"]}
+    server = AdminIntegration(id="acme-tools", vendor="mcp", name="Acme Tools", base_access="write", state="applied",
+                              spec={"auth": "mcp_server", "url": "https://tools.acme.test/mcp", "tools": listed})
+    app = AdminIntegration(id="acme-app", vendor="mcp", name="Acme App", base_access="read", state="applied",
+                           spec={"auth": "mcp_server", "url": "https://app.acme.test/mcp", "sign_in": "identity"})
+    for row in (server, app):
+        row.created_by, row.created_at, row.updated_at = "ops@example.com", datetime(2026, 12, 22), datetime(2026, 12, 22)
+    session.add_all([server, app])
+    session.commit()
+
+    class _Clients:
+        liminal_admin = None
+
+    def room(**older) -> tuple[FakeBab, _Clients]:
+        bab = FakeBab(integrations=[{"integration": i, "vendor": "mcp", "ceiling": ["mcp_tools_read", "mcp_tools_write"],
+                                     "spec": {}} for i in ("acme-tools", "acme-app")], catalogue=LEASED_CATALOGUE)
+        for key, value in older.items():
+            setattr(bab, key, value)
+        clients = _Clients()
+        clients.bab = bab
+        return bab, clients
+
+    def note() -> list[str]:
+        offers = [{"name": "Changes", "permissions": [{"name": "mcp_tools_call", "tier": "mutate", "shape": True}]}]
+        lanes = gateway_lane.Lanes(known=True, servers=gateway_lane.server_parts("acme-tools"),
+                                   changes=(gateway_lane.ChangeTarget("acme-tools", "acme-tools-mcp", "acme-tools:write"),))
+        (vendor,) = admin_integrations.with_change_reach(session, [
+            {"id": "mcp:acme-tools", "groups": offers, "accounts": [{"id": "acme-tools", "connected": True}]}], lanes, [], [])
+        return vendor["accounts"][0]["change_reach"]["notes"]
+
+    unsent = [admin_integrations.CHANGE_NO_TOOL_LIST.format(name="Acme Tools")]
+
+    # A service from before the route took the list: the rules go, the list does not.
+    older, clients = room(lists_tools=False)
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 1
+    assert older.tools_puts == [] and "tools" not in older.integrations("x")[1]["spec"]
+    assert "tools_sent" not in server.spec and note() == unsent
+
+    # The service lists each connection's tools: the list rides the write, once.
+    bab, clients = room()
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 1
+    assert bab.tools_puts == [("acme-tools", listed)] and len(bab.rules_puts) == 1
+    kept = {i["integration"]: i for i in bab.integrations("x")}
+    assert kept["acme-tools"]["tools"] == listed and kept["acme-app"]["tools"] is None
+    session.expire_all()
+    assert session.get(AdminIntegration, "acme-tools").spec["tools_sent"] is True and note() == []
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.tools_puts) == 1
+    # The server lists another tool on a later connect: the room's row is what the service is sent.
+    row = session.get(AdminIntegration, "acme-tools")
+    row.spec = {**row.spec, "tools": {**listed, "write": ["refund_order", "tag_order"]}}
+    session.commit()
+    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 1
+    assert bab.tools_puts[-1] == ("acme-tools", {**listed, "write": ["refund_order", "tag_order"]})
+
+
+def test_the_write_options_answer_says_where_a_change_is_asked_for_as_the_agents_access_does(tmp_path, fake_storage):
+    """Wire shape (`GET /api/agents/{name}/access/write/options`, `kobo_list_write_options`): the
+    permission service is asked for the agent (`?agent=`) and the answer carries `ask_on`, the
+    connection to name from here on. It is the id the agent's access gives as an account's
+    `change_reach.ask_on`: the agent's own repository set on GitHub, whichever of the two ids
+    the options were asked with, null where the agent has no set yet, and the connection itself
+    anywhere else. A permission service that does not say leaves it out."""
+    from kobo_api import admin_integrations
+    c, h, bab, _, _ = _github_room(tmp_path, fake_storage)
+    bab._catalogue["github"]["groups"][0]["permissions"].append(
+        {"name": REVIEW_IN, "label": REVIEW_IN_SHAPE["label"], "tier": "mutate", "shape": True, "hidden": False,
+         "description": REVIEW_IN_SHAPE["description"]})
+    bab.shape_book[REVIEW_IN] = REVIEW_IN_SHAPE
+    with c.app.state.session_factory() as s:
+        row = admin_store.put_integration(
+            s, vendor="github", name="GitHub", base_access="read", credential_ref=None, actor="ops@example.com",
+            spec={"auth": admin_integrations.GITHUB_AUTH, "identity": {"app_id": "1", "installation_id": "151256501"}})
+        admin_store.set_integration_state(s, row.id, state=admin_store.STATE_APPLIED, detail="live")
+        s.commit()
+
+    def options(connection: str) -> dict:
+        answer = c.get("/api/agents/ledger/access/write/options", params={"connection": connection}, headers=h)
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    def reach() -> str | None:
+        page = c.get("/api/agents/ledger/access", headers=h).json()
+        (account,) = [a for v in page["vendors"] if v["id"] == "github" for a in v["accounts"]]
+        return account["change_reach"]["ask_on"]
+
+    # No repository set yet: nowhere to ask, and both say so.
+    none = options("github")
+    assert (none["ask_on"], none["options"][0]["ask_on"], none["options"][0]["offered"]) == (None, None, False)
+    assert "has no set of its own" in none["options"][0]["why_not"] and reach() is None
+
+    bab._integrations.append({"integration": "github-ledger", "vendor": "github", "kind": "account", "parent": "github",
+                              "ceiling": [*GITHUB_LEVELS, REVIEW_IN], "spec": {"repositories": ["acme/infra"]}})
+    on_connection, on_set = options("github"), options("github-ledger")
+    assert on_connection["ask_on"] == on_set["ask_on"] == reach() == "github-ledger"
+    assert on_connection["options"][0]["ask_on"] == "github-ledger" and "ask_on" not in on_set["options"][0]
+    assert on_set["options"][0]["offered"] is True
+    whole = c.get(f"/api/agents/ledger/access/write/options/{REVIEW_IN}", params={"connection": "github"}, headers=h).json()
+    assert whole["ask_on"] == "github-ledger"
+
+    # A permission service from before it took the agent: no word of it, and the access answer is as it was.
+    bab.shapes_know_agent = False
+    assert "ask_on" not in options("github") and reach() == "github-ledger"

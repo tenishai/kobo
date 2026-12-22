@@ -747,15 +747,19 @@ def register(offers: Registry, app: Any) -> None:
 
         Each connected account carries `read_access`, the Access tab's Read
         access switch: `state` (`on`, `off`, `part`: read held for one part,
-        `waiting`: a request waits), `asks` (what turning it on would
-        request) and `covers`. `kobo_turn_on_read_access` asks for all of
-        it in one request; `kobo_turn_off_read_access` takes it all back.
+        `waiting`: a request waits, listed under `requests`), `asks` (what
+        turning it on would request) and `covers`.
+        `kobo_turn_on_read_access` asks for all of it in one request;
+        `kobo_turn_off_read_access` takes it all back.
 
         Each connected account also carries `approved_changes`, the write
         access it holds for exactly what it is for (`said`, `approved_by`,
         `approved_at`, `term`, `flags`, and the `grant_id` that
         `kobo_remove_access` takes), and `pending_changes`, the ones that
-        wait for a reviewer. A permission marked `shape` is such a change
+        wait for a reviewer. `custom` marks a change no described option
+        covers. `can_take_back` on a waiting change, or on a `read_access`
+        that waits, says you may take the request back
+        (`kobo_withdraw_write_request`). A permission marked `shape` is such a change
         and is never asked for by name: start with
         `kobo_list_write_options`. Where an account carries `change_reach`,
         `ask_on` is the `connection` to ask on (null: `notes` say what to

@@ -1127,6 +1127,13 @@ class AdminConnectIntegration(BaseModel):
     # offers it to every group; left out keeps what the connection already has.
     groups: list[str] | None = Field(default=None, max_length=200)
 
+class AdminGcpChangeAccount(BaseModel):
+    """PUT .../integrations/{id}/change-account: the service account a connected
+    Google Cloud project's approved changes run as. Empty clears it."""
+
+    service_account: str = Field(default="", max_length=320)
+
+
 class SlackWakeRequest(BaseModel):
     """PUT .../slack/wake body: `wake` is one of `mention`, `thread`,
     `channel`; `emoji` is the emoji whose reaction also wakes the agent (an
@@ -4129,6 +4136,12 @@ class ReadAccessBody(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
 
 
+class WithdrawRequestBody(BaseModel):
+    """POST .../access/requests/{id}/withdraw: take a waiting request back."""
+
+    reason: str | None = Field(default=None, max_length=2000)
+
+
 class GitHubRepositoriesBody(BaseModel):
     """PUT .../github/repositories: the agent's one repository set (kobo#365),
     each "owner/name", one to two hundred, all from the room App's installation;
@@ -4173,6 +4186,11 @@ WRITE_TERM = ("No end date unless the request gives `days` (1 to 365). A reviewe
               "when approving.")
 WRITE_WAITS = ("It waits for a reviewer under Admin, Review. Nothing is granted until a person there approves it; "
                "they may narrow it, set how long it lasts, or deny it with a reason.")
+
+
+# What a person is told where the permission service cannot take a request back yet.
+TAKE_BACK_NEEDS_NEWER = ("A request cannot be taken back in this room yet: it needs a newer permission service, which "
+                         "a room admin updates. Until then a reviewer ends it under Admin, Review.")
 
 
 class WriteRequestBody(BaseModel):
@@ -5617,7 +5635,9 @@ def create_app(
     ) -> JSONResponse:
         """The Access section: what the agent holds, what is waiting, and the
         picker to ask for more. Visible to whoever may see the agent; the
-        decisions are bab's and the reviewer's."""
+        decisions are bab's and the reviewer's. A waiting change and a Read
+        switch that waits say `can_take_back`: whether this person may take
+        the request back, in a room whose permission service can."""
         bab, blocked = _bab_or_404()
         if blocked is not None:
             return blocked
@@ -5661,6 +5681,21 @@ def create_app(
         # for on, whether its calls are held to the scope here, and the tools the room
         # keeps closed, with why (`admin_integrations.with_change_reach`).
         vendors = admin_integrations_flow.with_change_reach(session, vendors, lanes, grants, pending)
+        # Whether this person may take back each thing that waits (`_may_take_back`), said on
+        # the waiting change and on the Read switch. Never where the service cannot do it.
+        takes_back = bab.takes_back()
+        waiting = {r.get("id"): r for r in pending}
+        for v in vendors:
+            for account in v.get("accounts", []):
+                for change in account.get("pending_changes") or []:
+                    row = waiting.get(change.get("request_id"))
+                    change["can_take_back"] = bool(takes_back and row is not None
+                                                   and _may_take_back(agent, request, session, row) is None)
+                switch = account.get("read_access")
+                if switch is not None:
+                    rows = [waiting.get(r.get("id")) for r in switch.get("requests") or []]
+                    switch["can_take_back"] = bool(takes_back and rows and all(
+                        row is not None and _may_take_back(agent, request, session, row) is None for row in rows))
         # An agent that runs its team's own code reaches what it is granted
         # only once its repository carries the room's wiring; say where
         # that stands. Never a reason to fail the tab.
@@ -6051,6 +6086,19 @@ def create_app(
             return JSONResponse({"error": exc.said}, status_code=exc.status)
         return _bab_refused(exc)
 
+    def _asked_on(out: dict, connection: str) -> dict:
+        """`{"ask_on": ...}` for a write-options answer, from the permission service's
+        own word for this agent, or `{}` from a service that does not say (one from
+        before `?agent=`). The service names the agent's own set where a change is
+        asked for there, null when the agent has none yet, and says nothing where a
+        change is asked for on the connection itself: that is then the connection.
+        So the answer reads as an account's `change_reach.ask_on` does in
+        `kobo_get_agent_access`: the id to pass, or null with why not beside it."""
+        if "ask_on" not in out:
+            return {}
+        elsewhere = any("ask_on" in o for o in out.get("shapes") or [])
+        return {"ask_on": out.get("ask_on") if elsewhere else connection}
+
     def _write_agent(session: Session, request: Request, name: str, connection: str, *, asks: bool):
         """`(bab, agent, None)` for a scoped write route, or `(None, None, refusal)`:
         access on, the agent visible, the connection offered to its group, and for a
@@ -6094,19 +6142,25 @@ def create_app(
         covers, asked for by naming exactly what it opens. Use it only
         when none of the other options fits what the agent must do, tell
         the person that is why, and expect its reviewer to see it marked
-        as a custom change. Next: `kobo_get_write_option`.
+        as a custom change. `ask_on`, when the answer has it, is the
+        connection to name from here on for this agent: this one, the
+        agent's own set where a change is asked for there, or null when
+        none can be asked for yet (`why_not` on the option says what
+        comes first). Next: `kobo_get_write_option`.
         """,
     )
     def agent_write_options(
         name: str, connection: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
         """What a connection can be asked to allow: the permission service's write
-        shapes for it, in brief. Anyone who sees the agent."""
-        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
+        shapes for it, in brief. Anyone who sees the agent. The service is asked
+        for this agent (`?agent=`), so the answer says where a change is asked
+        for (`_asked_on`)."""
+        bab, agent, refusal = _write_agent(session, request, name, connection, asks=False)
         if refusal is not None:
             return refusal
         try:
-            out = bab.shapes(connection, _bab_actor(request))
+            out = bab.shapes(connection, _bab_actor(request), agent=agent.name)
         except ClientError as exc:
             return _write_refused(exc, connection)
         return JSONResponse({
@@ -6116,9 +6170,11 @@ def create_app(
                          "dimensions": [{"name": d.get("name"), "required": d.get("required"),
                                          "values": d.get("values"), "max": d.get("max")}
                                         for d in o.get("dimensions") or []],
-                         "offered": o.get("offered"), "why_not": o.get("why_not"), "custom": bool(o.get("custom"))}
+                         "offered": o.get("offered"), "why_not": o.get("why_not"), "custom": bool(o.get("custom")),
+                         **({"ask_on": o.get("ask_on")} if "ask_on" in o else {})}
                         for o in out.get("shapes") or []],
             "why_not": out.get("why_not"),
+            **_asked_on(out, connection),
         })
 
     @app.get("/api/agents/{name}/access/write/options/{shape}")
@@ -6142,17 +6198,22 @@ def create_app(
         one dimension at a time. `custom` true marks the option for a
         change no described option covers: its dimensions name exactly
         what it opens, and it is only for when no other option fits.
+        `ask_on`, on an option that is asked for on the agent's own set and
+        not on this connection, is that set's id (null: it has none yet).
+        `family` says how the change is held, and `tools` the tools it can
+        open on a vendor's own MCP server.
         """,
     )
     def agent_write_option(
         name: str, shape: str, connection: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
-        """One write shape as the permission service describes it, with the term rule."""
-        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
+        """One write shape as the permission service describes it for this agent,
+        with the term rule."""
+        bab, agent, refusal = _write_agent(session, request, name, connection, asks=False)
         if refusal is not None:
             return refusal
         try:
-            out = bab.shapes(connection, _bab_actor(request))
+            out = bab.shapes(connection, _bab_actor(request), agent=agent.name)
         except ClientError as exc:
             return _write_refused(exc, connection)
         found = next((o for o in out.get("shapes") or [] if o.get("shape") == shape), None)
@@ -6324,13 +6385,15 @@ def create_app(
         guide="access-and-groups",
         refusal=Refusal.AFTER_VISIBILITY,
         description="""
-        One write request by its `id`. `status` is `pending`, `approved` or
-        `denied`; `decided_by`, `decided_at` and `decision_reason` say who
-        decided, when and (for a denial) why. `said` and `scope` are the
-        change as it stands: as granted once approved. `narrowed_from` is
-        the scope that was asked for when the reviewer granted less. A
-        pending request ends only when a reviewer decides it; to change
-        one, ask a reviewer to deny it and file another.
+        One write request by its `id`. `status` is `pending`, `approved`,
+        `denied` or `withdrawn` (taken back before a reviewer decided, which
+        is never a denial); `decided_by`, `decided_at` and `decision_reason`
+        say who decided or took it back, when and why. `said` and `scope`
+        are the change as it stands: as granted once approved.
+        `narrowed_from` is the scope that was asked for when the reviewer
+        granted less. `custom` true: a change no described option covers.
+        To change one that still waits, take it back with
+        `kobo_withdraw_write_request` and file another.
         """,
     )
     def agent_write_request_read(
@@ -6359,6 +6422,119 @@ def create_app(
             "requested_by": row.get("requested_by"), "requested_at": row.get("created_at"),
             "decided_by": row.get("decided_by"), "decided_at": row.get("decided_at"),
             "decision_reason": row.get("reason"), "narrowed_from": outcome.get("narrowed_from"),
+            "custom": bool(row.get("custom")),
+        })
+
+    # ---- A waiting request, taken back ------------------------------------------
+    # A request ends two ways before it grants anything: a reviewer denies it, or
+    # whoever asked takes it back. The permission service takes a withdrawal from
+    # any console caller, so who may is checked here, by the rule the room files by.
+
+    def _may_take_back(agent: Agent, request: Request, session: Session, row: dict) -> JSONResponse | None:
+        """None when the caller may take `row`, a request of `agent`'s, back: the
+        person who filed it, or whoever may file one like it for this agent (its
+        owner, a person who manages it, a room operator; for a request to work with
+        another agent, its owner or an operator, as at filing). Never the agent's
+        own account, whoever filed it."""
+        if _is_the_agent(agent, request, session):
+            return JSONResponse({"error": "An agent cannot take back a request made for it. Its owner, a person who "
+                                          "manages it or a room operator does."}, status_code=403)
+        filed_by = str(row.get("requested_by") or "").strip().lower()
+        email = (getattr(request.state, "iap_email", None) or "").strip().lower()
+        if email and email == filed_by:
+            return None
+        return _owner_or_operator_or_403(agent, request, managers=BAB_A2A_ASK not in (row.get("permissions") or []))
+
+    @app.post("/api/agents/{name}/access/requests/{request_id}/withdraw")
+    @offered(
+        "kobo_withdraw_write_request",
+        "Take back a request that still waits for review: a write request, or any other.",
+        area="access",
+        gate=Gate.MANAGER,
+        kind=Kind.DESTRUCTIVE,
+        guide="access-and-groups",
+        refusal=Refusal.AFTER_VISIBILITY,
+        description="""
+        Take back one request of `agent`'s that still waits for a reviewer,
+        by its `id`: a write request (`kobo_request_write_access`), a
+        request for permissions (`kobo_request_access`), or the one a Read
+        access switch filed (`request_id` from `kobo_turn_on_read_access`,
+        or `requests` under an account's `read_access`). Nothing is granted
+        and nothing is revoked. It then reads `withdrawn` wherever requests
+        are listed, with who took it back, and never as denied. `reason`
+        says why, for the record. A request that was already decided or
+        taken back is refused with what it is; it cannot be put back, only
+        filed again. The person who filed it may, and so may the agent's
+        owner, a person who manages it or a room operator; an agent never
+        takes back its own. In a room whose permission service cannot do
+        this yet, the answer says so, and a reviewer ends the request.
+        """,
+    )
+    def agent_request_withdraw(
+        name: str, request_id: int, payload: WithdrawRequestBody, request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Take a waiting request back. The request is read from this agent's own
+        list, so the path names the agent the caller may act for; who may is
+        `_may_take_back`; the permission service ends it as the person, and one
+        audit row says what was taken back and whose it was."""
+        bab, blocked = _bab_or_404()
+        if blocked is not None:
+            return blocked
+        agent = _visible_agent_or_404(session, request, name)
+        if isinstance(agent, JSONResponse):
+            return agent
+        actor = _bab_actor(request)
+        try:
+            row = next((r for r in bab.requests("all", agent.name, actor) if r.get("id") == request_id), None)
+        except ClientError as exc:
+            return _bab_refused(exc)
+        if row is None:
+            return JSONResponse({"error": f"{agent.name} has no request {request_id}"}, status_code=404)
+        block = _may_take_back(agent, request, session, row)
+        if block is not None:
+            return block
+        if row.get("status") != "pending":
+            return JSONResponse({"error": f"request {request_id} is {row.get('status')}: only a request that is still "
+                                          "waiting can be taken back"}, status_code=409)
+        where = row.get("integration")
+        scoped = row.get("kind") == BAB_SCOPED_KIND
+        what = (f"a change ({row.get('said') or row.get('shape')})" if scoped
+                else f"a request for {', '.join(row.get('permissions') or []) or 'access'}")
+        detail = {"integration": where, "permissions": list(row.get("permissions") or []), "kind": row.get("kind"),
+                  "requested_by": row.get("requested_by"), "reason": payload.reason,
+                  **({"said": row.get("said")} if scoped else {})}
+        try:
+            out = bab.withdraw(request_id, payload.reason, actor)
+        except ClientError as exc:
+            if isinstance(exc, BabRefused) and exc.status == 404 and (exc.said or "").strip() == "Not Found":
+                # The service has no such route: nothing was asked of it, and nothing is on record.
+                return JSONResponse({"error": TAKE_BACK_NEEDS_NEWER}, status_code=404)
+            audit.record(
+                session, request=request, action="access.withdraw", target_kind="access_request",
+                target_id=str(request_id), agent_name=agent.name, outcome=audit.OUTCOME_REFUSED, detail=detail,
+                summary=f"{audit.who(request)} took back {what} for agent {agent.name} on {where}; "
+                        "the permission service refused",
+            )
+            session.commit()
+            if isinstance(exc, BabRefused) and exc.said and exc.status in (404, 409, 422):
+                return JSONResponse({"error": exc.said}, status_code=exc.status)
+            return _bab_refused(exc)
+        out = out if isinstance(out, dict) else {}
+        audit.record(
+            session, request=request, action="access.withdraw", target_kind="access_request",
+            target_id=str(request_id), agent_name=agent.name, detail=detail,
+            summary=f"{audit.who(request)} took back {what} for agent {agent.name} on {where}"
+                    + ("" if actor == str(row.get("requested_by") or "").lower()
+                       else f", asked by {row.get('requested_by')}"),
+        )
+        session.commit()
+        return JSONResponse({
+            "id": request_id, "status": out.get("status") or "withdrawn", "connection": where,
+            "kind": row.get("kind"), "permissions": list(row.get("permissions") or []),
+            "said": row.get("said"), "requested_by": row.get("requested_by"),
+            "decided_by": out.get("decided_by") or actor, "decided_at": out.get("decided_at"),
+            "reason": out.get("reason"),
         })
 
     @app.get("/api/agents/{name}/github/repositories")
@@ -7142,13 +7318,18 @@ def create_app(
         # where write is now only asked for one change at a time, so the sheet does not ask.
         # Asked only of a permission service that just answered, so one that is down costs
         # the page one failed read and not five.
+        # `gcp_changes`: whether the permission service offers a change on Google Cloud, which
+        # is when a project is asked for the service account its changes run as.
         by_request = []
+        gcp_changes = False
         if answering:
             by_request = bab_write_by_request(bab, admin_integrations_flow.WRITE_CHOICE_VENDORS, _bab_actor(request))
+            gcp_changes = admin_integrations_flow.gcp_takes_changes(bab, _bab_actor(request))
         return JSONResponse({
             "integrations": rows,
             "gateway_credentials": admin_integrations_flow.gateway_credentials_on(app.state.config),
             "write_by_request": by_request,
+            "gcp_changes": gcp_changes,
         })
 
     @app.get("/api/admin/models")
@@ -7415,6 +7596,31 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=409)
         session.commit()
         return JSONResponse(admin_store.integration_dict(row), status_code=201)
+
+    @app.put("/api/admin/integrations/{integration_id}/change-account")
+    def admin_gcp_change_account(
+        integration_id: str, payload: AdminGcpChangeAccount, request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Name, change or clear the service account a connected Google Cloud
+        project's approved changes run as (`spec.change_service_account`),
+        without connecting the project again. Reads never use it. The row
+        as it then stands; 409 with a sentence for a value that is not a
+        service account's email, a row that is not a Google Cloud project,
+        or a permission service that refuses."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            row = admin_integrations_flow.set_gcp_change_account(
+                session, app.state.clients, integration_id=integration_id,
+                service_account=payload.service_account, actor=actor)
+        except (admin_integrations_flow.ConnectRefused, admin_store.AdminStoreError) as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        return JSONResponse(admin_store.integration_dict(row))
 
     @app.delete("/api/admin/integrations/{integration_id}")
     def admin_disconnect_integration(
