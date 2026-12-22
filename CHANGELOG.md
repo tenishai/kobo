@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.127] - 2026-12-22
+
 ### Added
 
 - **Admin > Services can open the tool gateway's own UI.** A room whose deployment gives
