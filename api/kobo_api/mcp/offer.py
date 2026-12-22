@@ -740,9 +740,17 @@ def _from_route(app: Any, route: Any, offer: Offer) -> Callable[..., Any]:
         return {"agent": arguments["agent"], **body} if of_an_agent else body
 
     run.__name__ = run.__qualname__ = offer.name
+    annotations = {**{parameter.name: parameter.annotation for parameter in parameters}, "return": dict}
     run.__signature__ = inspect.Signature(parameters, return_annotation=dict)  # type: ignore[attr-defined]
-    run.__annotations__ = {**{parameter.name: parameter.annotation for parameter in parameters}, "return": dict}
-    return audited(offer.name)(run)
+    run.__annotations__ = annotations
+    recorded = audited(offer.name)(run)
+    # The SDK finds the `ctx` argument by the annotations of the function it
+    # is handed, which is this one. `functools.wraps` passes annotations on
+    # as `__annotations__` up to Python 3.13 and as `__annotate__` from 3.14,
+    # and a function whose annotations were assigned has no `__annotate__`.
+    # Written here too, they are the same on every Python.
+    recorded.__annotations__ = dict(annotations)
+    return recorded
 
 
 def _is_model(field: Any) -> bool:

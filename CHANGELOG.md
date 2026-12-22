@@ -6,6 +6,43 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **An assistant can list, read and add vendor skills.** `kobo_list_vendor_skills` reads the
+  skills of the vendors a room admin offers, the Vendor skills list on an agent's Skills
+  section. A room can offer several hundred, so it takes an optional `vendor` (a
+  publisher's id, vendor or name) and `query` (words in a skill's id, name or description),
+  answers 50 unless `limit` says another number (200 at most), and says how many match
+  (`matched`) and how many of those it left out (`more`). Each skill is its `id`, `name`, a
+  one-line `description`, its `publisher`, its `terms`, and the `source` and `path` that
+  name it; `publishers` is every offered publisher with whether it is verified.
+  `kobo_get_vendor_skill` reads one skill's instructions, its file names and the commit the
+  room read it at. Both are reads, for anyone signed in. `kobo_set_agent_skills` takes a
+  new optional `vendor` list of `{"source", "path"}` picks: each is copied into the agent's
+  repository from its publisher's own repository at the commit the room read, in the same
+  update as any catalog adds, and one that cannot be added is named under `refused` with
+  the reason. It is the agent's owner's or a room operator's, as the page's Add is, and a
+  call that sends no `vendor` does what it did before.
+- **The admin Skills page finds a publisher by name.** A box above the table narrows the
+  rows as you type, and **Connected only** beside it keeps to the vendors the room is
+  connected to. Both narrow the rows shown and nothing else: the count at the top is still
+  every skill from every publisher.
+
+### Changed
+
+- **The room's MCP operations run on Python 3.14 as they do on 3.12.** An operation
+  declared on a route carries its argument types where the MCP SDK reads them on both, so
+  the room's request context is filled in by the server and is not asked of the caller.
+  The image and CI stay on 3.12.
+
+### Removed
+
+- **The two routes that copied one skill into a room's own catalog are gone.**
+  `POST /api/admin/skills/community` and `DELETE /api/admin/skills/community/{skill_id}`
+  were called by no page, assistant operation or script since an admin offers a vendor's
+  skills with one switch. A skill a room copied that way stays in its catalog under Company
+  skills, and the admin Skills page still says how many there are.
+
 ## [0.3.124] - 2026-12-22
 
 ### Added

@@ -28,7 +28,8 @@ own (`offer.FIRST_CLASS`); the rest an assistant runs by name with
 here at all: it is declared on its route with `@offered` (`kobo_list_models`,
 `kobo_get_guardrails`, `kobo_list_agent_skills`, `kobo_get_agent_persona`).
 One that answers less than its route does, so the answer stays small, is
-written here (`kobo_get_build_log`, `kobo_list_knowledge`).
+written here (`kobo_get_build_log`, `kobo_list_knowledge`,
+`kobo_list_vendor_skills`).
 Each function's own docstring is what an assistant reads as that
 operation's description (`functools.wraps` copies `__doc__` onto the audited
 wrapper) -- written as plain, client-facing sentences, not internal
@@ -84,6 +85,18 @@ _ACTIVITY_ROWS_MAX = 200
 # for another number. The route itself keeps the last 400.
 _BUILD_LOG_LINES = 100
 _EARLIER_LINES = re.compile(r"\.\.\. \((\d+) earlier lines trimmed\)")
+
+# `kobo_list_vendor_skills` answers this many skills unless asked for another
+# number, and never more than the second: a room can offer several hundred.
+_VENDOR_SKILLS = 50
+_VENDOR_SKILLS_MAX = 200
+# How much of a skill's description that list carries: its first line or so.
+_VENDOR_SKILL_LINE = 160
+_IN_THE_PUBLISHER = "said once for the skill's publisher, under `publishers`"
+_IN_THE_SKILL = (
+    "left out so a long list stays small; `kobo_get_vendor_skill` answers the repository, the commit and the "
+    "file names of one skill"
+)
 
 _SWITCHBOARD_DID_NOT_ANSWER = "The switchboard did not answer. Try again shortly."
 
@@ -161,7 +174,30 @@ ANSWERS: dict[str, Answer] = {
         rows="files",
         dropped={"content": "a file's whole text, given for the one file asked for by `filename`"},
     ),
+    "kobo_list_vendor_skills": Answer(
+        ("GET", "/api/skills/vendor"),
+        rows="skills",
+        dropped={
+            "vendor": _IN_THE_PUBLISHER,
+            "verified": _IN_THE_PUBLISHER,
+            "repo": _IN_THE_SKILL,
+            "commit": _IN_THE_SKILL,
+            "files": _IN_THE_SKILL,
+            "scripts": _IN_THE_SKILL,
+            "license": "left out so a long list stays small; `terms` says whether the skill can be added",
+            "page": "the skill's page at its publisher; the refusal for a skill listed with a link only gives it",
+            "about": "the vendors a skill is named for, which the page sorts its suggestions by",
+        },
+    ),
 }
+
+
+def _one_line(text: str, most: int = _VENDOR_SKILL_LINE) -> str:
+    """`text` on one line, cut at a word when it is longer than `most`."""
+    line = " ".join(str(text).split())
+    if len(line) <= most:
+        return line
+    return line[:most].rsplit(" ", 1)[0].rstrip(" ,;:.") + "..."
 
 
 def register(offers: Registry, app: Any) -> None:
@@ -423,6 +459,7 @@ def register(offers: Registry, app: Any) -> None:
     skills_catalog_endpoint = _endpoint(app, "GET", "/api/skills/catalog")
     build_log_endpoint = _endpoint(app, "GET", "/api/agents/{name}/build-log")
     knowledge_endpoint = _endpoint(app, "GET", "/api/agents/{name}/knowledge")
+    vendor_skills_endpoint = _endpoint(app, "GET", "/api/skills/vendor")
 
     @offers.read(
         "Every skill in the room's skills catalog.",
@@ -447,6 +484,68 @@ def register(offers: Registry, app: Any) -> None:
         finally:
             session.close()
         return ANSWERS["kobo_list_skills"].of(_parse(response))
+
+    @offers.read(
+        "The skills of the vendors a room admin offers, by vendor or by words.",
+        area="skills",
+        gate=Gate.ANYONE,
+        guide="the-harness",
+    )
+    @audited("kobo_list_vendor_skills")
+    async def kobo_list_vendor_skills(
+        ctx: Context, vendor: str | None = None, query: str | None = None, limit: int = _VENDOR_SKILLS
+    ) -> dict:
+        """The Vendor skills an agent's Skills section picks from: skills
+        from the vendors a room admin offers, each read from its
+        publisher's own public repository. `publishers` is every offered
+        publisher (`id`, `name`, `vendor`, whether it is `verified`, and
+        its `count` of skills). `skills` is each match's `id`, `name`, a
+        one-line `description`, its `publisher` (a publisher's `id`), its
+        `terms` (`link` cannot be added to an agent), and the `source` and
+        `path` that name it. A room can offer several hundred, so narrow
+        the list: `vendor` keeps to one publisher, by its `id`, `vendor`
+        or `name`, and `query` keeps to skills with every word of it in
+        their id, name or description. `limit` is how many to answer, 50
+        unless you ask for another number, 200 at most. `matched` is how
+        many skills match and `more` how many of those were left out.
+        `kobo_get_vendor_skill` reads one skill's instructions, and
+        `kobo_set_agent_skills` adds one to an agent with its `source`
+        and `path`. Any signed-in caller may list.
+        """
+        req = authz.room_request(app, get_user_email(ctx))
+        session = app.state.session_factory()
+        try:
+            response = await _off_loop(vendor_skills_endpoint, request=req, session=session)
+        finally:
+            session.close()
+        body = ANSWERS["kobo_list_vendor_skills"].of(_parse(response))
+        found = body["skills"]
+        note = None
+        if not body["publishers"]:
+            note = "No vendor's skills are offered in this room yet. A room admin offers them under Admin, Skills."
+        if vendor is not None and body["publishers"]:
+            wanted = vendor.strip().lower()
+            of = {p["id"] for p in body["publishers"] if wanted in (p["id"].lower(), p["vendor"].lower(), p["name"].lower())}
+            found = [skill for skill in found if skill["publisher"] in of]
+            if not of:
+                note = f"No offered publisher is called {vendor!r}. `publishers` lists the ones this room offers."
+        words = (query or "").lower().split()
+        if words:
+            found = [
+                skill for skill in found
+                if all(word in f"{skill['id']} {skill['name']} {skill['description']}".lower() for word in words)
+            ]
+        shown = found[: min(max(1, limit), _VENDOR_SKILLS_MAX)]
+        more = len(found) - len(shown)
+        if more:
+            note = f"{more} more match. Narrow the list with `vendor` or `query`, or ask for more with `limit`."
+        return {
+            **body,
+            "skills": [{**skill, "description": _one_line(skill["description"])} for skill in shown],
+            "matched": len(found),
+            "more": more,
+            **({"note": note} if note else {}),
+        }
 
     @offers.read(
         "The personas in the room's catalog: yours, or all of them.",

@@ -2221,8 +2221,6 @@ ADMIN_ROUTES = [
     ("PUT", "/api/admin/skills/offered/datadog", {"json": {"offered": True}}),
     ("POST", "/api/admin/skills/offered/connected", {}),
     ("GET", "/api/admin/skills/community/preview?source=github-com-acme-skills-head&path=a", {}),
-    ("POST", "/api/admin/skills/community", {"json": {"source": "github-com-acme-skills-head", "path": "a"}}),
-    ("DELETE", "/api/admin/skills/community/release-notes", {}),
     ("GET", "/api/group-requests", {}),
     ("POST", "/api/group-requests/1/done", {}),
     ("POST", "/api/group-requests/1/declined", {}),

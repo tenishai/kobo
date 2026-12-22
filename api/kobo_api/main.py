@@ -1082,14 +1082,6 @@ class SkillsOffered(BaseModel):
     offered: bool
 
 
-class CommunitySkillPick(BaseModel):
-    """One skill in one of the room's sources: the source's id and the skill's folder there."""
-
-    model_config = ConfigDict(extra="forbid")
-    source: str = Field(min_length=1, max_length=200)
-    path: str = Field(min_length=1, max_length=400)
-
-
 class AdminModelChanges(BaseModel):
     model_config = ConfigDict(extra="forbid")
     changes: list[AdminModelChange] = Field(default_factory=list, max_length=500)
@@ -6090,22 +6082,9 @@ def create_app(
 
     # --- Community skills (`kobo_api.community_skills`) ---------------------------
 
-    def _catalog_reread(session: Session) -> None:
-        """Make what was just written to the catalog searchable now."""
-        clients = app.state.clients
-        if clients is None or clients.storage is None:
-            return
-        try:
-            with app.state.catalog_ingest_lock:
-                ingest_indexes(session.get_bind(), clients.storage, configured_catalogs(app.state.config))
-            with app.state.catalog_lock:
-                app.state.catalog_loaded_at = time.monotonic()
-        except ClientError as exc:
-            log.warning("the catalog could not be read again after a change: %s", exc)
-
     def _community_storage():
         """Where the room's skills catalog is kept, or None for a room with
-        no catalog to add a community skill to."""
+        no skills catalog."""
         clients = app.state.clients
         if clients is None or not app.state.config.skills_bucket:
             return None
@@ -6114,8 +6093,8 @@ def create_app(
     # The admin Skills page reads two answers, both from the room's own
     # copy of its sources (`kobo_api.community_skills`): the sources and
     # where each stands, then each source's entries by revision. Neither
-    # reaches a source. What does is the periodic read, Refresh below, a
-    # change to the list of sources, and Add, which fetches one skill.
+    # reaches a source. What does is the periodic read, Refresh below and a
+    # change to the list of sources.
 
     @app.get("/api/admin/skills/sources")
     def admin_skill_sources(request: Request, session: Session = Depends(get_session)) -> Response:  # noqa: B008
@@ -6260,50 +6239,6 @@ def create_app(
             return JSONResponse(community_skills.preview(session, app.state.config, source, path))
         except community_skills.CommunityRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
-
-    @app.post("/api/admin/skills/community", status_code=201)
-    def admin_add_community_skill(
-        payload: CommunitySkillPick, request: Request, session: Session = Depends(get_session)  # noqa: B008
-    ) -> JSONResponse:
-        """Copy one community skill into the room's catalog, where an agent's
-        owner can attach it."""
-        blocked = _admin_panel_gate(request)
-        if blocked is not None:
-            return blocked
-        storage = _community_storage()
-        if storage is None:
-            return JSONResponse({"error": "this room has no skills catalog to add to"}, status_code=409)
-        actor = getattr(request.state, "iap_email", None) or "operator"
-        try:
-            entry = community_skills.add(session, storage, app.state.config, source_id=payload.source, path=payload.path,
-                                         actor=actor, now=rfc3339(datetime.now(UTC)))
-        except community_skills.CommunityRefused as exc:
-            session.rollback()
-            return JSONResponse({"error": str(exc)}, status_code=409)
-        session.commit()
-        _catalog_reread(session)
-        return JSONResponse(entry, status_code=201)
-
-    @app.delete("/api/admin/skills/community/{skill_id}")
-    def admin_remove_community_skill(
-        skill_id: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
-    ) -> JSONResponse:
-        """Take a community skill off the room's catalog."""
-        blocked = _admin_panel_gate(request)
-        if blocked is not None:
-            return blocked
-        storage = _community_storage()
-        if storage is None:
-            return JSONResponse({"error": "this room has no skills catalog"}, status_code=409)
-        actor = getattr(request.state, "iap_email", None) or "operator"
-        try:
-            out = community_skills.remove(session, storage, app.state.config, skill_id=skill_id, actor=actor)
-        except community_skills.CommunityRefused as exc:
-            session.rollback()
-            return JSONResponse({"error": str(exc)}, status_code=409)
-        session.commit()
-        _catalog_reread(session)
-        return JSONResponse(out)
 
     @app.get("/api/admin/integrations/mcp/vendors")
     def admin_mcp_vendors(request: Request) -> JSONResponse:
@@ -7077,6 +7012,22 @@ def create_app(
         )
 
     @app.get("/api/skills/vendor/preview")
+    @offered(
+        "kobo_get_vendor_skill",
+        "One offered vendor skill's instructions and file names.",
+        area="skills",
+        gate=Gate.ANYONE,
+        guide="the-harness",
+        description="""
+        Read one vendor skill before it is added to an agent: `text` is
+        the instructions an agent would read, `files` the names of the
+        skill's files, and `commit` the version of its publisher's
+        repository the room read it at, which is the version an agent
+        gets. `source` and `path` are the skill's own from
+        `kobo_list_vendor_skills`. Only for a publisher a room admin
+        offers. Any signed-in caller may read.
+        """,
+    )
     def vendor_skill_preview(
         source: str, path: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:

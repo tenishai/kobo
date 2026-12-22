@@ -15,9 +15,11 @@
   // added is a row too, marked Not verified.
   //
   // The page shows one count, every skill the rows hold, and nothing a
-  // person ticks changes it. Opening a row lists that publisher's skills,
-  // with a search and Preview, which shows the instructions an agent would
-  // read. Nothing is added from here.
+  // person ticks or types changes it. A box above the table finds a
+  // publisher by name and Connected only keeps to the vendors the room is
+  // connected to; both narrow the rows shown and nothing else. Opening a row
+  // lists that publisher's skills, with a search and Preview, which shows the
+  // instructions an agent would read. Nothing is added from here.
   //
   // The page opens from the room's own copy of its sources and never waits
   // on one. It reads the rows and where each stands (small, from the room's
@@ -91,6 +93,11 @@
   let open = $state<string | null>(null);
   let search = $state("");
   let showAll = $state(false);
+  // Which rows the table shows: the publishers whose name has every word
+  // typed, and only the connected ones when that is pressed. The count at
+  // the top is of every row and does not follow these.
+  let find = $state("");
+  let connectedOnly = $state(false);
   let busy = $state("");
   let newSource = $state("");
   let sourceError = $state("");
@@ -105,6 +112,10 @@
   const offers = $derived(page.data?.offers ?? []);
   const connected = $derived(page.data?.connected ?? []);
   const vendorName = (id: string): string => page.data?.publishers[id] ?? id;
+  const shownOffers = $derived.by(() => {
+    const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+    return offers.filter((o) => (!connectedOnly || o.connected) && words.every((w) => o.name.toLowerCase().includes(w)));
+  });
   const openOffer = $derived(offers.find((o) => o.id === open) ?? null);
   const openSources = $derived(openOffer === null ? [] : sources.filter((s) => openOffer.sources.includes(s.id)));
   const lists = createQuery(() => skillSourceEntriesQuery(openSources));
@@ -338,20 +349,29 @@
     {#if offers.length === 0}
       <p class="panel__empty">This room reads no repository. Add one under Repositories.</p>
     {:else}
-      <div class="table-card">
+      <div class="offers__narrow">
+        <input class="field__input page__search" type="search" bind:value={find}
+          placeholder="Find a publisher" aria-label="Find a publisher" autocomplete="off" />
+        <button type="button" class="offers__only" aria-pressed={connectedOnly}
+          disabled={!connectedOnly && !offers.some((o) => o.connected)} onclick={() => (connectedOnly = !connectedOnly)}>
+          Connected only
+        </button>
+      </div>
+    {/if}
+    {#if offers.length > 0 && shownOffers.length === 0}
+      <p class="panel__empty">No publisher matches that.</p>
+    {:else if offers.length > 0}
+      <div class="table-card offers-card">
         <table class="panel__table offers">
           <thead>
             <tr>
               <th scope="col" class="offers__col-switch">Offered</th>
               <th scope="col" class="offers__col-publisher">Publisher</th>
-              <th scope="col">Skills</th>
-              <th scope="col">Licence</th>
-              <th scope="col">Last read</th>
               <th scope="col"><span class="panel__sr">Its skills</span></th>
             </tr>
           </thead>
           <tbody>
-            {#each offers as o (o.id)}
+            {#each shownOffers as o (o.id)}
               {@const isOpen = open === o.id}
               {@const terms = licence(o)}
               <tr class="offers__row" class:offers__row--open={isOpen}>
@@ -379,15 +399,14 @@
                     {/if}
                     {#if o.connected}<span class="chip" title="This room has a connection to {vendorName(o.vendor)}">Connected</span>{/if}
                   </div>
+                  <p class="offers__facts">
+                    <span class="offers__num">{o.count === 1 ? "1 skill" : `${o.count} skills`}</span>
+                    {#if terms.word || terms.links}<span class="offers__licence">{[terms.word, terms.links].filter(Boolean).join(", ")}</span>{/if}
+                    <span class="offers__read" class:fail={o.error !== null}>{readAt(o)}</span>
+                  </p>
                   {#if o.note}<p class="offers__note">{o.note}</p>{/if}
                 </td>
-                <td class="offers__num">{o.count}</td>
-                <td class="offers__licence">
-                  {terms.word}
-                  {#if terms.links}<span class="offers__links">{terms.links}</span>{/if}
-                </td>
-                <td class="offers__read" class:fail={o.error !== null}>{readAt(o)}</td>
-                <td class="panel__cell--right">
+                <td class="panel__cell--right offers__show">
                   <button type="button" class="btn btn--quiet" aria-expanded={isOpen} disabled={o.count === 0} onclick={() => toggleOpen(o)}>
                     {isOpen ? "Hide skills" : "Show skills"}
                   </button>
@@ -395,7 +414,7 @@
               </tr>
               {#if isOpen}
                 <tr class="offers__open">
-                  <td colspan="6">
+                  <td colspan="3">
                     <div class="offers__inside">
                       <input class="offers__search" type="search" bind:value={search}
                         placeholder="Search {o.name} skills" aria-label="Search {o.name} skills" autocomplete="off" />
@@ -563,6 +582,41 @@
     font-size: 0.9rem;
   }
 
+  /* The box that finds a publisher and the one filter beside it. */
+  .offers__narrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+
+  .offers__only {
+    padding: 0.5rem var(--space-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+
+  .offers__only[aria-pressed="true"] {
+    border-color: var(--ring);
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+
+  .offers__only:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .offers__only:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
   .offers td {
     padding-top: 10px;
     padding-bottom: 10px;
@@ -574,8 +628,20 @@
     width: 10.5rem;
   }
 
+  /* The publisher takes the room the other columns leave, so the last
+     column, which opens a row, is never pushed past the card's edge. On a
+     window too narrow for every column the card scrolls sideways. */
   .offers__col-publisher {
-    width: 42%;
+    width: auto;
+  }
+
+  .offers-card {
+    overflow-x: auto;
+  }
+
+  .offers__show {
+    width: 1%;
+    white-space: nowrap;
   }
 
   .offers__switch {
@@ -586,12 +652,29 @@
     vertical-align: middle;
   }
 
-  /* The name and what is said of it stay on one line. */
+  /* The name and what is said of it, then one line of facts under it: how
+     many skills, the licence in a word, when the room last read it. Three
+     columns in all, so the table fits a window of any ordinary width. */
   .offers__who {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2xs);
-    white-space: nowrap;
+  }
+
+  .offers__facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-sm);
+    margin: 0.3rem 0 0;
+    color: var(--ink);
+    font-size: 0.85rem;
+  }
+
+  .offers__facts > span + span::before {
+    content: "·";
+    margin-right: var(--space-sm);
+    color: var(--muted);
   }
 
   .offers__name {
@@ -621,18 +704,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .offers__licence {
-    white-space: nowrap;
-  }
-
-  .offers__links {
-    display: block;
-    color: var(--muted);
-    font-size: 0.8rem;
-  }
-
+  .offers__licence,
   .offers__read {
-    color: var(--muted);
     white-space: nowrap;
   }
 

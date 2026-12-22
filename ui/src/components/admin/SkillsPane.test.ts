@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 // The admin Skills page is one row per publisher with one switch each: on,
 // that publisher's skills are offered to the room's agents. It shows one
-// count, which nothing a person ticks changes, lists the vendors the room is
-// connected to first, and offers them all with one button. A row opens to
-// its skills, with a search and Preview and nothing to add. The page opens
-// from the room's own copy of its sources and follows a read in the
-// background to the new revision.
+// count, which nothing a person ticks or types changes, lists the vendors the
+// room is connected to first, and offers them all with one button. A box
+// finds a publisher by name and Connected only keeps to the connected ones.
+// A row opens to its skills, with a search and Preview and nothing to add.
+// The page opens from the room's own copy of its sources and follows a read
+// in the background to the new revision.
 import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import SkillsPane from "./SkillsPane.svelte";
@@ -158,7 +159,7 @@ describe("the admin Skills page", () => {
     expect(screen.getByText("Not verified")).not.toBeNull();
     expect(screen.getByText("Link only")).not.toBeNull();
     expect(screen.getByText("One skill for each Google Cloud product.")).not.toBeNull();
-    // No box that narrows the page, and nothing is added from here.
+    // Nothing is ticked here, and nothing is added from here.
     expect(screen.queryByText(/For this room's connections/)).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
@@ -186,6 +187,48 @@ describe("the admin Skills page", () => {
     const link = await screen.findByRole("link", { name: "Open at Atlassian" });
     expect(link.getAttribute("href")).toBe(`https://github.com/atlassian/twg-cli/tree/${COMMIT}/skills/twg-plan`);
     expect(screen.getByText("222 skills")).not.toBeNull();   // the count is the same whatever is open
+  });
+
+  it("finds a publisher by name and keeps to the connected ones, and the count stays as it was", async () => {
+    const state = room(
+      [verified("dd", "datadog-labs/agent-skills", "datadog", 5), verified("aws", "aws/agent-toolkit-for-aws", "aws", 6),
+       verified("twg", "atlassian/twg-cli", "atlassian", 7), source({ revision: 8 })],
+      [offer("aws", "AWS", ["aws"], { connected: true }), offer("datadog", "Datadog", ["dd"], { connected: true }),
+       offer("atlassian", "Atlassian", ["twg"]), ACME],
+      {},
+    );
+    state.connected = ["aws", "datadog"];
+    renderWithClient(SkillsPane);
+    const count = (): string | undefined => document.querySelector(".offers__count")?.textContent?.replace(/\s+/g, " ").trim();
+
+    expect(await screen.findByText("8 skills")).not.toBeNull();
+    expect(count()).toBe("8 skills from 4 publishers");
+    expect(publishers()).toEqual(["AWS", "Datadog", "Atlassian", "acme/skills"]);
+
+    // Typing narrows the rows as it is typed, by the publisher's name.
+    const find = screen.getByLabelText("Find a publisher");
+    await fireEvent.input(find, { target: { value: "AT" } });
+    expect(publishers()).toEqual(["Datadog", "Atlassian"]);
+    expect(count()).toBe("8 skills from 4 publishers");
+
+    // Connected only keeps to the vendors the room is connected to, with what is typed.
+    const only = screen.getByRole("button", { name: "Connected only" });
+    expect(only.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(only);
+    expect(only.getAttribute("aria-pressed")).toBe("true");
+    expect(publishers()).toEqual(["Datadog"]);
+    await fireEvent.input(find, { target: { value: "" } });
+    expect(publishers()).toEqual(["AWS", "Datadog"]);
+    expect(count()).toBe("8 skills from 4 publishers");
+
+    // Nothing matches: the page says so, and the count is still every skill.
+    await fireEvent.input(find, { target: { value: "nobody" } });
+    expect(screen.getByText("No publisher matches that.")).not.toBeNull();
+    expect(count()).toBe("8 skills from 4 publishers");
+    await fireEvent.click(only);
+    await fireEvent.input(find, { target: { value: "" } });
+    expect(publishers()).toEqual(["AWS", "Datadog", "Atlassian", "acme/skills"]);
+    expect(state.asked).toEqual(["GET /api/admin/skills/sources"]);   // narrowing asks the room nothing
   });
 
   it("offers a publisher with its switch, and every connected vendor with one button", async () => {
@@ -235,14 +278,14 @@ describe("the admin Skills page", () => {
     renderWithClient(SkillsPane);
 
     expect(await screen.findByText("Reading for the first time")).not.toBeNull();
-    expect(screen.getByText("0 skills")).not.toBeNull();
+    expect(screen.getAllByText("0 skills").length).toBeGreaterThan(0);
 
     // The room's first read lands; the page, still asking, shows it.
     state.sources = [source({ count: 1, revision: 7 })];
     state.offers = [{ ...ACME, count: 1 }];
     await vi.advanceTimersByTimeAsync(2_100);
 
-    expect(await screen.findByText("1 skill")).not.toBeNull();
+    expect((await screen.findAllByText("1 skill")).length).toBeGreaterThan(0);
     expect(screen.queryByText("Reading for the first time")).toBeNull();
   });
 
@@ -282,7 +325,7 @@ describe("the admin Skills page", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(why);
     expect(alert.textContent).toContain("The page shows what the room read");
-    expect(screen.getByText("2 skills")).not.toBeNull();
+    expect(screen.getAllByText("2 skills").length).toBeGreaterThan(0);
     expect(screen.getByText(/the last read failed/)).not.toBeNull();
   });
 });

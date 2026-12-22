@@ -46,7 +46,8 @@ If your assistant keeps a list of tools it may use without asking you, that list
 
 Look around:
 - **whoami**, **list agents**, **get agent**: who you are and what you can see, with what the dashboard's cards show for each agent. An agent's page carries its persona, model, skills, checklist, whether it is up, what it runs on and its Slack state. For a connected agent it also carries the three lines its page shows about where it stands (`checks`): deployed, set up for the tools, taking messages from Slack.
-- **list personas**, **list skills**, **list tools**, **list models**: the catalogs the create form draws from. **list skills** is your organization's own catalog, the Company skills an agent's Skills section picks from (the vendors a room admin offers are picked on the agent's page); a skill the room copied from its publisher's own repository names that publisher, and a skill named for a vendor says which.
+- **list personas**, **list skills**, **list tools**, **list models**: the catalogs the create form draws from. **list skills** is your organization's own catalog, the Company skills an agent's Skills section picks from; a skill the room copied from its publisher's own repository names that publisher, and a skill named for a vendor says which.
+- **list vendor skills**, **get vendor skill**: the Vendor skills an agent's Skills section picks from, which are the skills of the vendors a room admin offers. The list can be several hundred long, so ask for one vendor or for words in a skill's name or description; the answer says how many match and how many it left out. **get vendor skill** shows one skill's instructions and file names before you add it.
 - **list agent skills**: what an agent carries, as its Skills section lists it, with when the room last checked that against the agent's files.
 - **get agent access**: the Access tab. What the agent holds, what is waiting for a reviewer, what it can ask for, and its GitHub repositories.
 - **get slack**: where the agent stands with Slack, and whether its app needs an update.
@@ -71,7 +72,7 @@ Create and shape an agent:
 - **set agent model**: move a running agent onto another model from the room's list. The agent restarts on it.
 - **set colleague mode**: `default`, `roster-only` or `none`, the Harness tab's **Asks other agents** choice.
 - **set agent memory**: the Harness tab's **Memory** switch, on or off. **get agent** shows where it stands.
-- **set agent skills** adds every skill you name as one update and one restart of the agent, the way the page does, and says which it left out because the agent already has them. It also refreshes an attached catalog skill to the version the catalog serves now, in one commit.
+- **set agent skills** adds every skill you name as one update and one restart of the agent, the way the page does, and says which it left out because the agent already has them. It also refreshes an attached catalog skill to the version the catalog serves now, in one commit. Give it a vendor skill as **list vendor skills** names it and it adds that too, in the same update, copied from its publisher's own repository at the version the room read.
 - **create skill**, **create tool**: publish to your organization's catalogs.
 
 Run it:

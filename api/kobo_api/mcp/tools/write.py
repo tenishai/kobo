@@ -196,6 +196,16 @@ value while actively hiding which id failed; every OTHER 404 (the gate's
 own "not visible") and every 403 still normalize exactly like every other
 tool in this module.
 
+`vendor` is a fourth list, for skills from the vendors a room admin
+offers: each entry is the `{"source", "path"}` pair `kobo_list_vendor_skills`
+answers for a skill, checked against `VendorSkillRef` before anything is
+called. The picks go to the same batch route as `add`, in the same batches
+(twenty of each), so catalog adds and vendor picks are one commit and one
+restart. The route looks each one up in the room's own copy of its
+publisher's listing and refuses it on its own (not offered, link only,
+already carried from somewhere else); those are passed on under `refused`.
+A call that sends no `vendor` makes exactly the calls it made before.
+
 Application is deliberately partial-tolerant across the three steps: what
 was applied before a later step fails stays applied (the routes
 underneath already committed it), and the `ToolError` is the failing
@@ -460,6 +470,11 @@ _SLACK_TOKENS_ARE_SECRETS = (
 _OPERATOR_ONLY_MARK = "of a connected repository are operator-only"
 
 _SKILL_NOT_FOUND_PREFIX = "skill not found:"
+# `kobo_set_agent_skills`'s refusal for a `vendor` entry that is not a pick.
+# It repeats nothing it was given.
+_NOT_A_VENDOR_PICK = (
+    'each `vendor` entry is {"source": ..., "path": ...}, the two kobo_list_vendor_skills gives for a skill'
+)
 _SKILL_GONE_FROM_CATALOG_PREFIX = "skill no longer in the catalog:"
 
 # `kobo_add_agent_tool`'s own source-arbitration gate -- see this module's
@@ -1348,7 +1363,7 @@ def register(offers: Registry, app: Any) -> None:
         return {"agent": agent, **body}
 
     @offers.destructive(
-        "Add catalog skills to an agent, refresh them, or remove skills it carries.",
+        "Add catalog or vendor skills to an agent, refresh them, or remove skills it carries.",
         area="skills",
         gate=Gate.OWNER,
         guide="the-harness",
@@ -1360,6 +1375,7 @@ def register(offers: Registry, app: Any) -> None:
         add: list[str] | None = None,
         remove: list[str] | None = None,
         refresh: list[str] | None = None,
+        vendor: list[dict] | None = None,
     ) -> dict:
         """Add skills from the room's skills catalog to `agent`, remove
         skills it carries, or both -- what the Skills tab does. `add` takes
@@ -1377,13 +1393,29 @@ def register(offers: Registry, app: Any) -> None:
         `refresh` names attached catalog skills to move to the version the
         catalog serves now, one commit and one roll each (not a remove and an
         add); a name not attached, or a local skill, is refused.
+
+        `vendor` adds skills from the vendors a room admin offers: each
+        entry is `{"source": ..., "path": ...}` as kobo_list_vendor_skills
+        gives them. They go out with the adds, in the same update. Each is
+        copied from its publisher's own repository at the version the room
+        read, with the publisher's licence and notice beside it. One the
+        agent already carries from the same place is brought to that
+        version. One whose publisher allows a link only, or is not offered
+        in this room, is refused with the reason: under `refused` when
+        something else in the same update was added, and as the call's
+        own refusal when nothing was.
         """
         from kobo_api.main import (
             CatalogSkillBatchPayload,
             CatalogSkillPayload,
             CatalogSkillRef,
+            VendorSkillRef,
         )
 
+        try:
+            vendor_picks = [VendorSkillRef(**pick) for pick in vendor or []]
+        except (TypeError, ValidationError) as exc:
+            raise ToolError(_NOT_A_VENDOR_PICK) from exc
         email = get_user_email(ctx)
         req = authz.room_request(app, email)
         session = app.state.session_factory()
@@ -1403,13 +1435,15 @@ def register(offers: Registry, app: Any) -> None:
                     teams_of.setdefault(entry["id"], []).append(entry["team"])
                 picks = {asked: _catalog_pick(asked, teams_of) for asked in (*add_ids, *refresh_ids)}
 
-            # One batch is one commit and one restart (issue #266).
-            for start in range(0, len(add_ids), _SKILLS_PER_CHANGE):
+            # One batch is one commit and one restart (issue #266). The
+            # vendor picks ride with the catalog adds, twenty of each to a batch.
+            for start in range(0, max(len(add_ids), len(vendor_picks)), _SKILLS_PER_CHANGE):
                 chunk = [picks[asked] for asked in add_ids[start:start + _SKILLS_PER_CHANGE]]
                 response = await _off_loop(add_skills_endpoint,
                     name=agent,
                     payload=CatalogSkillBatchPayload(
-                        skills=[CatalogSkillRef(name=skill_id, team=team) for skill_id, team in chunk]
+                        skills=[CatalogSkillRef(name=skill_id, team=team) for skill_id, team in chunk],
+                        vendor=vendor_picks[start:start + _SKILLS_PER_CHANGE],
                     ),
                     request=req,
                     session=session,
