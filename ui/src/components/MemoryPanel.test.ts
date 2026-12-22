@@ -64,8 +64,11 @@ describe("MemoryPanel", () => {
     it("turns it on with one press, for someone who may", async () => {
       renderWithClient(MemoryPanel, { agentName: "warden", memory: OFF, canChangeMemory: true });
 
-      expect(screen.getByText("Memory in conversation: off")).not.toBeNull();
-      await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+      const memory = screen.getByRole("switch", { name: "Memory in conversation" });
+      // The switch says what the room holds, and the word beside it too.
+      expect(memory.getAttribute("aria-checked")).toBe("false");
+      expect(screen.getByText("Off")).not.toBeNull();
+      await fireEvent.click(memory);
 
       await vi.waitFor(() => {
         const calls = vi.mocked(fetch).mock.calls;
@@ -83,7 +86,7 @@ describe("MemoryPanel", () => {
       });
 
       expect(screen.getByText(/Comes on by itself with the runtime update/)).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+      expect(screen.queryByRole("switch")).toBeNull();
     });
 
     it("says how the agent learns once it is on, and offers the way back", async () => {
@@ -93,10 +96,18 @@ describe("MemoryPanel", () => {
         canChangeMemory: true,
       });
 
-      expect(screen.getByText("Memory in conversation: on")).not.toBeNull();
       expect(screen.getByText(/Say "remember that" in chat and it saves it/)).not.toBeNull();
       expect(screen.queryByText(/through Teach this in chat/)).toBeNull();
-      expect(screen.getByRole("button", { name: "Turn off" })).not.toBeNull();
+      const memory = screen.getByRole("switch", { name: "Memory in conversation" });
+      expect(memory.getAttribute("aria-checked")).toBe("true");
+      expect(screen.getByText("On")).not.toBeNull();
+
+      await fireEvent.click(memory);
+
+      await vi.waitFor(() => {
+        const put = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/api/agents/warden/memory"));
+        expect(put?.[1]?.body).toBe(JSON.stringify({ on: false }));
+      });
     });
 
     it("names the runtime it needs instead of a switch on an older one", async () => {
@@ -107,14 +118,15 @@ describe("MemoryPanel", () => {
       });
 
       expect(screen.getByText(/Needs runtime 0\.12\.0 or newer/)).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+      expect(screen.queryByRole("switch")).toBeNull();
     });
 
     it("shows the state without a switch to someone who may not change it", async () => {
       renderWithClient(MemoryPanel, { agentName: "warden", memory: OFF });
 
-      expect(screen.getByText("Memory in conversation: off")).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+      expect(screen.getByText("Memory in conversation")).not.toBeNull();
+      expect(screen.getByText("Off")).not.toBeNull();
+      expect(screen.queryByRole("switch")).toBeNull();
     });
   });
 

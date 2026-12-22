@@ -80,6 +80,8 @@
   --color-accent-foreground: var(--ink);
   --color-destructive: var(--fail);
   --color-destructive-foreground: var(--accent-ink);
+  /* The room's green, for a switch that is on (`tone="state"`). */
+  --color-success: var(--ok);
   --color-border: var(--border);
   --color-input: var(--border);
   --color-ring: var(--ring);

@@ -57,9 +57,10 @@ describe("AgentToAgentPanel", () => {
     renderWithClient(AgentToAgentPanel, { agentName: "warden" });
 
     expect(await screen.findByRole("heading", { name: "Agent to agent" })).not.toBeNull();
-    expect(
-      screen.getByText(/Which agents from other teams this one may ask for help, and who has asked to reach it\. Agents in the same group need nothing here\./),
-    ).not.toBeNull();
+    expect(screen.getByText("Agents in the same group need nothing here.")).not.toBeNull();
+    // No colleague mode was handed in (an agent that runs its own code, or
+    // an older room): the choice is not there.
+    expect(screen.queryByRole("radiogroup", { name: "Asks other agents" })).toBeNull();
     expect(
       await screen.findByText("No agent is paired with this one yet, and nobody has asked to reach it."),
     ).not.toBeNull();
@@ -70,6 +71,75 @@ describe("AgentToAgentPanel", () => {
     await openPicker();
     expect(picker.getAttribute("aria-expanded")).toBe("true");
     expect(await screen.findByText(/Nobody to ask/)).not.toBeNull();
+  });
+
+  describe("asks other agents (issue #131)", () => {
+    const ROUTES = {
+      "/api/agents/warden/invites": EMPTY_INVITES,
+      "/api/agents/warden/requestable": EMPTY_REQUESTABLE,
+      "/api/agents/warden/colleague-mode": {
+        colleague_mode: "roster-only",
+        previous_colleague_mode: "default",
+        sha: "abc123",
+      },
+    };
+
+    it("is a radio per mode, and Save sends the picked one to the colleague-mode route", async () => {
+      stubFetch(ROUTES);
+      renderWithClient(AgentToAgentPanel, {
+        agentName: "warden",
+        colleagueMode: "default",
+        canChangeColleagueMode: true,
+      });
+
+      const group = screen.getByRole("radiogroup", { name: "Asks other agents" });
+      expect(within(group).getAllByRole("radio")).toHaveLength(3);
+      expect((within(group).getByRole("radio", { name: /Yes, when it helps/ }) as HTMLInputElement).checked).toBe(true);
+      // Roster-only also drops general knowledge, which its label does not say (issue #133).
+      expect(within(group).getByText(/not general knowledge/)).not.toBeNull();
+      const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+      // Live only when the choice differs: a save rebuilds the agent.
+      expect(save.disabled).toBe(true);
+
+      await fireEvent.click(within(group).getByRole("radio", { name: /No, but knows who they are/ }));
+      expect(save.disabled).toBe(false);
+      await fireEvent.click(save);
+
+      await vi.waitFor(() => {
+        const call = vi
+          .mocked(fetch)
+          .mock.calls.find(([url]) => String(url).includes("/api/agents/warden/colleague-mode"));
+        expect(call).toBeDefined();
+        const init = (call as [RequestInfo | URL, RequestInit])[1];
+        expect(init.method).toBe("PUT");
+        expect(JSON.parse(String(init.body))).toEqual({ mode: "roster-only" });
+      });
+    });
+
+    it("reads the mode in force, with no radio and no Save, to someone who may not change it", async () => {
+      stubFetch(ROUTES);
+      renderWithClient(AgentToAgentPanel, { agentName: "warden", colleagueMode: "none" });
+
+      const group = screen.getByRole("radiogroup", { name: "Asks other agents" });
+      expect(within(group).getByText("No")).not.toBeNull();
+      expect(within(group).queryByRole("radio")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    });
+
+    it("holds the radios and Save on a frozen agent", async () => {
+      stubFetch(ROUTES);
+      renderWithClient(AgentToAgentPanel, {
+        agentName: "warden",
+        frozen: true,
+        colleagueMode: "default",
+        canChangeColleagueMode: true,
+      });
+
+      for (const radio of screen.getAllByRole("radio")) {
+        expect((radio as HTMLInputElement).disabled).toBe(true);
+      }
+      expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 
   it("groups the picker by team, sorted by name, and leaves the viewer's own team out", async () => {
