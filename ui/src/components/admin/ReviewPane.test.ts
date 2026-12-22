@@ -141,4 +141,39 @@ describe("ReviewPane: a request for write access", () => {
     await fireEvent.click(wide.getByRole("button", { name: "Approve with these changes" }));
     expect(sent[2]).toEqual({ ids: [8], verdict: "approve", reason: null, scope: { spreadsheet: [BUDGET, FORECAST] }, days: null });
   });
+
+  it("says an AWS change and a tool of a carried server in words, and marks a custom change", async () => {
+    const AWS_CHANGE = scopedRequest(9, {
+      integration: "acme-audit", shape: "aws_custom", custom: true, said: "Redeploy the checkout service", dimensions: [],
+      scope: { where: {}, labels: {}, widened_because: null, days: 14, account: { name: "acme-audit", id: "111111111111", partition: "aws" } },
+      flags: [{ dimension: null, sentence: "custom change: not one of the room's described changes" }],
+      opens: [{
+        service: "aws", actions: ["ecs:UpdateService"], resources: ["arn:aws:ecs:us-east-1:111111111111:service/web/checkout"],
+        conditions: { StringEquals: { "aws:ResourceTag/team": ["payments"] } },
+      }],
+      does_not_open: [], days: 14,
+    });
+    const CARRIED = scopedRequest(10, {
+      said: "Open pull requests in example-org/site", dimensions: [], flags: [],
+      opens: [{ tool: "create_pull_request", line: "Open a pull request in example-org/site", arguments: [{ argument: "repo", one_of: ["example-org/site"] }, { argument: "title", any: true }] }],
+    });
+    reviewing([AWS_CHANGE, CARRIED]);
+    renderWithClient(ReviewPane);
+
+    const aws = within((await screen.findByText("Redeploy the checkout service")).closest("details") as HTMLElement);
+    // Marked from the room's own word for it, and its flag reads like any other.
+    expect(aws.getByText("Custom change")).not.toBeNull();
+    expect(aws.getByText("Wider than suggested: custom change.")).not.toBeNull();
+    expect(aws.getByText("In the account acme-audit (111111111111)")).not.toBeNull();
+    expect(aws.getByText("ecs:UpdateService")).not.toBeNull();
+    expect(aws.getByText("arn:aws:ecs:us-east-1:111111111111:service/web/checkout")).not.toBeNull();
+    expect(aws.getByText("aws:ResourceTag/team is payments")).not.toBeNull();
+
+    const carried = within(screen.getByText("Open pull requests in example-org/site").closest("details") as HTMLElement);
+    expect(carried.queryByText("Custom change")).toBeNull();
+    expect(carried.getByText("Open a pull request in example-org/site")).not.toBeNull();
+    expect(carried.getByText("create_pull_request")).not.toBeNull();
+    expect(carried.getByText("repo is example-org/site")).not.toBeNull();
+    expect(carried.getByText("title can be anything")).not.toBeNull();
+  });
 });

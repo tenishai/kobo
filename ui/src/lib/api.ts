@@ -1648,6 +1648,10 @@ export type AdminIntegrationsPage = {
    * those: the page does not offer them and a connect is refused. A room that predates
    * the key leaves it out, which reads as true. */
   gateway_credentials?: boolean;
+  /** The vendors whose write access is only asked for one change at a time,
+   * through an assistant: their connect sheet has no "read and write" to
+   * offer. Absent on an older room, which reads as none. */
+  write_by_request?: string[];
 };
 
 export async function fetchAdminIntegrations(): Promise<AdminIntegrationsPage> {
@@ -2694,7 +2698,7 @@ export type AccessPermission = {
   /** A level, from the permission service's catalogue: `all` is every read
    * permission on the connection in one (at most one per vendor), `area` is
    * one part of it. Absent for an ordinary permission, and on a permission
-   * service that has no levels: the Access tab then draws its earlier list. */
+   * service that has no levels. */
   level?: "all" | "area" | string | null;
   /** The read permissions a level includes, by name. Holding the level
    * counts as holding these; the permission service decides that. */
@@ -2714,12 +2718,35 @@ export type AccessScope = {
   labels?: Record<string, Record<string, string>>;
   widened_because?: string | null;
   days?: number | null;
+  /** The cloud account a change is for, where the connection is one. */
+  account?: { name?: string | null; id?: string | null; partition?: string | null } | null;
 };
 /** One thing a reviewer is shown as wider than suggested. `dimension` is
  * null for a flag about the request as a whole. */
 export type AccessFlag = { dimension: string | null; sentence: string; value?: string };
-/** One exact thing a change opens, as the permission service says it. */
-export type AccessOpens = { service?: string; method?: string; path?: string; text?: string[]; about?: string };
+/** How one argument of a tool call is held: to listed values, to a pattern,
+ * or not at all. `optional` is an argument a call may leave out. */
+export type AccessOpensArgument = { argument: string; one_of?: string[]; like?: string; any?: boolean; optional?: boolean };
+/** One exact thing a change opens, as the permission service says it, in one
+ * of three forms: a REST rule (`method`, `path`), an AWS statement (`service`
+ * `aws` with `actions`, `resources` and `conditions`, operator then key then
+ * values) or a call to a tool of a carried MCP server (`tool`, `arguments`,
+ * and `line`, a ready sentence). `lib/opens.ts` reads all three, and lists
+ * the keys of any other form. */
+export type AccessOpens = {
+  service?: string;
+  method?: string;
+  path?: string;
+  text?: string[];
+  about?: string;
+  actions?: string[];
+  resources?: string[];
+  conditions?: Record<string, Record<string, string[] | string>>;
+  tool?: string;
+  arguments?: AccessOpensArgument[];
+  line?: string;
+  [key: string]: unknown;
+};
 /** One thing a change is narrowed by, as the Review pane needs it. */
 export type AccessDimension = { name: string; about?: string | null; values?: string; when_absent?: string | null; example?: string | null };
 
@@ -2773,16 +2800,45 @@ export type AccessAccount = {
   /** A GitHub set that is every repository the room's GitHub app can see,
    * for Read alone, instead of `repositories`. */
   all_repositories?: boolean;
-  /** This connection's read access as the room works it out for this agent
-   * (`bab.connection_access`), and its write permissions, one row each.
-   * Present when the permission service has levels and the two blocks fit
-   * the vendor; absent otherwise, and the Access tab draws its earlier list. */
+  /** This connection's read access as levels, for an assistant that asks for
+   * one part of it by name (`bab.connection_access`). The Access tab draws
+   * `read_access` instead. Present when the permission service has levels
+   * and the block fits the vendor. */
   read?: AccessRead;
+  /** The write permissions still asked for by name, one row each. A vendor
+   * whose write is asked for one change at a time has none. */
   write?: AccessRow[];
   /** The write access held here for exactly what it is for, and the requests
    * for more that wait for a reviewer. Absent on an older server. */
   approved_changes?: ApprovedChange[];
   pending_changes?: PendingChange[];
+  /** This connection's read access as the one switch the Access tab draws
+   * (api `bab.py` `read_switch`). */
+  read_access?: ReadAccess;
+};
+
+/** One connection's read access, on or off. `on`: the agent holds every read
+ * permission the connection allows. `part`: it holds some of it (a narrower
+ * read asked for through an assistant, or permissions no longer offered).
+ * `waiting`: it holds none and a read request waits for a reviewer. */
+export type ReadAccess = {
+  state: "on" | "off" | "part" | "waiting" | string;
+  /** What turning it on would request now, by name. Empty: nothing to ask. */
+  asks: string[];
+  /** What read access is on this connection, in the catalogue's words. */
+  covers: string | null;
+  /** What is held, in a few words, when `state` is `part`. */
+  part: string[];
+  /** Why it cannot be turned on, when it cannot. */
+  why_not: string | null;
+  /** Whether a read request waits for a reviewer, who asked and when. */
+  waiting: boolean;
+  requested_by: string | null;
+  requested_at: string | null;
+  /** Every read grant on the connection: what turning it off revokes. */
+  held: { grant_id: number; name: string; label: string; expires_at: string | null; granted_by: string | null }[];
+  /** The earliest end among `held` (RFC 3339), or null when none ends. */
+  expires_at: string | null;
 };
 
 /** Where one row of a connection stands, the first that applies:
@@ -2882,6 +2938,7 @@ export type AccessGrant = {
   term?: string;
   requested_by?: string | null;
   reason?: string | null;
+  opens?: AccessOpens[];
 };
 
 export type AccessRequest = {
@@ -2925,6 +2982,9 @@ export type AccessRequest = {
   term?: string;
   /** On a waiting scoped request, from the room: what its change is narrowed by. */
   dimensions?: AccessDimension[];
+  /** A change no described option covers, asked for by naming exactly what
+   * it opens. The Review pane marks it. */
+  custom?: boolean;
 };
 
 export type AgentAccess = {
@@ -3042,6 +3102,28 @@ export async function requestAgentAccess(
 export async function revokeAgentAccess(name: string, grantId: number): Promise<{ revoked: number }> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/access/grants/${grantId}`, { method: "DELETE" });
   return parse<{ revoked: number }>(res);
+}
+
+/** One press of the Access tab's Read access switch. On files one request for
+ * every read permission the connection allows that the agent does not hold
+ * (`requested`), for a reviewer; `changed` false means there was nothing to
+ * ask. 409 with a sentence where the connection allows no read access. */
+export type ReadAccessOn = { agent: string; connection: string; changed: boolean; requested: string[]; request_id: number | null; status: string | null };
+/** Off revokes every read permission the agent holds there (`revoked`). */
+export type ReadAccessOff = { agent: string; connection: string; changed: boolean; revoked: string[] };
+
+export async function turnOnReadAccess(name: string, connection: string): Promise<ReadAccessOn> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/access/read`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ connection }),
+  });
+  return parse<ReadAccessOn>(res);
+}
+
+export async function turnOffReadAccess(name: string, connection: string): Promise<ReadAccessOff> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/access/read?connection=${encodeURIComponent(connection)}`, { method: "DELETE" });
+  return parse<ReadAccessOff>(res);
 }
 
 export async function fetchAgentLeases(name: string, days: number): Promise<AgentLeases> {

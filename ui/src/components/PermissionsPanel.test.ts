@@ -1,91 +1,35 @@
 // @vitest-environment jsdom
-// What this agent can reach (issue #365, opened on the vendors by #368,
-// compacted by #382): one closed row per vendor with its logo and one line
-// on what the agent holds there, or its last failed attempt; a row opens on
+// What this agent can reach: one closed row per vendor with its logo and one
+// line on where things stand, or its last failed attempt; a row opens on
 // click, one at a time, from a link's `?vendor=` or from the session's
-// memory; the picker inside walks account, then permissions; ticking a row
-// must not move it (the first version's accordion closed on every tick).
-// GitHub stops at the agent's repository set first, saves it, and only then
-// offers the level; the request targets the set (the child integration),
-// never the connection. The repository list draws the picked ones, then the
-// best matches for the typed query, never every repository the room sees.
+// memory.
+//
+// Wire payload (the room's access routes, as the Access tab reads and sends
+// them) and the words a person acts on. Read is one switch for each
+// connection: on is one `PUT /api/agents/{name}/access/read`, off is one
+// `DELETE` of the same, and what the switch says is the room's `read_access`.
+// Write is asked for: a vendor that still offers write permissions lists
+// them apart from the switch (`POST /api/agents/{name}/access/requests`), and
+// a vendor whose write is asked for one change at a time lists what is
+// approved and what waits, with nothing to tick.
+//
+// GitHub stops at the agent's repository set first: its switch waits for a
+// saved set, and the press targets the set (the child integration), never
+// the connection. The repository list draws the picked ones, then the best
+// matches for the typed query, never every repository the room sees.
 import { fireEvent, screen, within } from "@testing-library/svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import PermissionsPanel from "./PermissionsPanel.svelte";
-import { renderWithClient, stubFetch } from "../test-utils/render";
+import { whenDate } from "../lib/time";
+import {
+  AWS, DATADOG, FILES_WRITE, GITHUB, GWORKSPACE, MCP_SERVER, answer, grant, readAccess, scopedGrant, scopedRequest, standing, writeRow,
+  type AccessAnswer,
+} from "../test-utils/accessFixtures";
+import { renderWithClient } from "../test-utils/render";
 
-const GITHUB_ROWS = [
-  { name: "github_repos_read", tier: "read", description: "Read code, issues, pull requests and workflow runs", label: "Read" },
-  { name: "github_pulls_review", tier: "mutate", description: "Read, plus comment on and review pull requests", label: "Review pull requests" },
-  { name: "github_pulls_write", tier: "mutate", description: "Review, plus push branches and open pull requests", label: "Open pull requests" },
-];
-
-/** GitHub as the access view reports it before a set is saved: one
- * placeholder account carrying the connection's id. */
-const GITHUB_PLACEHOLDER = {
-  id: "github",
-  kind: "service",
-  label: "GitHub",
-  connected: true,
-  account_noun: null,
-  organizations: [],
-  accounts: [
-    { id: "github", name: "GitHub", connected: true, ceiling: ["github_repos_read", "github_pulls_review", "github_pulls_write"], organization: null, account_id: null, repositories: [], has_repo_set: false },
-  ],
-  groups: [{ name: "Repositories", permissions: GITHUB_ROWS }],
-  tiers: [],
-};
-
-/** The same vendor once the agent's set is written: the one account is
- * the child, with the repositories on it. */
-const GITHUB_SET = {
-  ...GITHUB_PLACEHOLDER,
-  accounts: [
-    { id: "github-ledger", name: "ledger's repositories", connected: true, ceiling: ["github_repos_read", "github_pulls_review"], organization: null, account_id: null, repositories: ["acme-eng/ledger", "acme-eng/billing"], has_repo_set: true },
-  ],
-};
-
-const ACCESS = {
-  agent: "ledger",
-  team: "shared",
-  grants: [],
-  pending: [],
-  can_request: true,
-  can_decide: true,
-  vendors: [
-    {
-      id: "aws",
-      kind: "cloud",
-      label: "AWS",
-      connected: true,
-      account_noun: "account",
-      organizations: [{ id: "acme-aws", name: "acme-aws" }],
-      accounts: [
-        { id: "acme-audit", name: "acme-audit", connected: true, ceiling: ["aws_cloudtrail_read", "aws_iam_read", "aws_ecs_update_service", "aws_macie_read"], organization: "acme-aws", account_id: "111111111111", repositories: [], has_repo_set: false },
-        { id: "acme-data", name: "acme-data", connected: false, ceiling: [], organization: "acme-aws", account_id: "222222222222", repositories: [], has_repo_set: false },
-      ],
-      groups: [
-        { name: "Security", permissions: [
-          { name: "aws_cloudtrail_read", tier: "read", description: "CloudTrail: trails, event history and Lake queries", label: null },
-          { name: "aws_iam_read", tier: "read", description: "IAM users, roles, policies", label: null },
-          { name: "aws_kms_read", tier: "read", description: "KMS keys (never decrypt)", label: null },
-          { name: "aws_macie_read", tier: "read", description: "Macie findings", label: null, tool: false },
-        ] },
-        { name: "Compute", permissions: [
-          { name: "aws_ec2_read", tier: "read", description: "EC2 instances", label: null },
-          { name: "aws_ecs_update_service", tier: "mutate", description: "Change an ECS service", label: null },
-          { name: "aws_ecs_delete_service", tier: "destroy", description: "Remove an ECS service", label: null },
-        ] },
-      ],
-      tiers: [],
-    },
-    { id: "datadog", kind: "service", label: "Datadog", connected: true, account_noun: null, organizations: [],
-      accounts: [{ id: "datadog", name: "datadog", connected: true, ceiling: ["datadog_monitors_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
-      groups: [{ name: "Monitors", permissions: [{ name: "datadog_monitors_read", tier: "read", description: "Monitors", label: null }] }], tiers: [] },
-    GITHUB_PLACEHOLDER,
-  ],
-};
+type Call = { method: string; path: string; body: unknown };
+type Reply = { status?: number; body: unknown };
 
 const REPOSITORIES = {
   available: true,
@@ -94,49 +38,48 @@ const REPOSITORIES = {
     { full_name: "acme-eng/billing", private: true, default_branch: "main" },
     { full_name: "acme-eng/website", private: false, default_branch: "main" },
   ],
-  selected: [],
+  selected: [] as string[],
   note: null,
   total: 3,
 };
 
-/** A room with far more repositories than the picker should ever draw. */
-const MANY_REPOSITORIES = {
-  ...REPOSITORIES,
-  repositories: [
-    ...REPOSITORIES.repositories,
-    ...Array.from({ length: 120 }, (_, i) => ({ full_name: `acme-eng/svc-${String(i).padStart(3, "0")}`, private: true, default_branch: "main" })),
-  ],
-  total: 2279,
-};
-
-type Route = { status?: number; body: unknown } | ((init: RequestInit | undefined) => { status?: number; body: unknown });
-
-/** A fetch stub that can answer by method and status, which the shared one
- * cannot: the repository step saves with a PUT and shows a 422's sentence. */
-function stubRoutes(routes: Record<string, Route>): void {
+/** A room that answers the access routes from `state` and keeps every call
+ * that changes something. `on` says what a call does to the room, so the
+ * next read answers as the room would. */
+function room(
+  start: Partial<AccessAnswer>,
+  more: { repositories?: unknown; on?: (call: Call, state: AccessAnswer) => Reply | void } = {},
+): { calls: Call[]; state: AccessAnswer; repositories: { now: unknown } } {
+  const state = answer(start);
+  const calls: Call[] = [];
+  const repositories = { now: more.repositories ?? REPOSITORIES };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = new URL(String(input), "http://room.example");
       const method = init?.method ?? "GET";
-      for (const [key, route] of Object.entries(routes)) {
-        const [m, path] = key.includes(" ") ? key.split(" ") : ["GET", key];
-        if (m === method && url.includes(path)) {
-          const r = typeof route === "function" ? route(init) : route;
-          return new Response(JSON.stringify(r.body), { status: r.status ?? 200, headers: { "Content-Type": "application/json" } });
-        }
+      const json = (reply: Reply) => new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { "Content-Type": "application/json" } });
+      if (method === "GET" && url.pathname === "/api/agents/ledger/access") return json({ body: state });
+      if (method === "GET" && url.pathname.endsWith("/github/repositories")) return json({ body: repositories.now });
+      if (method === "GET" && url.pathname === "/api/whoami") {
+        return json({ body: { email: "ops@example.com", operator: true, admin_panel: true, groups: [], groups_unavailable: false } });
       }
-      throw new Error(`unstubbed fetch: ${method} ${url}`);
+      if (method !== "GET") {
+        const body = init?.body ? JSON.parse(String(init.body)) : Object.fromEntries(url.searchParams);
+        const call = { method, path: url.pathname, body };
+        calls.push(call);
+        return json(more.on?.(call, state) ?? { body: { changed: true, requested: [], revoked: [], status: "pending" } });
+      }
+      throw new Error(`unstubbed fetch: ${method} ${url.pathname}`);
     }),
   );
+  return { calls, state, repositories };
 }
 
-function putCalls(): RequestInit[] {
-  return vi
-    .mocked(fetch)
-    .mock.calls.filter(([url, init]) => String(url).endsWith("/github/repositories") && (init as RequestInit | undefined)?.method === "PUT")
-    .map(([, init]) => init as RequestInit);
-}
+const READ = "/api/agents/ledger/access/read";
+const COVERS = "Monitors, dashboards, metrics and logs. Nothing is changed in Datadog.";
+const datadog = (read = readAccess("off", { covers: COVERS, asks: ["datadog_all_read"] })) => standing(DATADOG, { read });
+const HELD_READ = [{ grant_id: 5, name: "datadog_all_read", label: "Everything", expires_at: null, granted_by: "admin@example.com" }];
 
 /** The rows in the order drawn, by their labels. */
 function rowLabels(): string[] {
@@ -145,6 +88,10 @@ function rowLabels(): string[] {
 function expanded(name: RegExp): string | null {
   return screen.getByRole("button", { name }).getAttribute("aria-expanded");
 }
+async function open(name: RegExp): Promise<void> {
+  await fireEvent.click(await screen.findByRole("button", { name }));
+}
+const readSwitch = (where: string) => screen.getByRole("switch", { name: `Read access on ${where}` }) as HTMLButtonElement;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -153,271 +100,242 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-describe("PermissionsPanel", () => {
-  it("walks vendor, account, permissions and keeps the view while ticking", async () => {
-    stubFetch({ "/api/agents/ledger/access": ACCESS });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    const aws = await screen.findByRole("button", { name: /AWS/ });
-    // Every vendor block carries its mark.
-    expect(aws.querySelector(".vendor-mark")).not.toBeNull();
-    await fireEvent.click(aws);
-
-    // The unconnected account is shown but cannot be opened.
-    const rds = screen.getByRole("button", { name: /acme-data/ });
-    expect((rds as HTMLButtonElement).disabled).toBe(true);
-    await fireEvent.click(screen.getByRole("button", { name: /acme-audit/ }));
-
-    const cloudtrail = screen.getByLabelText(/cloudtrail/) as HTMLInputElement;
-    await fireEvent.click(cloudtrail);
-    expect(cloudtrail.checked).toBe(true);
-    // Still on the same account: the search box and the confirm bar are here, with the count.
-    expect(screen.getByLabelText("Find a permission")).not.toBeNull();
-    expect(screen.getByText("1 selected")).not.toBeNull();
-    // Above the ceiling is greyed with the reason, not hidden: the read rows
-    // kms and ec2, and the destroy row the connection does not carry.
-    expect(screen.getAllByText("Not permitted on this connection").length).toBe(3);
-    expect((screen.getByLabelText(/kms/) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText(/Remove an ECS service/) as HTMLInputElement).disabled).toBe(true);
-    // Issue #474: a row the connection allows but no tool uses yet is greyed
-    // too, with its own reason, and is not counted as something to ask for.
-    expect((screen.getByLabelText(/Macie/) as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByText("No tool uses this permission yet")).not.toBeNull();
-    expect(screen.getByPlaceholderText("Find a permission (3 this connection allows)")).not.toBeNull();
-
-    // Search narrows the list.
-    await fireEvent.input(screen.getByLabelText("Find a permission"), { target: { value: "iam" } });
-    expect(screen.queryByLabelText(/cloudtrail/)).toBeNull();
-    expect(screen.getByLabelText(/iam/)).not.toBeNull();
-  });
-
-  it("offers a write-tier row the connection's ceiling carries", async () => {
-    // Issue #365: the picker is no longer read-only. A mutate row inside the
-    // ceiling is a live checkbox; the request carries it like any other.
-    stubFetch({ "/api/agents/ledger/access": ACCESS, "/api/agents/ledger/access/requests": { id: 9 } });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /AWS/ }));
-    await fireEvent.click(screen.getByRole("button", { name: /acme-audit/ }));
-
-    const ecs = screen.getByLabelText(/Change an ECS service/) as HTMLInputElement;
-    expect(ecs.disabled).toBe(false);
-    await fireEvent.click(ecs);
-    await fireEvent.click(screen.getByRole("button", { name: "Confirm request" }));
-
-    await vi.waitFor(() => {
-      const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/access/requests"));
-      expect(call).toBeDefined();
-      const body = JSON.parse(String((call as [RequestInfo | URL, RequestInit])[1].body));
-      expect(body).toEqual({ integration: "acme-audit", permissions: ["aws_ecs_update_service"], note: null });
-    });
-  });
-
-  it("opens a service vendor straight on its permissions", async () => {
-    stubFetch({ "/api/agents/ledger/access": ACCESS });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    await fireEvent.click(await screen.findByRole("button", { name: /Datadog/ }));
-    expect(screen.getByLabelText(/monitors/)).not.toBeNull();
-  });
-
-  it("draws each MCP server as a row of its own, under its name, and opens it straight on its levels", async () => {
-    // An agent may use several servers; "MCP server" alone would not say which.
-    const server = (id: string, name: string) => ({
-      id: `mcp:${id}`, kind: "service", label: name, connected: true, account_noun: null, organizations: [], server: true,
-      accounts: [{ id, name, connected: true, ceiling: ["mcp_tools_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
-      groups: [{ name: "Tools", permissions: [{ name: "mcp_tools_read", tier: "read", description: "Call its read tools", label: "Use its read tools" }] }], tiers: [],
-    });
-    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, server("acme-tools", "Acme Tools"), server("order-desk", "Order Desk")] } });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    const acme = await screen.findByRole("button", { name: /Acme Tools/ });
-    expect(acme.textContent).toContain("MCP server");
-    expect(rowLabels()).toEqual(expect.arrayContaining(["Acme Tools", "Order Desk"]));
-    await fireEvent.click(acme);
-    expect(screen.getByLabelText(/Use its read tools/)).not.toBeNull();
-  });
-
-  it("shows the agent's own Google address to share with, once it holds Google Workspace", async () => {
-    const address = "agent-ledger@room-project.iam.gserviceaccount.com";
-    const workspace = {
-      id: "gworkspace", kind: "service", label: "Google Workspace", connected: true, account_noun: null, organizations: [], address,
-      accounts: [{ id: "gworkspace", name: "Google Workspace", connected: true, ceiling: ["gworkspace_files_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
-      groups: [{ name: "Files", permissions: [{ name: "gworkspace_files_read", tier: "read", description: "Read what is shared with the agent", label: "Read shared files" }] }], tiers: [],
-    };
-    const held = { id: 9, agent: "ledger", integration: "gworkspace", permission: "gworkspace_files_read", tier: "read", gated: false, expires_at: null, granted_by: "admin@example.com", created_at: "2026-12-11T10:00:00Z", request_id: 4, source: "request" };
-    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, workspace], grants: [held] } });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    const row = await screen.findByRole("button", { name: /Google Workspace/ });
-    if (row.getAttribute("aria-expanded") !== "true") await fireEvent.click(row);
-    expect(screen.getByText(address)).not.toBeNull();
-    expect(screen.getByText(/Share a file, folder or shared drive with this address/)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Copy" })).not.toBeNull();
-  });
-
-  it("keeps the Google address out of the way until the agent holds a level", async () => {
-    const workspace = {
-      id: "gworkspace", kind: "service", label: "Google Workspace", connected: true, account_noun: null, organizations: [],
-      address: "agent-ledger@room-project.iam.gserviceaccount.com",
-      accounts: [{ id: "gworkspace", name: "Google Workspace", connected: true, ceiling: ["gworkspace_files_read"], organization: null, account_id: null, repositories: [], has_repo_set: false }],
-      groups: [{ name: "Files", permissions: [{ name: "gworkspace_files_read", tier: "read", description: "Read what is shared with the agent", label: "Read shared files" }] }], tiers: [],
-    };
-    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [...ACCESS.vendors, workspace] } });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    const row = await screen.findByRole("button", { name: /Google Workspace/ });
-    if (row.getAttribute("aria-expanded") !== "true") await fireEvent.click(row);
-    expect(screen.queryByText(/Share a file, folder or shared drive/)).toBeNull();
-  });
-
-  it("lists held and waiting rows under their vendor, by label, with a GitHub set's repositories", async () => {
-    stubFetch({
-      "/api/agents/ledger/access": {
-        ...ACCESS,
-        vendors: [...ACCESS.vendors.slice(0, 2), GITHUB_SET],
-        grants: [
-          { id: 1, agent: "ledger", integration: "github-ledger", permission: "github_repos_read", tier: "read", gated: false, expires_at: null, granted_by: "admin@example.com", created_at: "2026-10-30T10:00:00Z", request_id: 3, state: "active" },
-          // An ask grant is a pair under Other agents, not a row here.
-          { id: 2, agent: "ledger", integration: "auditor", permission: "a2a_ask", tier: "read", gated: false, expires_at: null, granted_by: "admin@example.com", created_at: "2026-10-30T10:00:00Z", request_id: 4, state: "active" },
-        ],
-        pending: [
-          { id: 7, agent: "ledger", integration: "github-ledger", permissions: ["github_pulls_review"], tiers: { mutate: 1 }, kind: "lease", status: "pending", requested_by: "owner@example.com", note: null, created_at: "2026-10-31T10:00:00Z", decided_at: null, decided_by: null, reason: null, outcome: {} },
-        ],
+describe("Read access is one switch for each connection", () => {
+  it("turns read on with one call, then reads Pending review until a reviewer decides", async () => {
+    const { calls } = room({ vendors: [datadog()] }, {
+      on: (_, state) => {
+        state.vendors = [datadog(readAccess("waiting", { covers: COVERS }))];
       },
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Datadog/);
 
-    // Under GitHub, once its row is open, not in a Held table of their own:
-    // the grant, then the request waiting for review.
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
-    const github = within(screen.getByRole("region", { name: "GitHub" }));
-    expect(github.getByText("Read")).not.toBeNull();
-    expect(github.getAllByText("ledger's repositories")).toHaveLength(2);
-    // The set's size on both table rows, and once more as the row's grey detail.
-    expect(within(github.getByRole("table")).getAllByText("2 repositories")).toHaveLength(2);
-    expect(github.getByRole("button", { name: /GitHub/ }).textContent).toContain("2 repositories");
-    expect(github.getAllByText("acme-eng/billing")).toHaveLength(2);
-    expect(github.getByText("Review pull requests")).not.toBeNull();
-    expect(github.getByText("Pending review")).not.toBeNull();
-    expect(github.getByText(/asked by owner@example.com/)).not.toBeNull();
-    expect(github.getByRole("button", { name: /GitHub/ }).textContent).toContain("1 granted, 1 pending review");
-    // The other vendors hold nothing, and their closed rows say so; the ask
-    // grant is a pair under Agent to agent, not a row here.
-    const aws = within(screen.getByRole("region", { name: "AWS" }));
-    expect(aws.getByText("Nothing granted yet")).not.toBeNull();
-    expect(screen.queryByText("auditor")).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Held" })).toBeNull();
+    // One switch, off, with what read covers here in the catalogue's own words. Nothing to tick.
+    expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Off")).not.toBeNull();
+    expect(screen.getByText(COVERS)).not.toBeNull();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.queryByText("Monitors")).toBeNull();
+
+    await fireEvent.click(readSwitch("Datadog"));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "PUT", path: READ, body: { connection: "datadog" } }]));
+
+    // The request waits: the switch says so in the page's words for a waiting request, and is held.
+    expect(await screen.findByText("Pending review")).not.toBeNull();
+    expect(screen.getByText(`Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}.`)).not.toBeNull();
+    expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
+    expect(readSwitch("Datadog").disabled).toBe(true);
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access pending review");
   });
 
-  it("lists only the vendors the room is connected to, and says where an admin adds one when there are none", async () => {
-    // Issue #371: an owner can do nothing with an unconnected vendor, so it is
-    // not a row; the room's connections decide the list.
-    const unconnected = { ...ACCESS.vendors[1], connected: false, accounts: [{ ...ACCESS.vendors[1].accounts[0], connected: false }] };
-    stubFetch({
-      "/api/agents/ledger/access": { ...ACCESS, vendors: [unconnected, ACCESS.vendors[0]] },
-      "/api/whoami": { email: "ops@example.com", operator: true, admin_panel: true, groups: [], groups_unavailable: false },
-    });
-    const first = renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    expect(await screen.findByRole("button", { name: /AWS/ })).not.toBeNull();
-    expect(screen.queryByRole("button", { name: /Datadog/ })).toBeNull();
-    expect(screen.queryByText(/not connected yet/)).toBeNull();
-    first.unmount();
-
-    stubFetch({
-      "/api/agents/ledger/access": { ...ACCESS, vendors: [unconnected] },
-      "/api/whoami": { email: "ops@example.com", operator: true, admin_panel: true, groups: [], groups_unavailable: false },
+  it("turns read off with one call", async () => {
+    const { calls } = room({ vendors: [datadog(readAccess("on", { covers: COVERS, held: HELD_READ }))] }, {
+      on: (_, state) => {
+        state.vendors = [datadog()];
+      },
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    expect(await screen.findByText(/No vendors are connected yet/)).not.toBeNull();
-    // The word Integrations is the link into the admin panel for someone who may open it.
-    expect((await screen.findByRole("link", { name: "Integrations" })).getAttribute("href")).toBe("#/admin/integrations");
+    await open(/Datadog/);
+    expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access on");
+
+    await fireEvent.click(readSwitch("Datadog"));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "DELETE", path: READ, body: { connection: "datadog" } }]));
+    await vi.waitFor(() => expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false"));
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("No access");
   });
 
-  it("shuts a vendor's picker on a second click", async () => {
-    stubFetch({ "/api/agents/ledger/access": ACCESS });
+  it("says read held for one part, and turns it fully on or off", async () => {
+    const part = readAccess("part", { covers: COVERS, part: ["Monitors", "Logs"], asks: ["datadog_all_read"], held: HELD_READ });
+    const { calls } = room({ vendors: [datadog(part)] });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Datadog/);
 
-    const aws = await screen.findByRole("button", { name: /AWS/ });
-    await fireEvent.click(aws);
-    expect(aws.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByRole("button", { name: /acme-audit/ })).not.toBeNull();
-    await fireEvent.click(aws);
-    expect(aws.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: /acme-audit/ })).toBeNull();
+    expect(screen.getByText("Read access to part: Monitors and Logs.", { exact: false })).not.toBeNull();
+    expect(screen.getByText("Part")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access to part");
+    await fireEvent.click(screen.getByRole("button", { name: "Turn on fully" }));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "PUT", path: READ, body: { connection: "datadog" } }]));
+    await fireEvent.click(readSwitch("Datadog"));
+    await vi.waitFor(() => expect(calls[1]).toEqual({ method: "DELETE", path: READ, body: { connection: "datadog" } }));
+  });
+
+  it("draws one switch for each connected account of a cloud, named for it", async () => {
+    const second = { ...AWS.accounts[0], id: "acme-data", name: "acme-data", account_id: "222222222222" };
+    const unconnected = { ...AWS.accounts[0], id: "acme-lab", name: "acme-lab", connected: false, ceiling: [] };
+    const aws = standing({ ...AWS, accounts: [AWS.accounts[0], second, unconnected] }, {
+      read: { "acme-audit": readAccess("on", { covers: "Configuration and status of every service in this account." }) },
+    });
+    const { calls } = room({ vendors: [aws] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/AWS/);
+
+    expect(screen.getAllByRole("switch").map((s) => s.getAttribute("aria-label"))).toEqual(["Read access on acme-audit", "Read access on acme-data"]);
+    // What read covers is said once for the vendor, not on every account.
+    expect(screen.getAllByText("Configuration and status of every service in this account.")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Read access on in 1 of 2 accounts");
+    await fireEvent.click(readSwitch("acme-data"));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "PUT", path: READ, body: { connection: "acme-data" } }]));
+  });
+
+  it("holds the switch for someone who may not ask, and where there is nothing to turn on", async () => {
+    room({ vendors: [datadog()], can_request: false, can_revoke: false });
+    const reader = renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Datadog/);
+    expect(readSwitch("Datadog").disabled).toBe(true);
+    reader.unmount();
+
+    room({ vendors: [datadog(readAccess("off", { asks: [], why_not: "This connection allows no read access." }))] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    expect(await screen.findByText("This connection allows no read access.")).not.toBeNull();
+    expect(readSwitch("Datadog").disabled).toBe(true);
   });
 });
 
-const HELD_ON_DATADOG = {
-  ...ACCESS,
-  grants: [
-    { id: 1, agent: "ledger", integration: "datadog", permission: "datadog_monitors_read", tier: "read", gated: false, expires_at: null, granted_by: "admin@example.com", created_at: "2026-10-30T10:00:00Z", request_id: 3, state: "active" },
-  ],
-};
+describe("Write access is asked for", () => {
+  it("lists the write permissions a vendor still offers apart from the switch, and requests the ones ticked", async () => {
+    const aws = standing(AWS, {
+      read: readAccess("on"),
+      write: [writeRow(AWS, "aws_ecs_update_service"), writeRow(AWS, "aws_ecs_delete_service", "not_permitted")],
+    });
+    const { calls } = room({
+      vendors: [aws, datadog()],
+      grants: [grant(8, "acme-audit", "aws_ecs_update_service", { tier: "mutate", expires_at: "2099-01-01T00:00:00Z" })],
+    });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/AWS/);
 
-describe("PermissionsPanel: compact rows (issue #382)", () => {
-  it("draws every vendor as a closed row with its one line, and opens one at a time", async () => {
-    stubFetch({ "/api/agents/ledger/access": HELD_ON_DATADOG });
+    const write = within(screen.getByRole("region", { name: "Write permissions" }));
+    expect(write.getByText("Separate from read access. Each is requested by itself, reviewed, and expires.")).not.toBeNull();
+    // What is held whole is a row with Revoke now; the read permissions are no row of it.
+    expect(within(write.getByRole("table")).getAllByRole("row")).toHaveLength(2);
+    expect(write.getByRole("button", { name: "Revoke now" })).not.toBeNull();
+    expect((write.getByRole("checkbox", { name: "Delete an ECS service" }) as HTMLInputElement).disabled).toBe(true);
+    expect(write.getByText("Not permitted on this connection")).not.toBeNull();
+    await fireEvent.click(write.getByRole("checkbox", { name: "Update an ECS service" }));
+    await fireEvent.click(write.getByRole("button", { name: "Request Update an ECS service" }));
+    await vi.waitFor(() => expect(calls).toEqual([{
+      method: "POST", path: "/api/agents/ledger/access/requests",
+      body: { integration: "acme-audit", permissions: ["aws_ecs_update_service"], note: null },
+    }]));
+    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Read access on, 1 write permission");
+
+    // A vendor with no write permission has no such block, and no Approved changes either.
+    await open(/Datadog/);
+    expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Approved changes" })).toBeNull();
+  });
+
+  const WIDE = scopedRequest(31, {
+    said: "Change cells of any sheet in every spreadsheet the agent can edit", days: 30,
+    flags: [{ dimension: "spreadsheet", sentence: "no spreadsheet named: this request is for every spreadsheet the agent can edit" }],
+  });
+  const HELD = {
+    grants: [
+      grant(20, "gworkspace", "gworkspace_files_read"),
+      scopedGrant(21, {
+        granted_by: "reviewer@example.com", created_at: "2026-12-10T10:00:00Z", expires_at: "2027-03-10T10:00:00Z", days: 90,
+        opens: [{ service: "sheets", method: "PUT", path: "spreadsheets/1Budget/values/{text}", text: ["Totals!A1:D50"], about: "Write values into a range of a sheet." }],
+      }),
+      grant(22, "gworkspace", FILES_WRITE, { tier: "mutate", granted_by: "reviewer@example.com", created_at: "2026-11-02T10:00:00Z", expires_at: "2027-01-10T09:00:00Z" }),
+    ],
+    pending: [WIDE],
+  };
+  const workspace = () => standing(GWORKSPACE, { read: readAccess("on", { covers: "Read the Drive files, Docs, Sheets and Slides shared with the agent" }), ...HELD });
+  const lines = () => [...document.querySelectorAll(".changes__row")].map((row) => [
+    row.querySelector(".changes__said")?.textContent, row.querySelector(".changes__meta")?.textContent,
+  ]);
+
+  it("lists approved and waiting changes in the service's words, with what each opens and nothing to tick", async () => {
+    room({ vendors: [workspace()], ...HELD });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+
+    const section = within(screen.getByRole("region", { name: "Approved changes" }));
+    expect(lines()).toEqual([
+      ["Change cells of Totals!A1:D50 in Budget 2027",
+       `Approved by reviewer@example.com, ${whenDate("2026-12-10T10:00:00Z")}. Ends ${whenDate("2027-03-10T10:00:00Z")}.`],
+      // Granted whole before changes were asked for this way: said so, never widened, still revocable.
+      ["Approved before scoped changes: Change shared files",
+       `Approved by reviewer@example.com, ${whenDate("2026-11-02T10:00:00Z")}. Ends ${whenDate("2027-01-10T09:00:00Z")}.`],
+      ["Change cells of any sheet in every spreadsheet the agent can edit",
+       `Waiting for review. Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}. 30 days. Wider than suggested: no spreadsheet named.`],
+    ]);
+    expect(section.getAllByRole("button", { name: "Revoke now" })).toHaveLength(2);
+    expect(section.getByRole("link", { name: "Connect your assistant" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
+    // What a change opens is the service's own list, behind a click.
+    expect(section.getAllByText("What it opens")).toHaveLength(2);
+    expect(section.getByText("PUT sheets/spreadsheets/1Budget/values/{text}")).not.toBeNull();
+
+    // Write access is nothing to tick here: no box, no table of permissions, no write block.
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
+    expect(screen.queryByText("Change cells in a Sheet")).toBeNull();
+    expect(screen.getByRole("button", { name: /Google Workspace/ }).textContent).toContain("Read access on, 2 approved changes, 1 pending review");
+  });
+
+  it("revokes a change through the route every grant is removed by", async () => {
+    const { calls } = room({ vendors: [workspace()], ...HELD });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+    await fireEvent.click(within(screen.getByRole("region", { name: "Approved changes" })).getAllByRole("button", { name: "Revoke now" })[1]);
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "DELETE", path: "/api/agents/ledger/access/grants/22", body: {} }]));
+  });
+});
+
+describe("The rows", () => {
+  const some = () => ({ vendors: [standing(AWS), datadog(readAccess("on", { held: HELD_READ })), standing(MCP_SERVER)] });
+
+  it("draws every vendor as a closed row with its one line, the busy ones first, and opens one at a time", async () => {
+    room(some());
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
 
-    const datadog = await screen.findByRole("button", { name: /Datadog/ });
-    // Closed: no table, no picker, each row with its summary and its action.
-    expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.queryByLabelText("Find a permission")).toBeNull();
+    const row = await screen.findByRole("button", { name: /Datadog/ });
+    expect(row.querySelector(".vendor-mark")).not.toBeNull();
+    // Closed: no switch drawn, each row with its summary and its action. Read held sorts a vendor first.
+    expect(screen.queryAllByRole("switch")).toHaveLength(0);
     expect(document.querySelectorAll('[aria-expanded="true"]')).toHaveLength(0);
-    expect(datadog.textContent).toContain("1 granted");
-    expect(datadog.textContent).toContain("Ask for more");
-    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Nothing granted yet");
+    expect(row.textContent).toContain("Read access on");
+    expect(row.textContent).toContain("Manage");
+    expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("No access");
+    // An MCP server goes by the name its admin gave it; the note says what it is.
+    expect(screen.getByRole("button", { name: /Order Desk/ }).textContent).toContain("MCP server");
+    expect(rowLabels()).toEqual(["Datadog", "AWS", "Order Desk"]);
 
-    await fireEvent.click(screen.getByRole("button", { name: /AWS/ }));
+    await open(/AWS/);
     expect(expanded(/AWS/)).toBe("true");
-    expect(screen.getByRole("button", { name: /acme-audit/ })).not.toBeNull();
-    await fireEvent.click(datadog);
+    await fireEvent.click(row);
     expect(expanded(/Datadog/)).toBe("true");
     expect(expanded(/AWS/)).toBe("false");
-    expect(document.querySelectorAll('[aria-expanded="true"]')).toHaveLength(1);
-    expect(screen.getByRole("table")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Revoke now" })).not.toBeNull();
+    await fireEvent.click(row);
+    expect(document.querySelectorAll('[aria-expanded="true"]')).toHaveLength(0);
   });
 
-  it("sorts the vendors with something held or waiting first", async () => {
-    stubFetch({ "/api/agents/ledger/access": HELD_ON_DATADOG });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    await screen.findByRole("button", { name: /Datadog/ });
-    expect(rowLabels()).toEqual(["Datadog", "AWS", "GitHub"]);
-  });
-
-  it("opens the row a link names and drops the query from the hash", async () => {
+  it("opens the row a link names and drops the query from the hash, and keeps the row last opened for the session", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
     window.location.hash = "#/agents/ledger/access?vendor=datadog";
-    stubFetch({ "/api/agents/ledger/access": ACCESS });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    room(some());
+    const first = renderWithClient(PermissionsPanel, { agentName: "ledger" });
 
-    expect(await screen.findByLabelText(/monitors/)).not.toBeNull();
-    expect(expanded(/Datadog/)).toBe("true");
+    expect(await screen.findByRole("switch", { name: "Read access on Datadog" })).not.toBeNull();
     expect(expanded(/AWS/)).toBe("false");
     await vi.waitFor(() => expect(scroll).toHaveBeenCalled());
     expect(window.location.hash).toBe("#/agents/ledger/access");
-  });
-
-  it("keeps the row last opened open for the session", async () => {
-    stubFetch({ "/api/agents/ledger/access": ACCESS });
-    const first = renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    await fireEvent.click(await screen.findByRole("button", { name: /Datadog/ }));
     first.unmount();
 
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    expect(await screen.findByLabelText(/monitors/)).not.toBeNull();
-    expect(expanded(/Datadog/)).toBe("true");
+    expect(await screen.findByRole("switch", { name: "Read access on Datadog" })).not.toBeNull();
   });
 
-  it("says the last failed attempt on the row, trimmed, with the whole reason on hover, until a lease clears it", async () => {
-    // Owner ask 2026-11-01: the agent only says its credential did not
-    // resolve; the owner reads the permission service's reason here. The
-    // route already drops a failure a newer lease cleared (`last_failure`
-    // null), so this panel reads one route and nothing else.
+  it("says the last failed attempt on the row, trimmed, with the whole reason on hover", async () => {
+    // The agent only says its credential did not resolve; the owner reads the
+    // permission service's reason here. The route drops a failure a newer
+    // lease cleared, so this panel reads one route and nothing else.
     const reason = "The vendor answered 422 for the narrowed token: the installation does not allow pull requests write. Ask a room admin to widen the app.";
     const twelveMinutesAgo = new Date(Date.now() - 12 * 60_000).toISOString();
-    const failed = { ...ACCESS.vendors[0], last_failure: { at: twelveMinutesAgo, kind: "lease.failed", reason } };
-    const fine = { ...ACCESS.vendors[1], last_failure: null };
-    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, vendors: [fine, failed] } });
+    room({ vendors: [{ ...datadog(), last_failure: null }, { ...standing(AWS), last_failure: { at: twelveMinutesAgo, kind: "lease.failed", reason } }] });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
 
     const aws = await screen.findByRole("button", { name: /AWS/ });
@@ -429,25 +347,71 @@ describe("PermissionsPanel: compact rows (issue #382)", () => {
     expect(line.className).toContain("row__summary--warn");
     // A vendor with a failure has something to look at: it sorts first.
     expect(rowLabels()).toEqual(["AWS", "Datadog"]);
-    expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Nothing granted yet");
-    // Only the access route is read: the clearing is the server's.
     expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).includes("/access"))).toBe(true);
+  });
+
+  it("lists only the vendors the room is connected to, and says where an admin adds one when there are none", async () => {
+    // An owner can do nothing with an unconnected vendor, so it is not a row.
+    const unconnected = { ...DATADOG, connected: false, accounts: [{ ...DATADOG.accounts[0], connected: false }] };
+    room({ vendors: [unconnected, standing(AWS)] });
+    const first = renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    expect(await screen.findByRole("button", { name: /AWS/ })).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Datadog/ })).toBeNull();
+    first.unmount();
+
+    room({ vendors: [unconnected] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    expect(await screen.findByText(/No vendors are connected yet/)).not.toBeNull();
+    // The word Integrations is the link into the admin panel for someone who may open it.
+    expect((await screen.findByRole("link", { name: "Integrations" })).getAttribute("href")).toBe("#/admin/integrations");
+  });
+
+  it("shows the agent's own Google address to share with, once it holds Google Workspace", async () => {
+    const address = "agent-ledger@room-project.iam.gserviceaccount.com";
+    room({ vendors: [{ ...standing(GWORKSPACE), address }] });
+    const before = renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+    expect(screen.queryByText(/Share a file, folder or shared drive/)).toBeNull();
+    before.unmount();
+
+    room({ vendors: [{ ...standing(GWORKSPACE, { read: readAccess("on") }), address }], grants: [grant(9, "gworkspace", "gworkspace_files_read")] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    expect(await screen.findByText(address)).not.toBeNull();
+    expect(screen.getByText(/Share a file, folder or shared drive with this address/)).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Copy" })).not.toBeNull();
+  });
+
+  it("says a connected agent is waiting on a merge the room could not make", async () => {
+    // An agent that runs its team's own code reaches the gateway only once
+    // its repository carries the room's wiring; a granted permission that
+    // silently does nothing was the alternative.
+    const pull = "https://github.com/acme-eng/ledger/pull/9";
+    room({ vendors: [datadog()], wiring: { state: "waiting", pull_request: pull } } as Partial<AccessAnswer>);
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+
+    const note = await screen.findByText(/The room could not merge its wiring pull request/);
+    expect(within(note).getByRole("link", { name: "Open the pull request" }).getAttribute("href")).toBe(pull);
   });
 });
 
-describe("PermissionsPanel: GitHub (issue #365)", () => {
-  it("lists the installation's repositories first, saves the set, then requests the level on the child", async () => {
-    let access: unknown = ACCESS;
-    let repositories: unknown = REPOSITORIES;
-    stubRoutes({
-      "/api/agents/ledger/access/requests": { body: { id: 9 } },
-      "/api/agents/ledger/access": () => ({ body: access }),
-      "/api/agents/ledger/github/repositories": () => ({ body: repositories }),
-      "PUT /api/agents/ledger/github/repositories": (init) => {
-        const sent = JSON.parse(String(init?.body)).repositories as string[];
+describe("GitHub: the agent's repositories come first", () => {
+  /** GitHub before a set is saved: one placeholder account carrying the connection's id. */
+  const PLACEHOLDER = { ...GITHUB, accounts: [{ ...GITHUB.accounts[0], id: "github", name: "GitHub", repositories: [], has_repo_set: false }] };
+  const noSet = () => standing(PLACEHOLDER, { read: readAccess("off", { asks: [], why_not: "Pick this agent's repositories first." }) });
+  const withSet = (more = {}) => standing({ ...GITHUB, accounts: [{ ...GITHUB.accounts[0], ...more }] }, {
+    read: readAccess("off", { asks: ["github_repos_read"], covers: "Read code, issues, pull requests, checks and workflow runs" }),
+    write: [writeRow(GITHUB, "github_pulls_review"), writeRow(GITHUB, "github_pulls_write")],
+  });
+  const SAVED = ["acme-eng/ledger", "acme-eng/billing"];
+  const puts = (calls: Call[]) => calls.filter((c) => c.path.endsWith("/github/repositories"));
+
+  it("holds the switch until a set is saved, then asks for Read on the set, never on the connection", async () => {
+    const { calls } = room({ vendors: [noSet()] }, {
+      on: (call, state) => {
+        if (!call.path.endsWith("/github/repositories")) return;
+        const sent = (call.body as { repositories: string[] }).repositories;
         // The save makes the child: the access view and the list follow.
-        access = { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), { ...GITHUB_SET, accounts: [{ ...GITHUB_SET.accounts[0], repositories: sent }] }] };
-        repositories = { ...REPOSITORIES, selected: sent };
+        state.vendors = [withSet({ repositories: sent })];
         return { body: { integration: "github-ledger", repositories: sent, changed: true } };
       },
     });
@@ -456,216 +420,136 @@ describe("PermissionsPanel: GitHub (issue #365)", () => {
     const github = await screen.findByRole("button", { name: /GitHub/ });
     expect(github.textContent).toContain("no repositories picked yet");
     await fireEvent.click(github);
+    expect(screen.getByText("Pick this agent's repositories first.")).not.toBeNull();
+    expect(readSwitch("GitHub").disabled).toBe(true);
+    // No write permission is offered on the room's own connection.
+    expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
 
-    // The repository step, not the permissions: searchable, nothing ticked,
-    // Save dead until something is. The placeholder says how many the room
-    // can see, from the payload's total.
+    // The repositories: searchable, nothing ticked, Save dead until something is.
     const search = await screen.findByLabelText("Find a repository");
     expect(search.getAttribute("placeholder")).toBe("Find a repository (3 the room can see)");
-    expect(screen.queryByLabelText("Find a permission")).toBeNull();
     const save = screen.getByRole("button", { name: "Save repositories" }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
     expect(screen.getByText("Pick at least one repository.")).not.toBeNull();
-
     await fireEvent.input(search, { target: { value: "acme-eng/l" } });
     expect(screen.queryByLabelText(/billing/)).toBeNull();
     await fireEvent.click(screen.getByLabelText(/acme-eng\/ledger/));
     await fireEvent.input(search, { target: { value: "" } });
     await fireEvent.click(screen.getByLabelText(/acme-eng\/billing/));
     expect(screen.getByText("2 picked")).not.toBeNull();
-    expect(save.disabled).toBe(false);
-
     await fireEvent.click(save);
-    await vi.waitFor(() => expect(putCalls()).toHaveLength(1));
-    expect(JSON.parse(String(putCalls()[0].body))).toEqual({ repositories: ["acme-eng/ledger", "acme-eng/billing"] });
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(puts(calls)[0].body).toEqual({ repositories: SAVED });
 
-    // On to the level, with a clear done state for the save: the three rows
-    // by label, each with its sentence, Open pull requests greyed because
-    // this set's ceiling stops at Review.
-    const read = await screen.findByLabelText(/^Read/);
-    expect(screen.getByText("Repositories saved. Pick the level next.")).not.toBeNull();
-    expect(screen.getByText("Read, plus comment on and review pull requests")).not.toBeNull();
-    const review = screen.getByLabelText(/Review pull requests/) as HTMLInputElement;
-    const open = screen.getByLabelText(/Open pull requests/) as HTMLInputElement;
-    expect(review.disabled).toBe(false);
-    expect(open.disabled).toBe(true);
-    expect(screen.getByText("Not permitted on this connection")).not.toBeNull();
-    expect(screen.getByText("acme-eng/ledger, acme-eng/billing")).not.toBeNull();
-
-    await fireEvent.click(read);
-    await fireEvent.click(review);
-    await fireEvent.click(screen.getByRole("button", { name: "Confirm request" }));
-
-    await vi.waitFor(() => {
-      const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/access/requests"));
-      expect(call).toBeDefined();
-      const body = JSON.parse(String((call as [RequestInfo | URL, RequestInit])[1].body));
-      // The child, never the room's connection.
-      expect(body).toEqual({ integration: "github-ledger", permissions: ["github_repos_read", "github_pulls_review"], note: null });
-    });
+    // Saved: the switch is live, and the next step is said.
+    expect(await screen.findByText("Repositories saved. Turn on Read access next.")).not.toBeNull();
+    await vi.waitFor(() => expect(readSwitch("ledger's repositories").disabled).toBe(false));
+    await fireEvent.click(readSwitch("ledger's repositories"));
+    await vi.waitFor(() => expect(calls.at(-1)).toEqual({ method: "PUT", path: READ, body: { connection: "github-ledger" } }));
+    // Its write permissions are listed apart, on the set.
+    expect(within(screen.getByRole("region", { name: "Write permissions" })).getByRole("checkbox", { name: "Review pull requests" })).not.toBeNull();
   });
 
-  // Wire payload (PUT /api/agents/{name}/github/repositories, bab 0.4.26): one box asks for
-  // every repository as `{all: true}`, never as a list, and that set offers Read alone.
-  it("saves every repository as one set and offers Read alone on it", async () => {
-    let access: unknown = ACCESS;
-    let repositories: unknown = REPOSITORIES;
-    stubRoutes({
-      "/api/agents/ledger/access": () => ({ body: access }),
-      "/api/agents/ledger/github/repositories": () => ({ body: repositories }),
-      "PUT /api/agents/ledger/github/repositories": () => {
-        const every = { ...GITHUB_SET.accounts[0], repositories: [], all_repositories: true, ceiling: GITHUB_ROWS.map((r) => r.name) };
-        access = { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), { ...GITHUB_SET, accounts: [every] }] };
-        repositories = { ...REPOSITORIES, selected: [], all: true };
-        return { body: { integration: "github-ledger", repositories: [], all: true, changed: true } };
-      },
+  // Wire payload (PUT /api/agents/{name}/github/repositories): one box asks for every
+  // repository as `{all: true}`, never as a list.
+  it("saves every repository as one set", async () => {
+    const { calls } = room({ vendors: [noSet()] }, {
+      on: () => ({ body: { integration: "github-ledger", repositories: [], all: true, changed: true } }),
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
+    await open(/GitHub/);
     await fireEvent.click(await screen.findByLabelText(/Every repository, Read only/));
     expect(screen.queryByLabelText("Find a repository")).toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
-    await vi.waitFor(() => expect(putCalls()).toHaveLength(1));
-    expect(JSON.parse(String(putCalls()[0].body))).toEqual({ all: true });
-
-    const read = (await screen.findByLabelText(/^Read/)) as HTMLInputElement;
-    expect(read.disabled).toBe(false);
-    expect((screen.getByLabelText(/Review pull requests/) as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText(/Open pull requests/) as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getAllByText("Requires selected repositories")).toHaveLength(2);
+    await vi.waitFor(() => expect(puts(calls)).toHaveLength(1));
+    expect(puts(calls)[0].body).toEqual({ all: true });
   });
 
   it("pre-checks the saved set, keeps Save dead until it changes, and shows the 422 sentence inline", async () => {
-    stubRoutes({
-      "/api/agents/ledger/access": { body: { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), GITHUB_SET] } },
-      "/api/agents/ledger/github/repositories": { body: { ...REPOSITORIES, selected: ["acme-eng/ledger", "acme-eng/billing"] } },
-      "PUT /api/agents/ledger/github/repositories": { status: 422, body: { error: "The installation cannot see acme-eng/website." } },
+    room({ vendors: [withSet()] }, {
+      repositories: { ...REPOSITORIES, selected: SAVED },
+      on: () => ({ status: 422, body: { error: "The installation cannot see acme-eng/website." } }),
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
 
     const github = await screen.findByRole("button", { name: /GitHub/ });
     expect(github.textContent).toContain("2 repositories");
     await fireEvent.click(github);
-
     expect(((await screen.findByLabelText(/acme-eng\/ledger/)) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByLabelText(/acme-eng\/billing/) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText(/acme-eng\/website/) as HTMLInputElement).checked).toBe(false);
-    // Unchanged: the way on is the level, not a save.
-    expect(screen.queryByRole("button", { name: "Save repositories" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Choose the level" })).not.toBeNull();
+    const save = screen.getByRole("button", { name: "Save repositories" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
 
     await fireEvent.click(screen.getByLabelText(/acme-eng\/website/));
-    const save = screen.getByRole("button", { name: "Save repositories" }) as HTMLButtonElement;
     expect(save.disabled).toBe(false);
     await fireEvent.click(save);
-
     expect((await screen.findByRole("alert")).textContent).toContain("The installation cannot see acme-eng/website.");
-    // Still on the repository step, the set as ticked.
     expect((screen.getByLabelText(/acme-eng\/website/) as HTMLInputElement).checked).toBe(true);
-    expect(screen.queryByLabelText("Find a permission")).toBeNull();
-  });
-
-  it("goes straight on to the level from a saved set, and back to the repositories", async () => {
-    stubRoutes({
-      "/api/agents/ledger/access": { body: { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), GITHUB_SET] } },
-      "/api/agents/ledger/github/repositories": { body: { ...REPOSITORIES, selected: ["acme-eng/ledger", "acme-eng/billing"] } },
-    });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
-    await fireEvent.click(await screen.findByRole("button", { name: "Choose the level" }));
-    expect(screen.getByLabelText("Find a permission")).not.toBeNull();
-    expect(screen.getByLabelText(/Open pull requests/)).not.toBeNull();
-
-    await fireEvent.click(screen.getByRole("button", { name: "Change repositories" }));
-    expect(screen.getByLabelText("Find a repository")).not.toBeNull();
   });
 
   it("draws the picked repositories first, then at most forty matches for the typed query", async () => {
-    stubRoutes({
-      "/api/agents/ledger/access": { body: { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), GITHUB_SET] } },
-      "/api/agents/ledger/github/repositories": { body: { ...MANY_REPOSITORIES, selected: ["acme-eng/ledger", "acme-eng/billing"] } },
-    });
+    const many = {
+      ...REPOSITORIES,
+      repositories: [
+        ...REPOSITORIES.repositories,
+        ...Array.from({ length: 120 }, (_, i) => ({ full_name: `acme-eng/svc-${String(i).padStart(3, "0")}`, private: true, default_branch: "main" })),
+      ],
+      selected: SAVED, total: 2279,
+    };
+    room({ vendors: [withSet()] }, { repositories: many });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
+    await open(/GitHub/);
     const search = await screen.findByLabelText("Find a repository");
     expect(search.getAttribute("placeholder")).toBe("Find a repository (2279 the room can see)");
 
     // Nothing typed: the two picked, then the first forty of the rest, and
-    // a line saying how many more there are. (The repository rows: the
-    // Every repository box above them is not one.)
-    const repoBoxes = () => screen.getAllByRole("checkbox").filter((b) => !b.closest("label")?.textContent?.includes("Every repository"));
-    let boxes = repoBoxes();
-    expect(boxes).toHaveLength(42);
-    expect((boxes[0] as HTMLInputElement).checked).toBe(true);
-    expect((boxes[1] as HTMLInputElement).checked).toBe(true);
+    // a line saying how many more there are.
+    const repoBoxes = () => [...document.querySelectorAll<HTMLInputElement>(".services input[type=checkbox]")];
+    expect(repoBoxes()).toHaveLength(42);
+    expect(repoBoxes().slice(0, 2).every((b) => b.checked)).toBe(true);
     expect(screen.getByText(/81 more match/)).not.toBeNull();
 
     // Typing narrows the rest; the picked stay, so they can be unticked.
     await fireEvent.input(search, { target: { value: "svc-00" } });
-    boxes = repoBoxes();
-    expect(boxes).toHaveLength(12);
-    expect(screen.getByLabelText(/acme-eng\/ledger/)).not.toBeNull();
+    expect(repoBoxes()).toHaveLength(12);
     expect(screen.getByLabelText(/svc-009/)).not.toBeNull();
     expect(screen.queryByLabelText(/svc-010/)).toBeNull();
     expect(screen.queryByText(/more match/)).toBeNull();
   });
 
   it("shows the note and no list when the room cannot list repositories", async () => {
-    stubRoutes({
-      "/api/agents/ledger/access": { body: ACCESS },
-      "/api/agents/ledger/github/repositories": { body: { available: false, repositories: [], selected: [], note: "The room's GitHub app cannot list repositories: the installation was not found." } },
+    room({ vendors: [noSet()] }, {
+      repositories: { available: false, repositories: [], selected: [], note: "The room's GitHub app cannot list repositories: the installation was not found." },
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
+    await open(/GitHub/);
     expect(await screen.findByText(/cannot list repositories/)).not.toBeNull();
     expect(screen.queryByLabelText("Find a repository")).toBeNull();
     expect(screen.queryByRole("button", { name: "Save repositories" })).toBeNull();
   });
 
-  it("sends a repository added to a set the agent holds a level on for review, and marks it waiting", async () => {
-    const saved = ["acme-eng/ledger", "acme-eng/billing"];
+  it("sends a repository added to a set the agent holds something on for review, and marks it waiting", async () => {
     const waiting = { id: 12, added: ["acme-eng/website"], removed: [], requested_by: "dana@example.com", created_at: "2026-11-12T10:00:00" };
-    let repositories: unknown = { ...REPOSITORIES, selected: saved };
-    stubRoutes({
-      "/api/agents/ledger/access": { body: { ...ACCESS, vendors: [...ACCESS.vendors.slice(0, 2), GITHUB_SET] } },
-      "/api/agents/ledger/github/repositories": () => ({ body: repositories }),
-      "PUT /api/agents/ledger/github/repositories": () => {
+    const held = room({ vendors: [withSet()] }, {
+      repositories: { ...REPOSITORIES, selected: SAVED },
+      on: () => {
         // The set in force is unchanged: the addition is a reviewer's to allow.
-        repositories = { ...REPOSITORIES, selected: saved, waiting };
-        return { status: 202, body: { integration: "github-ledger", repositories: saved, changed: false, waiting } };
+        held.repositories.now = { ...REPOSITORIES, selected: SAVED, waiting };
+        return { status: 202, body: { integration: "github-ledger", repositories: SAVED, changed: false, waiting } };
       },
     });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    await fireEvent.click(await screen.findByRole("button", { name: /GitHub/ }));
+    await open(/GitHub/);
     await fireEvent.click(await screen.findByLabelText(/acme-eng\/website/));
     await fireEvent.click(screen.getByRole("button", { name: "Save repositories" }));
-    await vi.waitFor(() => expect(putCalls()).toHaveLength(1));
-    expect(JSON.parse(String(putCalls()[0].body))).toEqual({ repositories: [...saved, "acme-eng/website"] });
+    await vi.waitFor(() => expect(puts(held.calls)).toHaveLength(1));
+    expect(puts(held.calls)[0].body).toEqual({ repositories: [...SAVED, "acme-eng/website"] });
 
-    // Still on the repositories: the new one stays ticked and says it waits,
-    // and the way on is the level for the set the agent has now.
+    // The new one stays ticked and says it waits; nothing claims the set was saved.
     expect(await screen.findByText(/Pending review: acme-eng\/website\./)).not.toBeNull();
     const added = screen.getByLabelText(/acme-eng\/website/) as HTMLInputElement;
     expect(added.checked).toBe(true);
     expect(added.closest("label")?.textContent).toContain("pending review");
-    expect(screen.queryByText("Repositories saved. Pick the level next.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Choose the level" })).not.toBeNull();
-  });
-
-  it("says a connected agent is waiting on a merge the room could not make", async () => {
-    // An agent that runs its team's own code reaches the gateway only once
-    // its repository carries the room's wiring; a granted permission that
-    // silently does nothing was the alternative.
-    const pull = "https://github.com/acme-eng/ledger/pull/9";
-    stubFetch({ "/api/agents/ledger/access": { ...ACCESS, wiring: { state: "waiting", pull_request: pull } } });
-    renderWithClient(PermissionsPanel, { agentName: "ledger" });
-
-    const note = await screen.findByText(/The room could not merge its wiring pull request/);
-    expect(within(note).getByRole("link", { name: "Open the pull request" }).getAttribute("href")).toBe(pull);
+    expect(screen.queryByText(/Repositories saved/)).toBeNull();
   });
 });

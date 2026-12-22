@@ -318,6 +318,8 @@ import {
   retryAgent,
   revokeAdminLane,
   revokeAgentAccess,
+  turnOffReadAccess,
+  turnOnReadAccess,
   revokeInvite,
   saveAgentEnv,
   saveAgentSecrets,
@@ -365,6 +367,8 @@ import {
   checkSelfHostedModels,
   type OrgAccountsCheck,
   type PortraitResult,
+  type ReadAccessOff,
+  type ReadAccessOn,
 } from "./api";
 import { beginRestart, isRestarting, wantsLiveHealth } from "./delivery.svelte";
 import { detailRefetchInterval, listRefetchInterval } from "./status";
@@ -1318,6 +1322,19 @@ export function revokeAgentAccessMutation(queryClient: QueryClient, name: string
     mutationFn: (grantId: number) => revokeAgentAccess(name, grantId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
+    },
+  };
+}
+
+/** One press of the Read access switch: on asks, off revokes. Either way the
+ * agent's access is read again, and a request reaches the Review pane. */
+export function setReadAccessMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: (input: { connection: string; on: boolean }): Promise<ReadAccessOn | ReadAccessOff> =>
+      input.on ? turnOnReadAccess(name, input.connection) : turnOffReadAccess(name, input.connection),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
     },
   };
 }

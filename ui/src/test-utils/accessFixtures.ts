@@ -1,16 +1,18 @@
 // The access answer (`GET /api/agents/{name}/access`) as a permission service
 // with levels sends it, one vendor per shape the Access tab draws: an `all`
-// level with areas (AWS), an `all` level over visible read permissions
-// (Datadog), no levels and one read permission (GitHub, an MCP server), and
-// a read permission no level covers (Google Cloud's model access). The
-// labels and descriptions stand in for the permission service's own text.
+// level with areas and write permissions (AWS), an `all` level over visible
+// read permissions (Datadog), one read permission and two write ones
+// (GitHub, an MCP server), a read permission no level covers (Google
+// Cloud's model access), and a vendor whose write is asked for one change
+// at a time (Google Workspace). The labels and descriptions stand in for
+// the permission service's own text.
 //
-// The room adds each connection's `read` and `write` blocks to that answer
-// (api `bab.py` `connection_access`). `connectionAccess` here is the test
-// double of that one function, rule for rule, so a component test can hold
-// a request and a removal and answer the next read the way the room would;
-// AccessLevels.test.ts pins it to the same case the API's own test pins.
-import type { AccessAccount, AccessGrant, AccessPermission, AccessRead, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange } from "../lib/api";
+// The room adds to each connection where the agent stands: `read_access`
+// (the one Read switch; api `bab.py` `read_switch`), `write` (the write
+// permissions still ticked) and the changes it carries. A test says the
+// first two itself (`readAccess`, `writeRow`, `standing`): they are the
+// room's to work out, and nothing here derives them a second time.
+import type { AccessAccount, AccessGrant, AccessPermission, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange, ReadAccess } from "../lib/api";
 
 function account(id: string, name: string, ceiling: string[], more: Partial<AccessAccount> = {}): AccessAccount {
   return { id, name, connected: true, ceiling, organization: null, account_id: null, repositories: [], has_repo_set: false, ...more };
@@ -285,86 +287,38 @@ export function scopedChanges(
   return { approved_changes: approved, pending_changes: waiting };
 }
 
-/** The double of `bab.connection_access`: one connection's two blocks, or
- * null for a vendor they do not fit. */
-export function connectionAccess(
-  vendor: AccessVendor, acct: AccessAccount, grants: AccessGrant[], pending: AccessRequest[],
-): { read: AccessRead; write: AccessRow[] } | null {
-  const every = vendor.groups.flatMap((g) => g.permissions);
-  // A write permission no longer offered is an approved change, not a read row;
-  // a change that is requested for a scope is never a row at all.
-  const hidden = every.filter((p) => p.hidden && p.tier === "read");
-  const shown = every.filter((p) => !p.hidden && !p.shape);
-  const full = shown.find((p) => p.level === "all") ?? null;
-  const areas = shown.filter((p) => p.level === "area");
-  const plain = shown.filter((p) => p.level !== "all" && p.level !== "area");
-  const reads = plain.filter((p) => p.tier === "read");
-  const writes = plain.filter((p) => p.tier !== "read");
-  const covered = new Set(full?.covers ?? []);
-  let choices: AccessPermission[];
-  let other: AccessPermission[];
-  let kind: "areas" | "permissions" = "permissions";
-  if (!full) {
-    if (areas.length + reads.length > 1) return null;
-    [choices, other] = [[], [...areas, ...reads]];
-  } else if (areas.length > 0) {
-    [choices, other, kind] = [areas, reads, "areas"];
-  } else {
-    [choices, other] = [reads.filter((p) => covered.has(p.name)), reads.filter((p) => !covered.has(p.name))];
-  }
-  const held = new Map(grants.filter((g) => g.integration === acct.id && g.state !== "expired").map((g) => [g.permission, g]));
-  const waiting = new Set(pending.filter((r) => r.integration === acct.id && r.kind !== "repositories").flatMap((r) => r.permissions));
-  const byAll = (p: AccessPermission) => full !== null && p !== full && (p.level === "area" || covered.has(p.name));
-  const includedIn = (p: AccessPermission): string | null => {
-    if (p.tier !== "read") return null;
-    if (full && held.has(full.name) && byAll(p)) return full.name;
-    return areas.find((a) => held.has(a.name) && (a.covers ?? []).includes(p.name))?.name ?? null;
-  };
-  const row = (p: AccessPermission, more: Partial<AccessRow> = {}): AccessRow => {
-    const grant = held.get(p.name);
-    let through: string | null = null;
-    let status: AccessRow["status"];
-    if (grant) status = "granted";
-    else if (waiting.has(p.name)) status = "pending";
-    else if (p.tool === false) status = "no_tool";
-    else if (acct.all_repositories && p.tier !== "read") status = "repositories_required";
-    else if (!acct.ceiling.includes(p.name)) status = "not_permitted";
-    else if ((through = includedIn(p)) !== null) status = "included";
-    else status = "available";
-    return {
-      name: p.name, label: p.label ?? null, description: p.description ?? null, tier: p.tier, status,
-      grant_id: grant?.id ?? null, expires_at: grant?.expires_at ?? null, included_in: through, ...more,
-    };
-  };
-  const asked = (p: AccessPermission) => held.has(p.name) || waiting.has(p.name);
-  const individual = hidden.filter((p) => held.has(p.name)).map((p) => {
-    const g = held.get(p.name) as AccessGrant;
-    return { name: p.name, label: p.label ?? null, tier: p.tier, grant_id: g.id, expires_at: g.expires_at };
-  });
-  let state: AccessRead["state"] = "none";
-  if (full && asked(full)) state = "all";
-  else if (choices.some(asked) || individual.length > 0 || (!full && other.some(asked))) state = "areas";
+/** One connection's read access as the room says it. Off, asking for the
+ * vendor's `all` level, unless a test says otherwise. */
+export function readAccess(state: ReadAccess["state"], more: Partial<ReadAccess> = {}): ReadAccess {
   return {
-    read: {
-      state, all: full ? row(full) : null, areas: choices.map((p) => row(p, { covered_by_all: byAll(p) })),
-      areas_kind: kind, other: other.map((p) => row(p)), individual,
-    },
-    write: writes.map((p) => row(p)),
+    state, asks: state === "off" || state === "part" ? ["all_read"] : [], covers: null, part: [], why_not: null,
+    waiting: state === "waiting", requested_by: state === "waiting" ? "owner@example.com" : null,
+    requested_at: state === "waiting" ? "2026-12-02T10:00:00Z" : null, held: [], expires_at: null, ...more,
   };
 }
 
-/** The answer as the room sends it: on every connected account the changes
- * it carries, and the blocks when any permission in the answer carries a
- * level field. */
-export function withBlocks(a: AccessAnswer): AccessAnswer {
-  const known = a.vendors.some((v) => v.groups.some((g) => g.permissions.some((p) => Boolean(p.level) || p.hidden !== undefined)));
+/** One write permission of a vendor as a row of `write`, where it stands. */
+export function writeRow(vendor: AccessVendor, name: string, status: AccessRow["status"] = "available", more: Partial<AccessRow> = {}): AccessRow {
+  const p = vendor.groups.flatMap((g) => g.permissions).find((x) => x.name === name) as AccessPermission;
+  return { name, label: p.label ?? null, description: p.description ?? null, tier: p.tier, status, grant_id: null, expires_at: null, included_in: null, ...more };
+}
+
+/** A vendor as the room sends it: on every connected account its read
+ * access, its write rows and the changes it carries. `read` and `write` are
+ * for every account unless given by account id. */
+export function standing(
+  vendor: AccessVendor,
+  where: { read?: ReadAccess | Record<string, ReadAccess>; write?: AccessRow[]; grants?: AccessGrant[]; pending?: AccessRequest[] } = {},
+): AccessVendor {
+  const readOf = (id: string): ReadAccess => {
+    const read = where.read;
+    if (!read) return readAccess("off");
+    return "state" in read ? (read as ReadAccess) : ((read as Record<string, ReadAccess>)[id] ?? readAccess("off"));
+  };
   return {
-    ...a,
-    vendors: a.vendors.map((v) => ({
-      ...v,
-      accounts: v.accounts.map((acct) => (acct.connected
-        ? { ...acct, ...(known ? (connectionAccess(v, acct, a.grants, a.pending) ?? {}) : {}), ...scopedChanges(v, acct, a.grants, a.pending) }
-        : acct)),
-    })),
+    ...vendor,
+    accounts: vendor.accounts.map((acct) => (acct.connected
+      ? { ...acct, read_access: readOf(acct.id), write: where.write ?? [], ...scopedChanges(vendor, acct, where.grants ?? [], where.pending ?? []) }
+      : acct)),
   };
 }

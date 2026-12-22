@@ -11,6 +11,8 @@
     label,
     disabled = false,
     pending = false,
+    word = null,
+    neutral = false,
   }: {
     checked: boolean;
     onchange: (on: boolean) => void;
@@ -19,17 +21,22 @@
     disabled?: boolean;
     /** A change is on its way: the switch is held and the word says so. */
     pending?: boolean;
+    /** The word beside the switch when it is neither plainly on nor off:
+     * "Part", "Pending review". Null says On or Off. */
+    word?: string | null;
+    /** Neither plainly on nor off (part of it, or a request waits): the track is not coloured. */
+    neutral?: boolean;
   } = $props();
 </script>
 
 <span class="onoff">
   <Switch
-    tone="state"
+    tone={neutral ? "default" : "state"}
     aria-label={label}
     disabled={disabled || pending}
     bind:checked={() => checked, (on) => onchange(on)}
   />
-  <span class="onoff__word" aria-hidden="true">{pending ? "Saving…" : checked ? "On" : "Off"}</span>
+  <span class="onoff__word" aria-hidden={word ? undefined : "true"}>{pending ? "Saving…" : (word ?? (checked ? "On" : "Off"))}</span>
 </span>
 
 <style>
