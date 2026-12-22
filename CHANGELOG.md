@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.129] - 2026-12-22
+
 ### Added
 
 - **Azure connects through the permission service, read only, with no secret.** Admin,
