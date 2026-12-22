@@ -116,10 +116,11 @@
 
   const selectedPersona = $derived(personaOverride ?? "");
   const selectedModel = $derived(modelOverride ?? models.data?.default ?? "");
-  // `null` is no choice yet: the room's default helper, or none. "" is none.
+  // `null` is no choice yet: the room's default helper. "" is no helper.
   let helperOverride = $state<string | null>(null);
   const helperOffered = $derived(helpers.data?.on === true && helpers.data.models.length > 0);
-  const selectedHelper = $derived(helperOverride ?? helpers.data?.default ?? "");
+  const roomHelper = $derived(helpers.data?.default ?? "");
+  const selectedHelper = $derived(helperOverride ?? roomHelper);
 
   // --- Name: client-side check, only rendered once there's something to
   // say about it (an empty field isn't "invalid", it's just empty) --------
@@ -620,8 +621,10 @@
         // dialog no longer picks them.
         skills: [],
         model: selectedModel,
-        // Sent only when the form offered the choice; "" is none.
-        helper_model: helperOffered ? selectedHelper || null : undefined,
+        // Sent only when its maker chose something other than the room's
+        // default ("" is no helper): that is the agent's own value. Left
+        // out, the agent follows the room's default, and moves with it.
+        helper_model: helperOffered && selectedHelper !== roomHelper ? selectedHelper || null : undefined,
         group_name: groupOptionsAvailable ? groupValue : undefined,
       },
       {
@@ -1020,7 +1023,8 @@
             value={selectedHelper}
             name="create-helper-model"
             label="Helper model"
-            none="None. It uses its own model."
+            none="No helper. Its own model does these tasks."
+            marked={helpers.data.default}
             onchange={(id) => (helperOverride = id)}
           />
           <p class="field__help create-helper__help">Used for small side tasks such as deciding what to remember.</p>

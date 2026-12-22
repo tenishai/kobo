@@ -58,7 +58,8 @@ async function openPurposeTags(): Promise<void> {
 /** Picks the seeded Helper persona and types a name the availability stub
  * will call free, leaving the form one group-pick away from submittable. */
 async function pickHelperAndName(value = "helper-bot"): Promise<void> {
-  await fireEvent.click(await screen.findByRole("radio", { name: /Helper/i }));
+  // The persona's row starts with its name; the helper model's last row only holds the word.
+  await fireEvent.click(await screen.findByRole("radio", { name: /^Helper/i }));
   await fireEvent.input(await findFormReady(), { target: { value } });
   await screen.findByText("Available", {}, { timeout: 2000 });
 }
@@ -811,7 +812,7 @@ describe("CreateModal — models from the connected clouds (kobo#390)", () => {
     expect(offered.checked).toBe(true);
   });
 
-  it("offers the helper model under the model, on the room's default, and sends the choice", async () => {
+  it("offers the helper model under the model, on the room's default, and sends only a choice of its own", async () => {
     stubCreateModalCatalogs({
       "/api/catalog/helper-models": {
         models: [{ id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", provider_tag: "GCP", available: true, reason: null }],
@@ -827,12 +828,38 @@ describe("CreateModal — models from the connected clouds (kobo#390)", () => {
 
     const group = await screen.findByRole("radiogroup", { name: "Helper model" });
     const rows = within(group).getAllByRole("radio") as HTMLInputElement[];
-    expect(rows.map((r) => [r.value, r.checked])).toEqual([["", false], ["vertex_ai/claude-haiku-4-5", true]]);
+    // The room's default first, marked and chosen; no helper last, never chosen for you.
+    expect(rows.map((r) => [r.value, r.checked])).toEqual([["vertex_ai/claude-haiku-4-5", true], ["", false]]);
+    expect(within(rows[0].closest("label") as HTMLElement).getByText("Room default")).not.toBeNull();
+    expect(within(group).getByText("No helper. Its own model does these tasks.")).not.toBeNull();
     expect(screen.getByText("Used for small side tasks such as deciding what to remember.")).not.toBeNull();
 
+    // Left on the room's default, the agent follows the room: nothing is sent.
     await pickHelperAndName();
     await fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
-    await waitFor(() => expect(createPostBody().helper_model).toBe("vertex_ai/claude-haiku-4-5"));
+    await waitFor(() => expect(createPostBody().name).toBe("helper-bot"));
+    expect("helper_model" in createPostBody()).toBe(false);
+  });
+
+  it("sends no helper as the agent's own choice", async () => {
+    stubCreateModalCatalogs({
+      "/api/catalog/helper-models": {
+        models: [{ id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", provider_tag: "GCP", available: true, reason: null }],
+        default: "vertex_ai/claude-haiku-4-5", on: true, min_runtime: "0.17.0",
+      },
+      "/api/catalog/models": GATEWAY_MODELS,
+      "/api/personas/search": { results: [HELPER] },
+      "/api/agents": { name: "helper-bot", status: "provisioning" },
+      "/api/availability": { available: true, reason: null },
+    });
+    renderWithClient(CreateModal, { open: true, onclose: () => {} });
+    await findFormReady();
+
+    const group = await screen.findByRole("radiogroup", { name: "Helper model" });
+    await fireEvent.click(within(group).getByRole("radio", { name: "No helper. Its own model does these tasks." }));
+    await pickHelperAndName();
+    await fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(createPostBody().helper_model).toBeNull());
   });
 
   it("disables Create agent with one sentence when no connected cloud serves a model", async () => {

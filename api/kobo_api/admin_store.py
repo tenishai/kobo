@@ -61,7 +61,8 @@ SETTING_KEYS: dict[str, int] = {
     # `{"percent": int, "sizes": {catalogue id: tokens}}`.
     "context.use": 1,
     # Which offered models may be an agent's helper model, and the room's
-    # default among them (`kobo_api.helper_model`):
+    # default among them, which every agent follows until its owner picks
+    # (`kobo_api.helper_model`):
     # `{"allowed": [catalogue id, ...], "default": catalogue id or null}`.
     "models.helper": 1,
     # The room's group list once it reads its groups from the directory
@@ -229,6 +230,8 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
     if action == "helper_model.set":
         before, after = before or {}, after or {}
         if object_id != "room":
+            if after.get("custom") is False:
+                return f"Put {object_id} back on the room's helper model"
             if not after.get("helper"):
                 return f"Took {object_id}'s helper model off: it uses its own model"
             return f"Set {object_id}'s helper model to {after.get('label') or after['helper']}"

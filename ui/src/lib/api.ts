@@ -669,7 +669,8 @@ export async function createAgent(body: {
   skills: { id: string; team: string }[];
   model: string | null;
   /** The helper model, one of `GET /api/catalog/helper-models`, or null for
-   * none. Left out, the agent takes the room's default helper. */
+   * no helper: the agent's own value. Left out, the agent follows the
+   * room's default helper. */
   helper_model?: string | null;
   /** Purpose chips (persona-metadata plan) — normalized/capped (8)
    * server-side; an over-cap list (after de-dupe) 422s with "Eight tags at
@@ -2541,36 +2542,47 @@ export type HelperOption = CatalogModel & { withdrawn?: boolean };
 
 /** `GET /api/agents/{name}/helper-model`: the agent page's Helper model row.
  * `helper` null means the agent uses its own model for its small side tasks.
- * `off` says why it has none to choose. */
+ * `custom` false is an agent that follows the room's `default`; true is its
+ * owner's own choice. `in_force` false is an agent that follows the room and
+ * has not restarted with the default yet. `off` says why it has none to
+ * choose. */
 export type AgentHelperModel = {
   helper: string | null;
   helper_label: string | null;
+  custom: boolean;
   options: HelperOption[];
   default: string | null;
+  default_label: string | null;
+  in_force: boolean | null;
   off: "own_code" | "runtime" | null;
   min_runtime: string;
 };
+
+/** What `PUT /api/agents/{name}/helper-model` takes: a helper of the agent's
+ * own (`model`, null is no helper), or the way back to the room's default. */
+export type HelperModelChange = { model: string | null } | { custom: false };
 
 export async function fetchAgentHelperModel(name: string): Promise<AgentHelperModel> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/helper-model`);
   return parse<AgentHelperModel>(res);
 }
 
-/** `model: null` is none. `restarting` is whether the agent restarts with the change. */
+/** `restarting` is whether the agent restarts with the change. */
 export async function putAgentHelperModel(
   name: string,
-  model: string | null,
+  change: HelperModelChange,
 ): Promise<AgentHelperModel & { restarting: boolean }> {
   const res = await fetch(`/api/agents/${encodeURIComponent(name)}/helper-model`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model }),
+    body: JSON.stringify(change),
   });
   return parse<AgentHelperModel & { restarting: boolean }>(res);
 }
 
 /** `GET /api/catalog/helper-models`: what New agent offers under the model.
- * `on` false means the room's runtime is older than `min_runtime`. */
+ * `default` is the room's, which a new agent follows unless its maker picks
+ * another. `on` false means the room's runtime is older than `min_runtime`. */
 export type HelperModelsCatalog = { models: CatalogModel[]; default: string | null; on: boolean; min_runtime: string };
 
 export async function fetchHelperModels(): Promise<HelperModelsCatalog> {
@@ -2590,20 +2602,32 @@ export type AdminHelperModel = {
   offered: boolean;
 };
 
-export type AdminHelperModels = { models: AdminHelperModel[]; default: string | null; recommendation: string; min_runtime: string };
+/** `following` is how many agents have no choice of their own and use the
+ * room's `default`. */
+export type AdminHelperModels = {
+  models: AdminHelperModel[];
+  default: string | null;
+  following: number;
+  recommendation: string;
+  min_runtime: string;
+};
 
 export async function fetchAdminHelperModels(): Promise<AdminHelperModels> {
   const res = await fetch("/api/admin/models/helper");
   return parse<AdminHelperModels>(res);
 }
 
-export async function putAdminHelperModels(change: { allowed: string[]; default: string | null }): Promise<AdminHelperModels> {
+/** `default: null` leaves the default to the room. `restarting` names the
+ * agents that follow the default and restart once with the change. */
+export async function putAdminHelperModels(
+  change: { allowed: string[]; default: string | null },
+): Promise<AdminHelperModels & { restarting: string[] }> {
   const res = await fetch("/api/admin/models/helper", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(change),
   });
-  return parse<AdminHelperModels>(res);
+  return parse<AdminHelperModels & { restarting: string[] }>(res);
 }
 
 /** The version half of an image ref: the tag when the ref has one, also
