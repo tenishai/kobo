@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AdminPanel from "../../pages/AdminPanel.svelte";
 import { navigate } from "../../lib/router.svelte";
-import { catalogFor, gatewayHolds } from "../../lib/admin/catalog";
+import { catalogEntry, catalogFor, gatewayHolds } from "../../lib/admin/catalog";
 import { renderWithClient, stubFetch } from "../../test-utils/render";
 
 // The demo's contract: the panel mounts from the hash, a pane opens from a
@@ -20,6 +20,7 @@ describe("AdminPanel", () => {
         detail: "Vault lane at http://sero.internal.",
         keys: ["sero_url"],
         owner: "this team",
+        version: "0.1.5",
       },
     ],
   };
@@ -154,7 +155,7 @@ describe("AdminPanel", () => {
       // Before `/api/admin/room`: the stub matches by substring, first wins.
       "/api/admin/runtime/update-all": { started: true, agents: ["ada", "bo"] },
       "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0@sha256:789b43aa", behind: ["ada", "bo"], held: ["cy"], running: false },
-      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "registry/daedalus-runtime@sha256:789b43aa", cluster: "agents-dev", delivery_backend: "deployed" },
+      "/api/admin/room": { version: "0.3.126", org_repo: "example/kobo-config", runtime_image: "registry/daedalus-runtime@sha256:789b43aa", cluster: "agents-dev", delivery_backend: "deployed" },
       // Listed before the integrations list: the stub matches by substring, first wins.
       "/api/admin/integrations/aws/setup": AWS_SETUP,
       "/api/admin/integrations/gcp/setup": GCP_SETUP,
@@ -274,6 +275,29 @@ describe("AdminPanel", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes("/api/admin/access/agents"))).toBe(false);
   });
 
+  it("Services says which release each service runs, and the rail says the room's", async () => {
+    const silent = { id: "observability", name: "Observability", summary: "Dashboards for every agent.", state: "on", detail: "Dashboards at http://noto.internal.", keys: ["noto_url"], owner: "this team", version: null };
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [...ADDONS.addons, silent] },
+      "/api/admin/runtime": { room_runtime_image: "registry/daedalus-runtime:v0.12.0", behind: [], held: [], running: false },
+      "/api/admin/room": { version: "0.3.126", org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/group-requests": { requests: REQUESTS },
+    });
+    navigate({ page: "admin", pane: "services" });
+    renderWithClient(AdminPanel);
+    const table = (await screen.findByText("Vault lane at http://sero.internal.")).closest("table") as HTMLTableElement;
+    // The column sits between Status and Detail.
+    expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Service", "What it does", "Status", "Version", "Detail"]);
+    const cells = (name: string) => [...(within(table).getByText(name).closest("tr") as HTMLTableRowElement).cells].map((td) => td.textContent?.trim());
+    expect(cells("Secrets")[3]).toBe("0.1.5");
+    // A service that states no release, is off or did not answer.
+    expect(cells("Observability")[3]).toBe("Not reported");
+    const room = (await screen.findByText("This room")).parentElement as HTMLElement;
+    expect(room.querySelector("dl > div")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Room 0.3.126");
+  });
+
   it("Reload org config asks first", async () => {
     navigate({ page: "admin", pane: "services" });
     renderWithClient(AdminPanel);
@@ -346,9 +370,11 @@ describe("AdminPanel", () => {
     expect(await screen.findByRole("heading", { name: "Add an integration" })).toBeTruthy();
     // The catalog is this room's vendors, one line each; Slack is one of them and GitHub,
     // already connected, is not offered twice.
-    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Azure", "Wiz", "Fastly", "Okta", "Slack"]) {
+    for (const vendor of ["Atlassian", "Datadog", "Google Cloud", "AWS", "Azure", "Wiz", "Okta", "Slack"]) {
       expect(screen.getByText(vendor)).toBeTruthy();
     }
+    // Fastly needs the permission service, which this room has off.
+    expect(screen.queryByRole("button", { name: "Add Fastly" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Add GitHub" })).toBeNull();
     expect(screen.queryByText("PagerDuty")).toBeNull();
     // AWS is its own sheet: what agents may read, the role three ways, paste the ARN. No key anywhere.
@@ -367,7 +393,8 @@ describe("AdminPanel", () => {
   });
 
   it("a room whose tool gateway keeps no credential itself does not offer the kinds only a gateway holds", async () => {
-    // The room says so on the page's answer; a row it already holds of such a kind still shows.
+    // The room says so on the page's answer; a row it already holds of such a kind still shows:
+    // here Fastly as an earlier version connected it, by a plain token.
     const FASTLY = {
       id: "fastly", vendor: "fastly", name: "Fastly", base_access: "read", state: "applied", state_detail: "credential stored",
       credential_ref: "apps/kobo/integrations/fastly", spec: { auth: "token", identity: {}, secret_keys: ["TOKEN"] },
@@ -389,8 +416,46 @@ describe("AdminPanel", () => {
       expect(screen.queryByRole("button", { name: `Add ${vendor}` })).toBeNull();
     }
     expect(catalogFor(true, false).filter(gatewayHolds)).toEqual([]);
-    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure", "wiz", "fastly"]);
+    expect(catalogFor(true).filter(gatewayHolds).map((c) => c.id)).toEqual(["azure", "wiz"]);
     expect(catalogFor(false, false).some((c) => c.id === "datadog")).toBe(false);
+    // Fastly is a kind the permission service serves: offered wherever that service is on,
+    // whichever tool gateway the room names, and not without it. The entry a row of the
+    // vendor opens is the new kind, whatever kind the row was saved with.
+    expect(catalogFor(true, false).find((c) => c.id === "fastly")?.auth).toBe("fastly_token");
+    expect(catalogFor(false).some((c) => c.id === "fastly")).toBe(false);
+    expect(catalogEntry(FASTLY.vendor)?.auth).toBe("fastly_token");
+  });
+
+  it("Fastly asks for the API token alone and says how to make it", async () => {
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [], gateway_credentials: false },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    await fireEvent.click(await screen.findByRole("button", { name: "Add integration" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Add Fastly" }));
+    expect((await screen.findByLabelText("API token") as HTMLInputElement).type).toBe("password");
+    expect(document.querySelectorAll("#integration-form input[type=password]").length).toBe(1);
+    expect(screen.queryByLabelText(/address/i)).toBeNull();
+    expect(screen.queryByLabelText(/domain/i)).toBeNull();
+    const note = screen.getByText(/Make the token in Fastly under Account, API tokens/).textContent ?? "";
+    expect(note).toContain("a dedicated account rather than a person");
+    expect(note).toContain("global:read");
+    expect(note).toContain("only if agents may purge");
+    expect(note).toContain("every agent shares the one token");
+    expect(note).not.toContain("\u2014");
+    expect(screen.getByRole("radio", { name: "read and write" })).toBeTruthy();
+    await fireEvent.input(screen.getByLabelText("API token"), { target: { value: "fastly-token-1" } });
+    await fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(JSON.parse(String(posts()[0]?.[1]?.body))).toMatchObject({
+      vendor: "fastly", name: "Fastly", auth: "fastly_token", base_access: "read", identity: {}, secrets: { TOKEN: "fastly-token-1" },
+    });
   });
 
   it("Atlassian asks for a service account's API key first, and for a user's email with their token on request", async () => {

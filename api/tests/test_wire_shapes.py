@@ -6358,6 +6358,66 @@ def test_services_models_row_states(tmp_path):
     assert row["detail"] == "1 provider connected, 2 models available, default Claude Affordable Sonnet."
 
 
+def test_services_say_which_release_each_one_runs(tmp_path, monkeypatch):
+    """Wire shape: every Services row carries `version`, the release the
+    service states when asked (less a leading "v"), and the rail's room facts
+    carry the room's own. The tool gateway's is the tag of the image its
+    Deployment runs, Memory's is the runtime's, and Observability states
+    none. A service that does not answer, or states no release, is null,
+    and so is one that is off."""
+    from importlib import metadata
+
+    monkeypatch.setenv("CABAL_OPERATOR_TOKEN", "operator-token")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(f"sqlite:///{tmp_path}/kobo.db", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    config = Config(
+        workdir=tmp_path / "work", iap_audience=WHOAMI_AUDIENCE, operators=["ops@example.com"], admin_panel=True,
+        gojira_cluster="agents-dev", sero_url="http://secrets", noto_url="http://dashboards", noto_project="example-project",
+        cabal_url="http://switchboard", agent_endpoint_template="http://{name}.{name}.svc:8080",
+        agentgateway_url="http://gateway/mcp", agentgateway_gateway="gateways/room-gateway",
+        bab_url="http://access", models_gateway_url=MODELS_GATEWAY_URL,
+        runtime_image="registry.example/runtime:v0.16.1@sha256:" + "a" * 64,
+    )
+    gojira, bab, gateway, cabal = FakeGojira(), FakeBab(), FakeModelsGateway(), FakeCabal()
+    kubectl = FakeKubectl(images={("gateways", "room-gateway"): "registry.example/agentgateway:v1.8.1@sha256:" + "b" * 64})
+    private_key, jwk = _generate_jwk()
+    clients = Clients(github=FakeGitHub(), gojira=gojira, cloud=FakeCloud(), agent=FakeAgent(), kubectl=kubectl,
+                      cabal=cabal, sero=FakeSero(), bab=bab, models_gateway=gateway)
+    app = create_app(sessionmaker(bind=engine, expire_on_commit=False), config=config, clients=clients,
+                     iap_jwks_fetcher=_fetcher(jwk))
+    client, headers = TestClient(app), {ASSERTION_HEADER: _sign_whoami(private_key, email="ops@example.com")}
+
+    def versions() -> dict:
+        app.state.service_versions.forget()
+        return {a["id"]: a["version"] for a in client.get("/api/admin/addons", headers=headers).json()["addons"]}
+
+    assert versions() == {
+        "deployment": "1.10.3", "secrets": "0.1.5", "observability": None, "switchboard": "0.3.2",
+        "tool-gateway": "1.8.1", "access": "0.4.50", "memory": "0.16.1", "models": "1.83.14",
+    }
+    assert client.get("/api/admin/room", headers=headers).json()["version"] == metadata.version("tenish-kobo")
+
+    # A reading is kept: the services are not asked again within the minute.
+    cabal.stated_version = "0.3.3"
+    kept = {a["id"]: a["version"] for a in client.get("/api/admin/addons", headers=headers).json()["addons"]}
+    assert kept["switchboard"] == "0.3.2"
+
+    # Not answering, stating none, and a read that raises are all null.
+    gojira._ping_result = False
+    bab.healthy = False
+    cabal.stated_version = None
+    kubectl.deploy_image = lambda namespace, deploy: (_ for _ in ()).throw(ClientError("no such deployment"))
+    after = versions()
+    assert (after["deployment"], after["access"], after["switchboard"], after["tool-gateway"]) == (None, None, None, None)
+    assert after["secrets"] == "0.1.5"
+
+    # Off: the service is not asked at all.
+    app.state.config = app.state.config.model_copy(update={"models_gateway_url": "", "sero_url": ""})
+    off = versions()
+    assert (off["models"], off["secrets"]) == (None, None)
+
+
 class _CapturingBundleGitHub(FakeGitHub):
     """Captures the bundle's agent.yaml and gojira.yaml at the push."""
 

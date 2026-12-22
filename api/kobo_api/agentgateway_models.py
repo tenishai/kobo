@@ -230,6 +230,10 @@ class AgentGatewayModels:
             return False
         return True
 
+    def version(self) -> str | None:
+        # The gateway's admin address states no release.
+        return None
+
     # ---- models -------------------------------------------------------------
 
     def list_models(self) -> list[dict]:

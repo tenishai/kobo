@@ -6756,16 +6756,19 @@ def test_saving_an_atlassian_connection_hands_a_service_accounts_key_to_a_permis
 def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_there_could_serve(tmp_path, fake_storage, monkeypatch):
     """Gate (integrity): a room that names only the gateway which reaches vendors through the
     permission service refuses a connection whose credential the first gateway alone would hold
-    (another vendor's token, a key pair, an Azure app registration) before anything is stored,
-    with what to do in its place, and tells the Integrations page not to offer them. Atlassian by
-    a service account's key connects there, carried, and its row says nothing of a sync no gateway
-    reads. A room that also names the first gateway takes all three as it always has."""
+    (a plain token for a vendor the room has no kind of its own for, a key pair, an Azure app
+    registration) before anything is stored, in a sentence that is true of each, and tells the
+    Integrations page not to offer them. Atlassian by a service account's key connects there,
+    carried, and its row says nothing of a sync no gateway reads; so does Fastly by its own kind,
+    which the permission service serves. A room that also names the first gateway takes all three
+    as it always has."""
     from kobo_api import admin_integrations
     monkeypatch.setattr(admin_integrations, "_bearer_probe", lambda *a: None)
+    monkeypatch.setattr(admin_integrations, "_fastly_probe", lambda name, token: None)
     guid = "11111111-2222-3333-4444-555555555555"
     refused = [
-        {"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "token", "secrets": {"TOKEN": "f-1"},
-         "address": "https://mcp.fastly.example/mcp"},
+        {"vendor": "acme", "name": "Acme", "base_access": "read", "auth": "token", "secrets": {"TOKEN": "f-1"},
+         "address": "https://mcp.acme.example/mcp"},
         {"vendor": "wiz", "name": "Wiz", "base_access": "read", "auth": "api_keys", "secrets": {"CLIENT_ID": "w-1", "CLIENT_SECRET": "w-2"}},
         {"vendor": "azure", "name": "Azure", "base_access": "read", "auth": "azure_federated",
          "identity": {"client_id": guid, "tenant_id": guid}},
@@ -6776,8 +6779,8 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
                          gateway_namespace="", **overrides)
         github = FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True)
         client, headers = _client__api_admin_integrations(tmp, fake_storage, config, github=github, sero=FakeSero())
-        client.app.state.clients.bab = FakeBab(integrations=[])
-        client.app.state.clients.bab.keeps = {"atlassian"}
+        client.app.state.clients.bab = FakeBab(integrations=[], catalogue=FASTLY_CATALOGUE)
+        client.app.state.clients.bab.keeps = {"atlassian", "fastly"}
         return client, headers
 
     (tmp_path / "second").mkdir()
@@ -6789,8 +6792,12 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
         response = client.post("/api/admin/integrations", json=body, headers=headers)
         assert response.status_code == 409, body["vendor"]
         assert response.json()["error"] == admin_integrations.NOTHING_SERVES.format(name=body["name"])
-    said = admin_integrations.NOTHING_SERVES.format(name="Fastly")
-    assert "Connect Fastly's MCP server by its address" in said and "\u2014" not in said
+    # The sentence is true whether or not the vendor has an MCP server: it does not say to connect one.
+    assert admin_integrations.NOTHING_SERVES.format(name="Wiz") == (
+        "This room cannot serve a connection of this kind yet, so no agent could use Wiz through it and nothing was "
+        "saved. If Wiz has an MCP server, it can be connected as one: choose MCP server under Add integration.")
+    assert "\u2014" not in admin_integrations.NOTHING_SERVES and "instead" not in admin_integrations.NOTHING_SERVES
+    assert not admin_integrations.gateway_holds("fastly", "fastly_token") and admin_integrations.gateway_holds("fastly", "token")
     page = client.get("/api/admin/integrations", headers=headers).json()
     assert page == {"integrations": [], "gateway_credentials": False}
     assert sero.puts == [] and bab.integrations("x") == []
@@ -6799,6 +6806,9 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
     row = client.post("/api/admin/integrations", json=key, headers=headers).json()
     assert row["state"] == "applied" and bab.credentials == {"atlassian": {"token": "key-1"}}, row
     assert "no gateway namespace" not in row["state_detail"]
+    # Fastly is a kind the permission service serves, so this room takes it.
+    row = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers).json()
+    assert row["state"] == "applied" and bab.credentials["fastly"] == {"token": "fastly-token-1"}, row
 
     # The same room with the first gateway named beside it: connected as before, with the note.
     (tmp_path / "both").mkdir()
@@ -6808,8 +6818,8 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
         assert response.status_code == 201, (body["vendor"], response.text)
     page = client.get("/api/admin/integrations", headers=headers).json()
     assert page["gateway_credentials"] is True and len(page["integrations"]) == 3
-    fastly = next(i for i in page["integrations"] if i["id"] == "fastly")
-    assert "no gateway namespace is set" in fastly["state_detail"]
+    acme = next(i for i in page["integrations"] if i["id"] == "acme")
+    assert "no gateway namespace is set" in acme["state_detail"]
 
 
 ATLASSIAN_CATALOGUE = {"atlassian": {"vendor": "atlassian", "groups": [{"name": "Jira", "permissions": [
@@ -6956,6 +6966,153 @@ def test_okta_token_goes_to_a_service_that_serves_okta_itself_and_to_no_other(tm
     replaced = client.post("/api/admin/integrations", json={**body, "secrets": {"TOKEN": "00-next-token"}}, headers=headers)
     assert replaced.json()["state"] == "applied" and bab.credentials == {"okta": {"token": "00-next-token"}}
     assert "00-next-token" not in replaced.text
+
+
+FASTLY_CATALOGUE = {"fastly": {"vendor": "fastly", "groups": [
+    {"name": "Access level", "permissions": [
+        {"name": "fastly_all_read", "tier": "read", "label": "Full read access", "description": "Read-only access to Fastly."}]},
+    {"name": "Services", "permissions": [
+        {"name": "fastly_services_read", "tier": "read", "label": "Services and configuration", "description": "List services"}]},
+    {"name": "Cache", "permissions": [
+        {"name": "fastly_purge_write", "tier": "mutate", "label": "Purge by surrogate key", "description": "Purge one key"}]}],
+    "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}, {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]}}
+FASTLY_BODY = {"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "fastly_token",
+               "secrets": {"TOKEN": "fastly-token-1"}}
+# The permission service's card for the toolset it serves itself, as `GET /tools/cards` lists it.
+FASTLY_CARD = {"name": "fastly", "path": "/tools/fastly", "card": {
+    "handler": "fastly", "description": "Fastly through the room's permissions.", "required_scope": "fastly:read",
+    "labels": {"vendor": "fastly"}, "tools": [
+        {"name": "api", "description": "What you may call.", "permissions": ["*"], "risk": "low"},
+        {"name": "read", "description": "Read one page.", "permissions": ["*"], "risk": "low"},
+        {"name": "write", "description": "Make one change.", "permissions": ["fastly_purge_write"], "risk": "write",
+         "required_scope": "fastly:write"}]}}
+
+
+def test_fastly_connects_with_a_checked_token_handed_to_the_permission_service_and_synced_to_no_gateway(tmp_path, fake_storage, monkeypatch):
+    """Gate (authorization, secrets): Fastly is one API token every agent shares and the permission
+    service alone uses. The room checks it with Fastly before anything is stored, stores it, hands it
+    to the service, syncs it to no gateway, writes no gateway target, never echoes it, and holds the
+    connection with the read ceiling: the purge level is in it only on a connection made for reading
+    and writing. Nothing of the lanes is Fastly's own: they are read off the service's card."""
+    from kobo_api import admin_integrations
+    probes: list[tuple] = []
+    monkeypatch.setattr(admin_integrations, "_fastly_probe", lambda name, token: probes.append((name, token)))
+    bab = FakeBab(integrations=[], catalogue=FASTLY_CATALOGUE)
+    bab.keeps = {"fastly"}
+    github = FakeGitHub(existing_repos={GATEWAY_REPO}, extra_clone_files={"registry.toml": REGISTRY}, track_pushed_content=True)
+    client, headers = _access_client(tmp_path, fake_storage, bab=bab, github=github)
+    admin = FakeLiminalAdmin()
+    client.app.state.clients.liminal_admin = admin
+    sero = client.app.state.clients.sero
+
+    response = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers)
+
+    row = response.json()
+    assert row["id"] == "fastly" and row["state"] == "applied", row
+    assert row["state_detail"] == (
+        "Fastly accepted the API token; credential stored; connected in the permission service, agents may ask to read "
+        "services, TLS, statistics and the account; the permission service keeps the API token as well")
+    assert probes == [("Fastly", "fastly-token-1")] and "fastly-token-1" not in response.text
+    assert [(p[1], p[2]) for p in sero.puts] == [("apps/kobo/integrations/fastly", {"TOKEN": "fastly-token-1"})]
+    assert sero.syncs == [] and admin.targets == {} and not github.open_pr_calls
+    assert row["spec"]["auth"] == "fastly_token" and row["spec"]["identity"] == {} and row["spec"]["secret_keys"] == ["TOKEN"]
+    (integ,) = bab.integrations("x")
+    assert integ["vendor"] == "fastly" and integ["ceiling"] == ["fastly_all_read", "fastly_services_read"]
+    assert integ["credential_kept"] is True and bab.credentials == {"fastly": {"token": "fastly-token-1"}}
+    # Connected again for reading and writing: the new token is handed over and the purge level is in the ceiling.
+    again = {**FASTLY_BODY, "base_access": "write", "secrets": {"TOKEN": "fastly-token-2"}}
+    row = client.post("/api/admin/integrations", json=again, headers=headers).json()
+    assert row["state"] == "applied" and row["state_detail"].count("purge by surrogate key") == 1, row
+    (integ,) = bab.integrations("x")
+    assert sorted(integ["ceiling"]) == ["fastly_all_read", "fastly_purge_write", "fastly_services_read"]
+    assert bab.credentials == {"fastly": {"token": "fastly-token-2"}}
+    # The lanes come from the service's card: a read opens the tools behind fastly:read, the purge level fastly:write too.
+    lanes = _lanes([FASTLY_CARD])
+    read, purge = lanes.lane_for("fastly", "fastly_all_read"), lanes.lane_for("fastly", "fastly_purge_write")
+    assert read.scopes == ("fastly:read",) and purge.scopes == ("fastly:read", "fastly:write")
+    assert read.handlers == purge.handlers == ("fastly",) and read.allow == purge.allow == ("fastly.*",)
+    assert admin_integrations.live_target_spec(admin_integrations.AdminIntegration(
+        id="fastly", vendor="fastly", name="Fastly", spec=row["spec"])) is None
+
+
+def test_a_fastly_token_that_is_refused_or_cannot_be_served_is_stored_nowhere(tmp_path, fake_storage, monkeypatch):
+    """Gate (secrets): a token Fastly refuses, a room without the permission service, a service too
+    old to know Fastly, a connect with no token and a row of the earlier plain token kind are each
+    refused in a sentence before anything is stored or handed over. A service that takes no token
+    leaves the row Failed: nothing else could make the connection's calls."""
+    from kobo_api import admin_integrations
+
+    def refuse(name, token):
+        raise admin_integrations.ConnectRefused(f"{name} did not accept the API token (HTTP 401); nothing was connected")
+    monkeypatch.setattr(admin_integrations, "_fastly_probe", refuse)
+    bab = FakeBab(integrations=[], catalogue=FASTLY_CATALOGUE)
+    bab.keeps = {"fastly"}
+    for name in ("on", "old", "off", "plain", "deaf"):
+        (tmp_path / name).mkdir()
+    client, headers = _access_client(tmp_path / "on", fake_storage, bab=bab)
+    sero = client.app.state.clients.sero
+    r = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers)
+    assert r.status_code == 409 and "did not accept the API token" in r.json()["error"] and "fastly-token-1" not in r.text
+    r = client.post("/api/admin/integrations", json={**FASTLY_BODY, "secrets": {}}, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == "Fastly needs an API token, made in Fastly under Account, API tokens"
+    assert sero.puts == [] and bab.integrations("x") == [] and bab.credentials == {}
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
+
+    # A permission service from before it knew Fastly: refused before Fastly is asked anything.
+    asked: list[str] = []
+    monkeypatch.setattr(admin_integrations, "_fastly_probe", lambda name, token: asked.append(name))
+    older = FakeBab(integrations=[])
+    client, headers = _access_client(tmp_path / "old", fake_storage, bab=older)
+    r = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "this room's permission service does not keep a Fastly API token yet; it needs a newer version first")
+    assert asked == [] and client.app.state.clients.sero.puts == [] and older.integrations("x") == []
+
+    # No permission service at all.
+    client, headers = _client__api_admin_integrations(tmp_path / "off", fake_storage, _config(tmp_path / "off"),
+                                                       github=FakeGitHub(existing_repos={GATEWAY_REPO}), sero=FakeSero())
+    r = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Fastly needs the permission service, which decides what each agent may do there; turn Access on first")
+    assert asked == [] and client.app.state.clients.sero.puts == []
+
+    # A row of the earlier plain token kind is its Remove's to take back, not this connect's to write over.
+    client, headers = _access_client(tmp_path / "plain", fake_storage, bab=FakeBab(integrations=[], catalogue=FASTLY_CATALOGUE))
+    plain = {"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "token", "secrets": {"TOKEN": "plain-1"}}
+    assert client.post("/api/admin/integrations", json=plain, headers=headers).status_code == 201
+    r = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers)
+    assert r.status_code == 409 and r.json()["error"] == (
+        "Fastly is connected here the way an earlier version did it; remove that connection first, then add Fastly again")
+    (kept,) = client.get("/api/admin/integrations", headers=headers).json()["integrations"]
+    assert kept["spec"]["auth"] == "token" and asked == []
+
+    # A service that knows the vendor and takes no token: the row says so and is not Connected.
+    deaf = FakeBab(integrations=[], catalogue=FASTLY_CATALOGUE)
+    client, headers = _access_client(tmp_path / "deaf", fake_storage, bab=deaf)
+    row = client.post("/api/admin/integrations", json=FASTLY_BODY, headers=headers).json()
+    assert row["state"] == "failed" and "did not take the API token" in row["state_detail"] and deaf.credentials == {}
+
+
+def test_the_fastly_probe_sends_the_token_in_fastlys_header_to_its_one_address_and_never_follows_a_redirect(monkeypatch):
+    """Gate (secrets): the connect check reads the account at Fastly's own address with the token in
+    the header Fastly reads it from; a redirect is an answer, not a place to send the token next, and
+    a refusal never repeats the token."""
+    from kobo_api import admin_integrations
+    calls: list[dict] = []
+    answer = {"status": 200}
+
+    def fake_get(url, **kwargs):
+        calls.append({"url": url, **kwargs})
+        return httpx.Response(answer["status"], headers={"Location": "https://elsewhere.test/"})
+    monkeypatch.setattr(admin_integrations.httpx, "get", fake_get)
+    admin_integrations.probe_fastly("Fastly", "fastly-token-1")
+    assert calls[0]["url"] == "https://api.fastly.com/current_customer" and calls[0]["follow_redirects"] is False
+    assert calls[0]["headers"] == {"Fastly-Key": "fastly-token-1", "Accept": "application/json"}
+    for answer["status"] in (302, 401, 403, 404):
+        with pytest.raises(admin_integrations.ConnectRefused) as refused:
+            admin_integrations.probe_fastly("Fastly", "fastly-token-1")
+        assert "fastly-token-1" not in str(refused.value) and "nothing was connected" in str(refused.value)
+    assert "global:read" in str(refused.value) or answer["status"] == 404
 
 
 def test_google_workspace_connects_with_nothing_typed_and_an_agents_page_shows_its_own_google_address(tmp_path, fake_storage):

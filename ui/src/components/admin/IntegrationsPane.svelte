@@ -29,7 +29,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -160,6 +160,10 @@
   const OKTA_AUTH = "okta_token";
   // Google Workspace: nothing to type, and no MCP address either.
   const GWORKSPACE_AUTH = "google_workspace";
+  // Kinds served from tools and not from a vendor's MCP server: the sheet asks for no address.
+  const NO_ADDRESS_AUTHS = new Set<string>([OKTA_AUTH, GWORKSPACE_AUTH, FASTLY_AUTH]);
+  // Kinds whose one API token the room checks with the vendor before it saves, by the vendor's name.
+  const TOKEN_CHECKED: Record<string, string> = { [OKTA_AUTH]: "Okta", [FASTLY_AUTH]: "Fastly" };
   // Connections through the permission service: the keys go to it alone, the
   // vendor's MCP server becomes a gateway target, and the read/write choice does
   // not apply (the ceiling is the read permissions agents are granted).
@@ -784,7 +788,7 @@
         </label>
         <p class="page__foot">Agents reach it with their own leased token, read-only; leave this blank for GitHub.com.</p>
       {:else}
-        {#if form.entry.auth !== OKTA_AUTH && form.entry.auth !== GWORKSPACE_AUTH}
+        {#if !NO_ADDRESS_AUTHS.has(form.entry.auth)}
           <label class="field">
             <span>Vendor's MCP address <span class="quiet">(optional)</span></span>
             <input id="integration-address" type="url" bind:value={form.address} placeholder="https://" />
@@ -806,7 +810,7 @@
           {:else if form.entry.auth === SELF_HOSTED_AUTH}Listing the models at the address, then asking each one you named for a short answer.
           {:else if form.entry.auth === GITHUB_AUTH && !accessOn}Saving the app for the room.
           {:else if SERVICE_AUTHS.has(form.entry.auth)}Checking with {VENDOR_OF_AUTH[form.entry.auth]}, then adding its MCP server to the gateway. This can take up to a minute.
-          {:else if form.entry.auth === OKTA_AUTH}Checking the token with Okta, then saving it.
+          {:else if TOKEN_CHECKED[form.entry.auth]}Checking the token with {TOKEN_CHECKED[form.entry.auth]}, then saving it.
           {:else if form.entry.auth === GWORKSPACE_AUTH}Checking that agents have Google addresses here.
           {:else if form.entry.auth === MCP_SERVER_AUTH && mcpSignIn !== "token"}Asking the app for a token, then adding the server to the gateway. This can take up to a minute.
           {:else if form.entry.auth === MCP_SERVER_AUTH}Asking the server for its tools, then adding it to the gateway. This can take up to a minute.

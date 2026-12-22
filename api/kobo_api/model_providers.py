@@ -527,12 +527,25 @@ class GatewayView:
     default_label: str | None
 
 
-def gateway_view(session: Session, config: Config, clients: Clients | None) -> GatewayView:
+def gateway_reading(session: Session, config: Config) -> tuple[list[ModelChoice], list[AdminIntegration]]:
+    """What `gateway_view_of` needs from the room's tables, read on their own
+    so a route can let its session go before the gateway is asked."""
     from kobo_api import room_models
 
-    gateway = getattr(clients, "models_gateway", None) if clients is not None else None
     rows = admin_store.list_integrations(session)
-    view = catalogue(room_models.enabled_entries(session, config, rows), rows, gateway)
+    return room_models.enabled_entries(session, config, rows), rows
+
+
+def gateway_view(session: Session, config: Config, clients: Clients | None) -> GatewayView:
+    entries, rows = gateway_reading(session, config)
+    return gateway_view_of(entries, rows, clients)
+
+
+def gateway_view_of(entries: list[ModelChoice], rows: list[AdminIntegration], clients: Clients | None) -> GatewayView:
+    """The Services row from a reading already made; asks the gateway and
+    touches no table."""
+    gateway = getattr(clients, "models_gateway", None) if clients is not None else None
+    view = catalogue(entries, rows, gateway)
     default = next((m for m in view["models"] if m["id"] == view["default"]), None)
     return GatewayView(
         ready=bool(gateway is not None and gateway.ready()),

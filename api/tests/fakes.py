@@ -1364,6 +1364,14 @@ class FakeGojira:
         self.calls.append("ping")
         return self._ping_result
 
+    # What `version()` answers: the release the service states, as it states
+    # it. A test sets None for a service that states none; one that does not
+    # answer `ping()` states none either.
+    stated_version: str | None = "v1.10.3"
+
+    def version(self) -> str | None:
+        return self.stated_version if self._ping_result else None
+
     # The clusters gojira knows, as `GET /api/v1/clusters` lists them; a test
     # sets this to say where the alias the room deploys through really points.
     clusters: list[dict] = []
@@ -1975,6 +1983,13 @@ class FakeCabal:
     off cabal's own dedupe-then-count response.
     """
 
+    # The release `version()` states; a test sets None for a switchboard that
+    # states none.
+    stated_version: str | None = "0.3.2"
+
+    def version(self) -> str | None:
+        return self.stated_version
+
     def __init__(
         self,
         *,
@@ -2212,6 +2227,13 @@ class FakeSero:
         # follow: (acting_email, app, k8s_namespace).
         self.offboards: list[tuple[str, str, str]] = []
         self.stored: dict[str, dict[str, str]] = {}
+
+    # The release `version()` states; a test sets None for a platform that
+    # states none.
+    stated_version: str | None = "0.1.5"
+
+    def version(self) -> str | None:
+        return self.stated_version
 
     def put_secret(
         self,
@@ -2784,6 +2806,12 @@ class FakeBab:
     def health(self) -> bool:
         return self.healthy and not self.error
 
+    # The release `version()` states; None when the service is down.
+    stated_version: str | None = "0.4.50"
+
+    def version(self) -> str | None:
+        return self.stated_version if self.health() else None
+
     def vendors(self, actor):
         self._guard()
         return [{"vendor": v, "kind": "cloud" if v in ("aws", "gcp", "azure") else "service",
@@ -3285,6 +3313,12 @@ class FakeModelsGateway:
 
     def ready(self) -> bool:
         return self.up
+
+    # The release `version()` states; None when the gateway is down.
+    stated_version: str | None = "1.83.14"
+
+    def version(self) -> str | None:
+        return self.stated_version if self.up else None
 
     def list_models(self) -> list[dict]:
         self.calls.append("list_models")

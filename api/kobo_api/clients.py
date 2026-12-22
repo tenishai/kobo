@@ -104,6 +104,42 @@ class CabalError(ClientError):
     """
 
 
+# How long a service is given to say which release it runs (the admin panel's
+# Services page). A version is a line on a page, never worth a slow one.
+VERSION_TIMEOUT_S = 3.0
+
+
+def version_text(value: object) -> str | None:
+    """`value` when it reads as a version: one short word. Anything else (an
+    error page, an object, nothing) is None, so a service that answers a
+    version route with something else is "not reported", not a cell of noise."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or len(text) > 64 or any(c.isspace() or c in "<>{}" for c in text):
+        return None
+    return text
+
+
+def read_version(client: httpx.Client, url: str, *keys: str) -> str | None:
+    """The release a service states at `url`: the string under `keys` in the
+    JSON it answers (`("version",)` for a health route, `("info", "version")`
+    for an API description). Sends no credential, waits `VERSION_TIMEOUT_S`
+    and never raises: no answer, a redirect to a sign-in, or any other shape
+    is None."""
+    try:
+        resp = client.get(url, timeout=VERSION_TIMEOUT_S)
+        if resp.status_code != 200:
+            return None
+        found: object = resp.json()
+    except Exception:  # a line on a page, never a failure
+        log.debug("version read failed: %s", url, exc_info=True)
+        return None
+    for key in keys:
+        found = found.get(key) if isinstance(found, dict) else None
+    return version_text(found)
+
+
 class CommandRunner:
     """Runs a subprocess command; returns stdout, raises ClientError on rc != 0."""
 
@@ -1401,6 +1437,11 @@ class GojiraClient(Protocol):
         """
         ...
 
+    def version(self) -> str | None:
+        """The release the deploy service says it runs (`GET {base}/healthz`,
+        its `version`), or None when it does not say. Never raises."""
+        ...
+
     def cluster(self, name: str) -> dict | None:
         """GET {base}/api/v1/clusters, then the one entry whose `name` is the
         alias this room deploys through (`gojira_cluster`): its real cluster,
@@ -1552,6 +1593,9 @@ class HttpxGojiraClient:
             log.debug("gojira ping failed", exc_info=True)
             return False
         return resp.status_code == 200
+
+    def version(self) -> str | None:
+        return read_version(self._client, f"{self._base_url}/healthz", "version")
 
     def cluster(self, name: str) -> dict | None:
         try:
@@ -5008,6 +5052,12 @@ class CabalClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
+    def version(self) -> str | None:
+        """The release the switchboard says it runs (`GET {base}/healthz`, its
+        `version`), or None when it does not say. The operator token is not
+        sent: the health route asks for none. Never raises."""
+        return read_version(self._client, f"{self._base_url}/healthz", "version")
+
     def graduate(self, name: str, *, endpoint: str, audience: str, card: dict) -> None:
         """Register `name` in the switchboard's directory at `endpoint`,
         with `audience` as the a2a audience it will sign calls for and
@@ -5761,6 +5811,11 @@ class ModelsGatewayClient(Protocol):
         raises: an unreachable gateway reads False."""
         ...
 
+    def version(self) -> str | None:
+        """The release the gateway says it runs, or None when it does not
+        say. Never raises."""
+        ...
+
     def list_models(self) -> list[dict]:
         """Every deployment the gateway serves, as it reports them (each
         with `model_name`, `litellm_params`, `model_info.id`)."""
@@ -5881,6 +5936,11 @@ class HttpxModelsGatewayClient:
             log.debug("model gateway readiness probe failed", exc_info=True)
             return False
         return resp.status_code == 200
+
+    def version(self) -> str | None:
+        # The gateway's API description names its release; the master key is
+        # not sent for it.
+        return read_version(self._client, f"{self._base_url}/openapi.json", "info", "version")
 
     def list_models(self) -> list[dict]:
         resp = self._call("GET", "/model/info", what="list models")

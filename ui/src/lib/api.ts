@@ -1493,6 +1493,9 @@ export type AdminAddon = {
   detail: string;
   keys: string[];
   owner: string;
+  /** The release the service says it runs; null when it is off, states
+   * none or did not answer. */
+  version: string | null;
 };
 
 /** One integration: a vendor the room holds a base credential for, with how
@@ -1552,7 +1555,7 @@ export type SelfHostedModel = { name: string; label: string; ok: boolean; reason
 export type AdminConnectIntegration = {
   vendor: string;
   name: string;
-  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
+  auth?: "token" | "basic_token" | "api_keys" | "aws_role" | "aws_hub" | "aws_spoke" | "gcp_identity" | "gcp_parent" | "azure_federated" | "datadog_service_account" | "github_app" | "slack_config_token" | "self_hosted_endpoint" | "okta_token" | "fastly_token" | "google_workspace" | "mcp_server" | "amplitude_service_account";
   identity?: Record<string, string>;
   secrets?: Record<string, string>;
   base_access: "read" | "write";
@@ -2279,6 +2282,8 @@ export function auditAgentsExportUrl(filters: AuditAgentsFilters, format: "csv" 
 
 /** The facts the panel's rail shows about this room. */
 export type AdminRoom = {
+  /** The release the room itself runs. */
+  version: string | null;
   org_repo: string | null;
   runtime_image: string;
   /** The alias the room deploys through. */

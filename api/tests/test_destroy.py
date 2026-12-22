@@ -2582,6 +2582,34 @@ def test_disconnecting_okta_takes_the_token_back_from_the_gateway_and_the_secret
     assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
 
 
+def test_disconnecting_fastly_takes_the_token_back_from_the_permission_service_and_the_secrets_service(tmp_path, fake_storage, monkeypatch):
+    """Destruction safety: removing Fastly deletes the stored token and the connection the permission
+    service holds, with the token it kept, so the shared token is left nowhere. It was synced to no
+    gateway, so nothing is unsynced, and the connection never had a target of its own to take off."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_fastly_probe", lambda name, token: None)
+    bab = FakeBab(integrations=[])
+    bab._catalogue["fastly"] = {"vendor": "fastly", "groups": [{"name": "Services", "permissions": [
+        {"name": "fastly_services_read", "tier": "read", "description": "List services"}]}],
+        "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}]}
+    bab.keeps = {"fastly"}
+    github = FakeGitHub(existing_repos={GATEWAY_REPO})
+    sero = FakeSero()
+    client, headers = _client__api_admin_integrations(tmp_path, fake_storage, _config(tmp_path, bab_url="http://bab.bab.svc:8080"),
+                                                       github=github, sero=sero)
+    client.app.state.clients.bab = bab
+    body = {"vendor": "fastly", "name": "Fastly", "base_access": "read", "auth": "fastly_token", "secrets": {"TOKEN": "fastly-token-1"}}
+    assert client.post("/api/admin/integrations", json=body, headers=headers).status_code == 201
+    assert bab.credentials == {"fastly": {"token": "fastly-token-1"}} and sero.syncs == []
+
+    out = client.delete("/api/admin/integrations/fastly", headers=headers).json()
+
+    assert out["secret"] == "removed" and out["access"].startswith("removed") and out["gateway"] == "nothing to remove", out
+    assert [d[-1] for d in sero.deletes] == ["apps/kobo/integrations/fastly"] and sero.unsyncs == []
+    assert bab.integrations("x") == [] and bab.credentials == {} and not github.open_pr_calls
+    assert client.get("/api/admin/integrations", headers=headers).json()["integrations"] == []
+
+
 # --- from test_web_secrets.py ---
 
 

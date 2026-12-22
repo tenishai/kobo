@@ -2,7 +2,7 @@
 card: arch-card:kobo-switchboard
 updated: 2026-12-22
 anchor: api/kobo_api/pairs.py sha=eb157b8c569a630f78696023dd53dc00c532e634
-anchor: api/kobo_api/clients.py sha=ae28cb67b46ec8f76333ff2b3cd8d7e8f078c84a
+anchor: api/kobo_api/clients.py sha=bab0c9f1df6d8e1524e79ddc89801a8c71da52b3
 ---
 # switchboard — kobo ↔ cabal: directory, relay, colleague passes, dispatch policy
 
@@ -14,6 +14,7 @@ OPS / FLOW (cabal endpoints):
 - A chat reply whose task comes back `input-required` is a question the agent stopped to ask the person (the runtime's `ask.person`, 2026-12-09): the chat route passes its text on with `asks: true` (`clients._relay_turn_asks`). The room answers on no task id: the person's next message is a new task that carries the whole conversation, as every chat turn does.
 - `POST /a2a/tasks` {target, task} (180s timeout): every room chat, teach (`_build_teach_envelope`), learnings sweep, hello, roster refresh, threads (one relay per addressed participant; a failed relay is that agent's `didn't answer` entry, never a failed turn, since 2026-10-28). When the switchboard is off, hello and chat fall back to the direct path (`clients.agent`) and DirectoryStep is a no-op.
 - `PUT /admin/dispatch-pairs` {pairs:[[caller,target],...]} → {count}.
+- `GET /healthz`, no token sent: `CabalClient.version()` reads the `version` it states, for Admin > Services (2026-12-22); None when it states none or does not answer in three seconds.
 - `GET /admin/conversations[?limit,target,caller]`, `GET /admin/conversations/{task_id}`, `GET /admin/events/stream` (SSE, async client) — the colleagues feed. kobo filters what it relays per caller with `main._colleague_scope`/`_in_colleague_scope` (see the access-control card); cabal's log is room-wide and never consulted for who may read it.
 INVARIANTS:
 - Pair shape is `("agent:<caller>", "<target>")`: caller prefixed, target bare. Directional; an accepted `A2AInvite` adds exactly one direction, and so does a grant (kobo#310, gate 1, since 2026-10-30): with the permission service on, `allowed_pairs(session, config, bab, actor)` adds `(agent:asker, target)` for every name `bab.talks_to(asker)` returns (an active `a2a_ask` grant on the target's `agents` integration) when both are READY built agents. A bab `ClientError` is raised, never folded into a narrower set: `sync_dispatch_pairs_best_effort` and the operator resync swallow it and push NOTHING, so the switchboard keeps the last set; main.py's readers (`_allowed_pairs`) fall back to rows alone. One `talks_to` call per READY asker per sync.
