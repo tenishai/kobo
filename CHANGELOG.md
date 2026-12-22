@@ -6,28 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.3.122] - 2026-12-22
-
-### Added
-
-- **An agent that runs its team's own code reaches the tool gateway with its own token.** In
-  a room that names the tool gateway, the room's wiring asks for the agent's own token as a
-  file and sets two names: `KOBO_TOOLS_URL`, the gateway, and `KOBO_TOOLS_TOKEN_FILE`, the
-  file. The agent's code reads the file and sends the token as the bearer; nothing is traded
-  first. An agent on the runtime the room's own agents use names the two in its bundle's
-  `tools.gateway` block and needs no code. A connected agent that holds a permission is
-  offered the addition as one pull request the room merges, and keeps the pass it has. The
-  guide's "Running your own code" says how, and `docs/examples/gateway_token.py` gains
-  `ToolsToken`.
-
 ### Changed
 
-- **`KOBO_GATEWAY_URL` is written only while the room names the tool gateway it had first.**
-  The pass and `KOBO_SWITCHBOARD_URL` stay in a room with a switchboard and a tool gateway of
-  either kind. A file that already carries the name keeps it; the room removes nothing from a
-  team's file.
-- **The room tells the permission service which agents run their own code**, so a toolset
-  that service keeps to them is served to no other agent.
 - **The room's MCP read tools answer with what the page's route returns.** `kobo_whoami`,
   `kobo_list_agents` and `kobo_feed` call the routes the pages call, and `kobo_get_agent`,
   `kobo_list_skills` and `kobo_list_learnings` pass on every field of theirs. `kobo_whoami`
@@ -52,6 +32,29 @@ All notable changes to kobo are documented here. The format follows
   For an agent the caller can see, a refusal carries the route's own sentence: that a
   connection is offered to agents in other groups only, or that the agent is its owner's to
   change. An agent the caller cannot see answers "agent not found", as before.
+
+## [0.3.122] - 2026-12-22
+
+### Added
+
+- **An agent that runs its team's own code reaches the tool gateway with its own token.** In
+  a room that names the tool gateway, the room's wiring asks for the agent's own token as a
+  file and sets two names: `KOBO_TOOLS_URL`, the gateway, and `KOBO_TOOLS_TOKEN_FILE`, the
+  file. The agent's code reads the file and sends the token as the bearer; nothing is traded
+  first. An agent on the runtime the room's own agents use names the two in its bundle's
+  `tools.gateway` block and needs no code. A connected agent that holds a permission is
+  offered the addition as one pull request the room merges, and keeps the pass it has. The
+  guide's "Running your own code" says how, and `docs/examples/gateway_token.py` gains
+  `ToolsToken`.
+
+### Changed
+
+- **`KOBO_GATEWAY_URL` is written only while the room names the tool gateway it had first.**
+  The pass and `KOBO_SWITCHBOARD_URL` stay in a room with a switchboard and a tool gateway of
+  either kind. A file that already carries the name keeps it; the room removes nothing from a
+  team's file.
+- **The room tells the permission service which agents run their own code**, so a toolset
+  that service keeps to them is served to no other agent.
 
 ## [0.3.121] - 2026-12-22
 

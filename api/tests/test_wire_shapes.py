@@ -42,6 +42,7 @@ from kobo_api.kinds import KIND_COMPOSED
 from kobo_api.liminal_admin import GatewayGrant
 from kobo_api.main import create_app
 from kobo_api.mcp import audit, authz, rate_limit
+from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.jwt import ACCESS_TTL_S, mint, signing_key
 from kobo_api.mcp.server import build_mcp_server
 from kobo_api.mcp.tools.write import _endpoint
@@ -974,6 +975,9 @@ def test_feed_flattens_one_conversation_into_ask_then_reply(
         {"limit": 200, "target": "ward", "caller": None},
         {"limit": 200, "target": None, "caller": "agent:ward"},
     ]
+    # An assistant reads that same feed, cut to the newest `limit` lines.
+    told = _call_tool(mcp_coverage.tool_server(client.app), "kobo_feed", _ctx_for(""), agent="ward", limit=1)
+    assert ([entry["role"] for entry in told["entries"]], told["truncated"]) == (["reply"], True)
 
 
 # --- from test_api_requestable.py ---
