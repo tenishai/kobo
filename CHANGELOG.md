@@ -23,7 +23,7 @@ All notable changes to kobo are documented here. The format follows
   sentence that names the right one. An assistant that is set up to allow or ask about
   tools one by one needs that list written once more: it now names these fifteen. What every
   connected assistant reads at the start of a conversation is about a quarter of what it
-  was: `tools/list` is 18,122 characters where it was 68,025.
+  was: `tools/list` is 18,038 characters where it was 68,025.
 - **`kobo_operations` lists what the room can do.** With no arguments it answers every area
   and each operation's name and one-line summary. With an `area`, or a `query` of words or
   one operation's name, it answers each match's kind, the tool that runs it, who may run it,

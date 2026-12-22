@@ -35,14 +35,14 @@ import inspect
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi.responses import Response
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.tools import Tool
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, WithJsonSchema
 
 from kobo_api.guide import find_section
 from kobo_api.mcp import authz, identity
@@ -52,6 +52,11 @@ from kobo_api.mcp.audit import audited
 Route = tuple[str, str]
 # A decorator that declares the function under it and hands it back as it was.
 _Declares = Callable[[Callable[..., Any]], Callable[..., Any]]
+# What a general tool takes as an operation's arguments. The schema says an
+# object; the check is the room's own (`Registry.resolve`), because the
+# SDK's refusal of a wrong one shows the value it was given, and an
+# argument can be a secret.
+_Arguments = Annotated[Any, WithJsonSchema({"type": "object", "additionalProperties": True})]
 
 
 class Kind(enum.Enum):
@@ -484,13 +489,15 @@ class Registry:
         # A match on the name or the summary reads first.
         return sorted(found, key=lambda op: not has(f"{op.name} {op.summary}"))
 
-    def resolve(self, through: str, operation: str, arguments: dict[str, Any] | None) -> tuple[Operation, dict]:
+    def resolve(self, through: str, operation: str, arguments: Any) -> tuple[Operation, dict]:
         """The operation a general tool was asked for and its checked arguments, or a refusal."""
         op = self._operations.get(operation)
         if op is None:
             raise _Refused(f"There is no operation named {operation!r}. kobo_operations lists the ones there are.")
         if op.kind.runs_with != through:
             raise _Refused(f"{op.name} {op.kind.does}, so run it with {op.kind.runs_with}, not {through}.")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise _Refused(f"{op.name} was not run: `arguments` should be {_WANTED['object']}.")
         return op, op.checked(arguments or {})
 
     # -- serving -----------------------------------------------------------
@@ -539,7 +546,7 @@ def _general(registry: Registry, kind: Kind) -> Callable[..., Any]:
     async def refused(ctx: Any, *, operation: str, why: str) -> dict:
         raise ToolError(why)
 
-    async def run(ctx: Context, operation: str, arguments: dict[str, Any] | None = None) -> dict:
+    async def run(ctx: Context, operation: str, arguments: _Arguments = None) -> dict:
         try:
             op, checked = registry.resolve(name, operation, arguments)
         except _Refused as exc:

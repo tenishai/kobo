@@ -40,7 +40,7 @@ from kobo_api.models import A2AInvite
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
 # It was 68,025 with every operation a tool of its own (49 tools).
-TOOLS_LIST_CHARS = 18_122
+TOOLS_LIST_CHARS = 18_038
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 
@@ -365,6 +365,9 @@ def test_a_bad_argument_is_said_plainly_and_never_repeated(room):
     assert _outcome(_tool, room.mcp, "kobo_read", OPS, operation="kobo_agent_activity",
                     arguments={"agent": "asker", "days": "a week"})[1].startswith(
         "kobo_agent_activity was not run: `days` should be a whole number.")
+    assert _outcome(_tool, room.mcp, "kobo_change_destructive", OPS, operation="kobo_set_agent_secrets",
+                    arguments="hunter2") == (
+        "refused", "kobo_set_agent_secrets was not run: `arguments` should be an object of names and values.")
 
 
 # A set across the areas, with every operation that cannot be undone. A read is asked by a person
