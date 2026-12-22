@@ -15,9 +15,11 @@
   // added is a row too, marked Not verified.
   //
   // The page shows one count, every skill the rows hold, and nothing a
-  // person ticks changes it. Opening a row lists that publisher's skills,
-  // with a search and Preview, which shows the instructions an agent would
-  // read. Nothing is added from here.
+  // person ticks or types changes it. A box above the table finds a
+  // publisher by name and Connected only keeps to the vendors the room is
+  // connected to; both narrow the rows shown and nothing else. Opening a row
+  // lists that publisher's skills, with a search and Preview, which shows the
+  // instructions an agent would read. Nothing is added from here.
   //
   // The page opens from the room's own copy of its sources and never waits
   // on one. It reads the rows and where each stands (small, from the room's
@@ -91,6 +93,11 @@
   let open = $state<string | null>(null);
   let search = $state("");
   let showAll = $state(false);
+  // Which rows the table shows: the publishers whose name has every word
+  // typed, and only the connected ones when that is pressed. The count at
+  // the top is of every row and does not follow these.
+  let find = $state("");
+  let connectedOnly = $state(false);
   let busy = $state("");
   let newSource = $state("");
   let sourceError = $state("");
@@ -105,6 +112,10 @@
   const offers = $derived(page.data?.offers ?? []);
   const connected = $derived(page.data?.connected ?? []);
   const vendorName = (id: string): string => page.data?.publishers[id] ?? id;
+  const shownOffers = $derived.by(() => {
+    const words = find.toLowerCase().split(/\s+/).filter(Boolean);
+    return offers.filter((o) => (!connectedOnly || o.connected) && words.every((w) => o.name.toLowerCase().includes(w)));
+  });
   const openOffer = $derived(offers.find((o) => o.id === open) ?? null);
   const openSources = $derived(openOffer === null ? [] : sources.filter((s) => openOffer.sources.includes(s.id)));
   const lists = createQuery(() => skillSourceEntriesQuery(openSources));
@@ -338,6 +349,18 @@
     {#if offers.length === 0}
       <p class="panel__empty">This room reads no repository. Add one under Repositories.</p>
     {:else}
+      <div class="offers__narrow">
+        <input class="field__input page__search" type="search" bind:value={find}
+          placeholder="Find a publisher" aria-label="Find a publisher" autocomplete="off" />
+        <button type="button" class="offers__only" aria-pressed={connectedOnly}
+          disabled={!connectedOnly && !offers.some((o) => o.connected)} onclick={() => (connectedOnly = !connectedOnly)}>
+          Connected only
+        </button>
+      </div>
+    {/if}
+    {#if offers.length > 0 && shownOffers.length === 0}
+      <p class="panel__empty">No publisher matches that.</p>
+    {:else if offers.length > 0}
       <div class="table-card">
         <table class="panel__table offers">
           <thead>
@@ -351,7 +374,7 @@
             </tr>
           </thead>
           <tbody>
-            {#each offers as o (o.id)}
+            {#each shownOffers as o (o.id)}
               {@const isOpen = open === o.id}
               {@const terms = licence(o)}
               <tr class="offers__row" class:offers__row--open={isOpen}>
@@ -561,6 +584,41 @@
     margin: 0;
     color: var(--ink);
     font-size: 0.9rem;
+  }
+
+  /* The box that finds a publisher and the one filter beside it. */
+  .offers__narrow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+
+  .offers__only {
+    padding: 0.5rem var(--space-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
+  }
+
+  .offers__only[aria-pressed="true"] {
+    border-color: var(--ring);
+    background: var(--accent-soft);
+    font-weight: 600;
+  }
+
+  .offers__only:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .offers__only:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
 
   .offers td {

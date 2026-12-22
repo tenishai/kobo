@@ -32,7 +32,7 @@ verified when it is exactly a repository and folder on the room's list of
 publishers, and its skills carry the publisher's vendor. What a person may
 do with a skill is its `terms`: `copy`, `notice` (the copy carries the
 publisher's licence and notice files) or `link` (listed with a link to the
-publisher, never copied, so `add` refuses it). A skill of an admin's own
+publisher, never copied, so `take` refuses it). A skill of an admin's own
 source is always `copy`, as it was: the admin chose that repository.
 
 **The room keeps its own copy of what each source holds**, and the admin
@@ -54,7 +54,7 @@ archive is let go: nothing of it stays in memory. A source that cannot be
 read keeps the copy the room has, records why, and the others are still read.
 
 **What is added** is the skill's own folder, fetched again for the add at
-the commit the listing recorded, so what an admin previewed is what arrives:
+the commit the listing recorded, so what an owner previewed is what arrives:
 at most `MAX_FILES` files and `MAX_SKILL_BYTES` in all, regular files only,
 each kept under the folder it came from, with the repository's own licence
 and notice files beside them when the skill carries none of its own. Its
@@ -69,13 +69,13 @@ admin turns one on, and an offered publisher's skills are served from the
 room's own copy of its listing. So it is the same in a room that keeps its
 own catalog and in one whose catalog is published from a repository.
 
-`add` and `remove` copy one skill into the room's own catalog and take it
-off again, for a room that keeps its own catalog (a catalog published from a
-repository by its own pipeline is not written to). No page calls them now;
-a skill a room copied that way stays in its catalog as a company skill.
-Which such skills the catalog holds, and whether it is the room's to write,
-is kept in the database too (`admin_store`, key `skills.added`), written by
-`add` and `remove` and set again from the catalog on every read.
+**The room's own catalog is read, never written.** A room that keeps its
+own catalog could once copy one skill into it from this module. A skill
+copied that way stays in the catalog as a company skill, with where it came
+from on its entry (`community`). Which such skills the catalog holds, and
+whether the catalog is the room's own or published from a repository
+(`room_keeps_its_catalog`), is kept in the database too (`admin_store`, key
+`skills.added`), set from the catalog on every read (`sync_added`).
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ from sqlalchemy.orm import Session
 
 from kobo_api import admin_store, personas, skill_publishers
 from kobo_api.clients import ClientError, StorageClient
-from kobo_api.config import SHARED_GROUP, Config
+from kobo_api.config import Config
 from kobo_api.learnings import single_sweeper
 from kobo_api.models import SkillSourceListing, SkillSourcePreview
 from kobo_api.search import read_marketplace_catalog
@@ -124,9 +124,6 @@ SETTING = "skills.sources"
 ADDED = "skills.added"
 # Which publishers an admin offers to the room's agents: `{"publishers": [offer id, ...]}`.
 OFFERED = "skills.offered"
-TAG = "community"
-# What a skill from a verified source is tagged in the room's catalog, beside its publisher's id.
-VERIFIED_TAG = "verified"
 # One repository's archive and one skill's folder.
 MAX_ARCHIVE_BYTES = 80 * 1024 * 1024
 MAX_FILES = 300
@@ -707,7 +704,7 @@ class Reader:
         here or on another instance."""
         config, storage = self._config(), self._storage()
         if storage is None or not config.skills_bucket:
-            return {}  # no catalog to add a skill to, so nothing to list
+            return {}  # a room with no skills catalog lists nothing
         if not self._lock.acquire(blocking=False):
             return None
         try:
@@ -746,7 +743,7 @@ class Reader:
 
 async def read_loop(app: Any, *, first_s: float = READ_FIRST_S, interval_s: float = READ_INTERVAL_S) -> None:
     """Keep the room's copy of its skill sources: once shortly after start,
-    then every `interval_s`. A room with no catalog to add to reads nothing."""
+    then every `interval_s`. A room with no skills catalog reads nothing."""
     import asyncio
 
     reader: Reader | None = getattr(app.state, "skill_sources", None)
@@ -784,7 +781,7 @@ def kept_catalog(session: Session) -> dict[str, Any]:
 
 def _record_catalog(session: Session, value: dict[str, Any]) -> None:
     if admin_store.get_setting(session, ADDED) != value:
-        # Not an admin's change: the add or the remove beside it is the event.
+        # Not an admin's change: the room's own note of what its catalog holds.
         admin_store.put_setting(session, ADDED, value, actor="room", recorded=False)
 
 
@@ -962,12 +959,6 @@ def _archive_at(source: Source, commit: str) -> bytes:
     return fetched.archive
 
 
-def fetch_skill(source: Source, commit: str, path: str) -> list[tuple[str, bytes]]:
-    """One skill's files from its source at `commit`. The archive is read
-    for this one folder and let go."""
-    return _files(_archive_at(source, commit), source.spec, path)
-
-
 def preview(session: Session, config: Config, source_id: str, path: str) -> dict[str, Any]:
     """A skill's instructions and the names of its files, before it is
     added, from the room's own copy."""
@@ -984,82 +975,6 @@ def _source(session: Session, config: Config, source_id: str) -> Source:
         if source.id == source_id:
             return source
     raise CommunityRefused("that is not one of the room's skill sources")
-
-
-def add(session: Session, storage: StorageClient, config: Config, *, source_id: str, path: str, actor: str,
-        now: str) -> dict[str, Any]:
-    """Copy one skill into the room's catalog at the commit the room's
-    listing of its source was read at, and list it. Adding one the room
-    already has from the same place brings it to that commit. Answers the
-    catalog entry."""
-    if not room_keeps_its_catalog(storage, config):
-        raise CommunityRefused("this room's skills catalog is published from a repository, so the room does not write to "
-                               "it; add the skill to that repository instead")
-    source = _source(session, config, source_id)
-    row = session.get(SkillSourceListing, source.id)
-    if row is None or row.read_at is None:
-        raise CommunityRefused(f"the room has not read {source.spec} yet")
-    skill = next((dict(s) for s in row.entries if s["path"] == path), None)
-    if skill is None:
-        raise CommunityRefused(f"{source.spec} holds no skill at {path}")
-    commit = row.commit
-    if skill.get("terms") == LINK:
-        raise CommunityRefused(f"{skill['name']} is listed with a link only: its publisher's terms do not allow a copy. "
-                               f"Read it at {source.page_of(commit, path)}")
-    # Nothing is held open while the host is asked for the skill's files.
-    session.rollback()
-    files = fetch_skill(source, commit, path)
-    text = next(data for name, data in files if name == "SKILL.md").decode("utf-8", "replace")
-    try:
-        _validate_content(text)
-        _validate_frontmatter(text)
-    except SkillsError as exc:
-        raise CommunityRefused(f"{skill['name']} does not meet the room's rules for a skill: {exc}") from None
-    bucket = config.skills_bucket
-    entries_ = personas.read_index(storage, bucket, "")
-    there = next((e for e in entries_ if e["id"] == skill["id"]), None)
-    origin = {"source": source.repo, "path": path, "commit": commit, "license": skill["license"], "page": source.page,
-              **({"vendor": source.vendor, "verified": True} if source.verified else {})}
-    if there is not None and not there.get("archived"):
-        mine = there.get("community") if isinstance(there.get("community"), dict) else None
-        if mine is None or (mine.get("source"), mine.get("path")) != (source.repo, path):
-            raise CommunityRefused(f"the room's catalog already has a skill called {skill['id']}"
-                                   + (f", from {mine.get('source')}" if mine else ""))
-    prefix = f"{SHARED_GROUP}/{skill['id']}/"
-    for name, data in files:
-        storage.write_bytes(bucket, prefix + name, data, metadata={"source-sha": commit} if name == "SKILL.md" else None)
-    storage.write_bytes(bucket, prefix + "SOURCE.json",
-                        json.dumps({**origin, "added_by": actor, "added_at": now}, indent=2).encode(), content_type="application/json")
-    entry = {"id": skill["id"], "name": skill["name"], "description": skill["description"], "team": SHARED_GROUP,
-             "tags": [VERIFIED_TAG, source.vendor] if source.verified else [TAG], "sha": commit, "builtin": False,
-             "community": origin}
-    index = [e for e in entries_ if e["id"] != skill["id"]] + [entry]
-    personas._write_index(storage, bucket, "", index)
-    # The room's record follows the index just written, whole, so it is
-    # right from the first add, also in a room that has not read yet.
-    _record_catalog(session, {"writable": True, "added": _added_in(index)})
-    admin_store.record(session, actor=actor, action="skills.community.add", object_type="skill", object_id=skill["id"],
-                       before=there.get("community") if there else None, after=origin,
-                       landed=admin_store.LANDED_APPLIED, landed_detail="copied into the room's catalog")
-    return entry
-
-
-def remove(session: Session, storage: StorageClient, config: Config, *, skill_id: str, actor: str) -> dict[str, Any]:
-    """Take a community skill off the room's catalog. An agent that already
-    carries it keeps its copy until its owner removes it there."""
-    if not room_keeps_its_catalog(storage, config):
-        raise CommunityRefused("this room's skills catalog is published from a repository, so the room does not write to it")
-    entries = personas.read_index(storage, config.skills_bucket, "")
-    there = next((e for e in entries if e["id"] == skill_id and isinstance(e.get("community"), dict) and not e.get("archived")), None)
-    if there is None:
-        raise CommunityRefused(f"{skill_id} is not a community skill in the room's catalog")
-    index = [e for e in entries if e["id"] != skill_id]
-    personas._write_index(storage, config.skills_bucket, "", index)
-    _record_catalog(session, {"writable": True, "added": _added_in(index)})
-    admin_store.record(session, actor=actor, action="skills.community.remove", object_type="skill", object_id=skill_id,
-                       before=there["community"], after=None, landed=admin_store.LANDED_APPLIED,
-                       landed_detail="taken off the room's catalog")
-    return {"id": skill_id, "removed": True}
 
 
 # --- Offering -----------------------------------------------------------------

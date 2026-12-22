@@ -25,7 +25,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.context import RequestContext
 from mcp.types import ListToolsResult
 
-from kobo_api import main, self_hosted
+from kobo_api import community_skills, main, self_hosted
 from kobo_api.clients import Clients
 from kobo_api.config import Config
 from kobo_api.knowledge import KnowledgeFile
@@ -44,6 +44,7 @@ from kobo_api.mcp.tools.read import ANSWERS, Answer
 from kobo_api.models import A2AInvite, Agent, AgentStatus
 from tests.conftest import PERSONAS_BUCKET
 from tests.fakes import FakeGitHub, FakeKubectl, FakeModelsGateway
+from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skill
 
 # What `tools/list` weighed when this was last looked at. Every connected
 # assistant reads all of it in every conversation, so growth is looked at.
@@ -109,6 +110,10 @@ OWNER = "owner@example.com"  # owns `asker` in the tests that say so, and is not
 MEMBER = "member@example.com"  # in the group `asker` is filed under, and not its owner
 STRANGER = "someone@example.com"
 
+# One of the two skills of the publisher `_offer_a_vendors_skills` has the room read and offer.
+VENDOR_SOURCE = community_skills.parse_source("stripe/ai:skills").id
+VENDOR_PICK = {"source": VENDOR_SOURCE, "path": "skills/upgrade-stripe"}
+
 # What each read that answers from one route is called with, and the query
 # its page sends beside the path. `asker` is one of the two agents in `a2a_room`.
 ASKED: dict[str, tuple[dict, dict]] = {
@@ -137,6 +142,8 @@ ASKED: dict[str, tuple[dict, dict]] = {
     "kobo_list_agent_tools": ({"agent": "asker"}, {}),
     "kobo_get_persona": ({"persona_id": "helpful-generalist"}, {}),
     "kobo_list_archived_personas": ({}, {}),
+    "kobo_list_vendor_skills": ({}, {}),
+    "kobo_get_vendor_skill": (VENDOR_PICK, VENDOR_PICK),
 }
 
 
@@ -164,6 +171,21 @@ def _outcome(run, *args, **kwargs) -> tuple[str, object]:
         return "answered", run(*args, **kwargs)
     except ToolError as refused:
         return "refused", str(refused).split(": ", 1)[1]  # past "Error executing tool <name>"
+
+
+def _offer_a_vendors_skills(app, session_factory, monkeypatch) -> Host:
+    """The room reads one publisher's own repository, which holds two skills, and an admin offers
+    it: `VENDOR_PICK` names one of them. Answers the host the room read it from, which keeps
+    every request made."""
+    host = Host()
+    host.publish("stripe/ai", STRIPE)
+    monkeypatch.setattr(community_skills, "download", host.download)
+    app.state.config = app.state.config.model_copy(update={"skill_sources": ["stripe/ai:skills"]})
+    community_skills.read_sources(session_factory, app.state.config, None)
+    with session_factory() as s:
+        community_skills.set_offered(s, app.state.config, "stripe", True, actor=OPS)
+        s.commit()
+    return host
 
 
 def _lines(routes) -> str:
@@ -262,10 +284,12 @@ def test_the_tool_list_has_not_grown_unlooked_at(room):
 def test_a_read_tool_answers_with_every_field_its_route_returns(a2a_room, fake_storage, monkeypatch):
     """Wire shape: a field added to a page's route reaches an assistant, or is left out by name."""
     app = a2a_room.client.app
-    # The room holds a persona catalog, and `asker` one knowledge file, so every read has a row to answer.
+    # The room holds a persona catalog and offers one vendor's skills, and `asker` holds one
+    # knowledge file, so every read has a row to answer.
     app.state.clients.storage = fake_storage
     app.state.config = app.state.config.model_copy(update={"personas_bucket": PERSONAS_BUCKET})
     monkeypatch.setattr(main, "read_knowledge", lambda github, repo: [KnowledgeFile("house-style.md", "Be brief.")])
+    _offer_a_vendors_skills(app, a2a_room.session_factory, monkeypatch)
     mcp = coverage.tool_server(app)
     calls = coverage.tool_routes(app, mcp)
     one_route_reads = {
@@ -558,6 +582,57 @@ def test_a_page_action_run_by_name_answers_the_people_its_page_answers(a2a_room,
             outcome = _outcome(_call, mcp, name, email, **arguments)
             assert held(outcome, expected), (name, email, outcome)
     assert _call(mcp, "kobo_find_local_models", OPS) == {"found": []}
+
+
+def test_an_assistant_finds_a_vendor_skill_and_the_agents_owner_adds_it(a2a_room, monkeypatch):
+    """Gate: the skills of the vendors a room admin offers are any signed-in person's to list and
+    read, narrowed by vendor and by words so the answer stays small. Adding one to an agent is its
+    owner's: it goes out through `kobo_set_agent_skills`, copied from its publisher's repository
+    at the commit the room read. To a person who cannot see the agent it is not there, and
+    nothing is fetched."""
+    app = a2a_room.client.app
+    github = app.state.clients.github = _Repository()
+    with a2a_room.session_factory() as s:
+        s.query(Agent).filter_by(name="asker").one().created_by = OWNER
+        s.commit()
+    host = _offer_a_vendors_skills(app, a2a_room.session_factory, monkeypatch)
+    read = len(host.asked)
+    mcp = coverage.tool_server(app)
+
+    listed = _call(mcp, "kobo_list_vendor_skills", STRANGER, vendor="Stripe", query="upgrade")
+    assert listed == {
+        "publishers": [{"id": "stripe", "name": "Stripe", "vendor": "stripe", "verified": True, "count": 2}],
+        "skills": [{"id": "upgrade-stripe", "name": "upgrade-stripe", "publisher": "stripe", "terms": "copy",
+                    "description": "Use it for what it is for.", **VENDOR_PICK}],
+        "matched": 1, "more": 0}
+    first = _call(mcp, "kobo_list_vendor_skills", STRANGER, limit=1)
+    assert (len(first["skills"]), first["matched"], first["more"]) == (1, 2, 1)
+    assert first["note"] == "1 more match. Narrow the list with `vendor` or `query`, or ask for more with `limit`."
+    assert _call(mcp, "kobo_list_vendor_skills", STRANGER, query="invoices")["skills"] == []
+    nobody = _call(mcp, "kobo_list_vendor_skills", STRANGER, vendor="nobody")
+    assert (nobody["matched"], nobody["note"]) == (
+        0, "No offered publisher is called 'nobody'. `publishers` lists the ones this room offers.")
+    seen = _call(mcp, "kobo_get_vendor_skill", STRANGER, **VENDOR_PICK)
+    assert (seen["text"], seen["commit"], seen["files"]) == (
+        _skill("upgrade-stripe"), COMMIT, ["SKILL.md", "steps/check/SKILL.md"])
+    assert _outcome(_call, mcp, "kobo_get_vendor_skill", STRANGER, source=VENDOR_SOURCE, path="skills/gone") == (
+        "refused", "the room holds no skill at skills/gone from stripe/ai:skills")
+
+    # Not the agent's owner: the same answer as for an agent that is not there, before anything is fetched.
+    assert _outcome(_call, mcp, "kobo_set_agent_skills", STRANGER, agent="asker", vendor=[VENDOR_PICK]) == (
+        "refused", "agent not found")
+    assert _outcome(_call, mcp, "kobo_set_agent_skills", OWNER, agent="asker", vendor=[{"source": VENDOR_SOURCE}]) == (
+        "refused", 'each `vendor` entry is {"source": ..., "path": ...}, the two kobo_list_vendor_skills gives for a skill')
+    assert len(host.asked) == read and github.pushes == []
+
+    added = _call(mcp, "kobo_set_agent_skills", OWNER, agent="asker", vendor=[VENDOR_PICK])
+    assert ([a["id"] for a in added["added"]], added["removed"], added["refused"]) == (["upgrade-stripe"], [], [])
+    assert host.asked[read:] == [(f"https://codeload.github.com/stripe/ai/tar.gz/{COMMIT}", "")]
+    assert github.files["upgrade-stripe/SKILL.md"].decode() == _skill("upgrade-stripe")
+    assert {"upgrade-stripe/LICENSE", "upgrade-stripe/NOTICE", "upgrade-stripe/SOURCE.json"} <= set(github.files)
+    (carried,) = _call(mcp, "kobo_list_agent_skills", OWNER, agent="asker")["skills"]
+    assert (carried["name"], carried["source"], carried["sha"], carried["publisher"], carried["repo"]) == (
+        "upgrade-stripe", "vendor", COMMIT, "Stripe", "stripe/ai")
 
 
 def test_setup_and_the_build_log_answer_with_no_key_in_them(session_factory, tmp_path, monkeypatch):

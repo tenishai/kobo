@@ -6,8 +6,8 @@ room's agents with one switch, which copies nothing; an agent's owner then
 adds one, and it reaches the agent's repository from the publisher's at the
 commit the room read. A skill is verified when it comes from its publisher's
 own repository on the room's list (`kobo_api.skill_publishers`), and nothing
-else earns the word. `add` and `remove`, which copy one skill into a room's
-own catalog, are held here too."""
+else earns the word. A skill a room copied into its own catalog before stays
+there as a company skill, and the room still says where it came from."""
 
 from __future__ import annotations
 
@@ -203,7 +203,18 @@ PACKED_TWICE = {
 }
 
 
-def test_a_community_skill_is_listed_added_at_its_commit_and_attaches_like_any_catalog_skill(room, tmp_path):
+def _copied_before(storage, skill_id: str, text: str, origin: dict, tags: list[str],
+                   description: str = "Copied from its publisher.") -> dict:
+    """A skill in the room's own catalog as the room wrote it when it copied
+    one from a source: its files under the group everybody sees, and an
+    index entry that says where it came from. Answers the entry."""
+    storage.write_bytes("skills", f"shared/{skill_id}/SKILL.md", text.encode(), metadata={"source-sha": origin["commit"]})
+    storage.write_bytes("skills", f"shared/{skill_id}/SOURCE.json", json.dumps(origin).encode())
+    return {"id": skill_id, "name": skill_id, "description": description, "team": "shared",
+            "tags": tags, "sha": origin["commit"], "builtin": False, "community": origin}
+
+
+def test_a_source_is_listed_from_one_read_and_a_skill_copied_before_stays_a_company_skill(room, tmp_path):
     factory, storage, config, host = room
     session = factory()
 
@@ -223,26 +234,20 @@ def test_a_community_skill_is_listed_added_at_its_commit_and_attaches_like_any_c
     assert seen["text"] == SKILL and seen["files"] == ["SKILL.md", "examples/good.md", "scripts/collect.py"]
     assert len(host.asked) == 1   # reading a skill before adding it asks the source nothing
 
-    # The source moves on. What the admin read is still what is added: the
-    # skill is fetched at the commit the room's listing was read at.
-    host.publish("acme/skills", MOVED_ON, commit=LATER)
+    # A skill the room copied into its own catalog before, one before the room knew its
+    # publishers and one after. Both stay: the next read finds them and says where each came
+    # from, with the publisher's vendor asked of the place when the entry does not say.
+    plain = {"source": "acme/skills", "path": "writing/skills/release-notes", "commit": COMMIT, "license": "MIT"}
+    stripe = {"source": "stripe/ai", "path": "skills/upgrade-stripe", "commit": LATER, "license": "MIT"}
+    index = [_copied_before(storage, "release-notes", SKILL, plain, ["community"]),
+             _copied_before(storage, "upgrade-stripe", _skill("upgrade-stripe"), stripe, ["verified", "stripe"])]
+    storage.write_bytes("skills", "index.json", json.dumps({"entries": index}).encode())
     session.rollback()
-    entry = cs.add(session, storage, config, source_id=source["id"], path=skill["path"], actor="ops@example.com",
-                   now="2026-12-19T00:00:00Z")
-    session.commit()
-    assert host.asked[-1] == (f"https://codeload.github.com/acme/skills/tar.gz/{COMMIT}", "")
-    assert (entry["id"], entry["team"], entry["sha"], entry["tags"]) == ("release-notes", "shared", COMMIT, ["community"])
-    # The files are the room's now, under the group everybody sees, with where they came from
-    # and the repository's licence beside them.
-    assert sorted(storage.list_keys("skills", "shared/release-notes/")) == [
-        "shared/release-notes/LICENSE", "shared/release-notes/SKILL.md", "shared/release-notes/SOURCE.json",
-        "shared/release-notes/examples/good.md", "shared/release-notes/scripts/collect.py"]
-    assert storage.read_bytes("skills", "shared/release-notes/SKILL.md").decode() == SKILL
-    origin = json.loads(storage.read_bytes("skills", "shared/release-notes/SOURCE.json"))
-    assert (origin["source"], origin["path"], origin["commit"], origin["added_by"]) == (
-        "acme/skills", "writing/skills/release-notes", COMMIT, "ops@example.com")
-    assert cs.state(session, config)["added"] == {
-        "release-notes": {"source": "acme/skills", "path": "writing/skills/release-notes", "commit": COMMIT}}
+    cs.read_sources(factory, config, storage)
+    page = cs.state(session, config)
+    assert page["writable"] is True and page["added"] == {
+        "release-notes": {"source": "acme/skills", "path": "writing/skills/release-notes", "commit": COMMIT},
+        "upgrade-stripe": {"source": "stripe/ai", "path": "skills/upgrade-stripe", "commit": LATER, "vendor": "stripe"}}
 
     # Searchable in the catalog, and copied out of it exactly as an attach does.
     engine = session.get_bind()
@@ -252,23 +257,10 @@ def test_a_community_skill_is_listed_added_at_its_commit_and_attaches_like_any_c
     dest = tmp_path / "bundle" / "skills" / "release-notes"
     dest.mkdir(parents=True)
     assert _materialize_catalog_skill(storage, config, "shared", "release-notes", dest) == COMMIT
-    assert (dest / "SKILL.md").read_text() == SKILL and (dest / "scripts" / "collect.py").exists()
-
-    # The same name from somewhere else is refused; taking it off the catalog frees the name.
-    cs.save_sources(session, config, ["acme/skills", "other/skills"], actor="ops@example.com")
-    session.commit()
-    cs.read_sources(factory, config, storage)
-    other = cs.state(session, config)["sources"][1]
-    with pytest.raises(cs.CommunityRefused, match="already has a skill called release-notes, from acme/skills"):
-        cs.add(session, storage, config, source_id=other["id"], path=skill["path"], actor="ops@example.com", now="x")
-    session.rollback()
-    assert cs.remove(session, storage, config, skill_id="release-notes", actor="ops@example.com") == {"id": "release-notes", "removed": True}
-    session.commit()
-    assert json.loads(storage.read_bytes("skills", "index.json"))["entries"] == []
-    assert cs.state(session, config)["added"] == {}
+    assert (dest / "SKILL.md").read_text() == SKILL
 
 
-def test_sources_are_public_repositories_on_two_hosts_and_a_published_catalog_is_not_written_to(room):
+def test_sources_are_public_repositories_on_two_hosts_and_the_room_knows_whose_catalog_it_reads(room):
     factory, storage, config, _ = room
     session = factory()
     assert cs.parse_source("https://github.com/acme/skills.git").archive_url == HEAD
@@ -282,14 +274,10 @@ def test_sources_are_public_repositories_on_two_hosts_and_a_published_catalog_is
     session.commit()
     assert [s.spec for s in cs.sources(session, config)] == ["gitlab.com/group/project", "acme/skills"]
 
-    # A catalog its own pipeline publishes is read, never written.
+    # A catalog its own pipeline publishes is not the room's own, and the room says so.
     storage.write_bytes("skills", "catalog/catalog.json", json.dumps({"skills": {}, "count": 0}).encode())
-    source = cs.parse_source("acme/skills")
     cs.read_sources(factory, config, storage)
-    page = cs.state(session, config)
-    assert page["writable"] is False
-    with pytest.raises(cs.CommunityRefused, match="published from a repository"):
-        cs.add(session, storage, config, source_id=source.id, path="writing/skills/release-notes", actor="ops@example.com", now="x")
+    assert cs.state(session, config)["writable"] is False
 
 
 def test_one_source_that_cannot_be_read_leaves_the_others_read_and_says_why(room):
@@ -469,9 +457,9 @@ def test_refresh_answers_at_once_and_reads_once_however_often_it_is_pressed(room
 def test_a_verified_source_is_its_publishers_own_folder_and_a_skill_follows_its_publishers_terms(room):
     """Contract: verified is said of a source that is exactly a publisher's
     repository and folder on the room's list, never of one an admin typed.
-    Its skills are the folders the publisher offers, each once. One that may
-    be copied arrives with the publisher's licence and notice; one that may
-    not is listed with a link and is never copied."""
+    Its skills are the folders the publisher offers, each once, and each
+    follows its publisher's terms: one that may not be copied is listed
+    with a link only."""
     factory, storage, config, host = room
     session = factory()
     host.publish("stripe/ai", STRIPE)
@@ -503,22 +491,6 @@ def test_a_verified_source_is_its_publishers_own_folder_and_a_skill_follows_its_
 
     (plan,) = cs.entries(session, config, twg["id"])["skills"]
     assert plan["terms"] == "link"
-    asked = len(host.asked)
-    with pytest.raises(cs.CommunityRefused, match="listed with a link only.*github.com/atlassian/twg-cli/tree/b{40}/skills/twg-plan"):
-        cs.add(session, storage, config, source_id=twg["id"], path=plan["path"], actor="ops@example.com", now="x")
-    assert len(host.asked) == asked   # refused before anything was fetched
-    session.rollback()
-
-    entry = cs.add(session, storage, config, source_id=stripe["id"], path="skills/upgrade-stripe", actor="ops@example.com",
-                   now="2026-12-21T00:00:00Z")
-    session.commit()
-    assert entry["tags"] == ["verified", "stripe"] and entry["community"]["vendor"] == "stripe"
-    # The copy keeps the publisher's licence and notice beside the skill's own files.
-    assert sorted(storage.list_keys("skills", "shared/upgrade-stripe/")) == [
-        "shared/upgrade-stripe/LICENSE", "shared/upgrade-stripe/NOTICE", "shared/upgrade-stripe/SKILL.md",
-        "shared/upgrade-stripe/SOURCE.json", "shared/upgrade-stripe/steps/check/SKILL.md"]
-    assert cs.state(session, config)["added"]["upgrade-stripe"] == {
-        "source": "stripe/ai", "path": "skills/upgrade-stripe", "commit": COMMIT, "vendor": "stripe"}
 
 
 def test_a_room_starts_on_the_verified_sources_and_keeps_a_list_its_admin_chose(tmp_path, session_factory):
@@ -604,16 +576,21 @@ def test_the_picker_knows_the_rooms_connections_and_an_agent_is_suggested_skills
                           status=AgentStatus.READY, repo_full_name="example-org/agent-scout", group_name="shared",
                           created_by="me@home.lan", skills=[{"name": "upgrade-stripe", "team": "shared"}]))
         session.commit()
+    copied = {"source": "stripe/ai", "commit": COMMIT, "license": "MIT", "vendor": "stripe", "verified": True}
     index = [
         {"id": "github-review", "name": "Review", "description": "Reviews a change.", "team": "sre", "tags": [], "sha": "1"},
         {"id": "standup", "name": "Standup", "description": "Posts to Jira and Stripe.", "team": "sre", "tags": [], "sha": "2"},
+        # Two skills the room copied from Stripe's own repository before.
+        _copied_before(storage, "upgrade-stripe", _skill("upgrade-stripe"), {**copied, "path": "skills/upgrade-stripe"},
+                       ["verified", "stripe"]),
+        _copied_before(storage, "jira-sync", _skill("jira-sync", "keeping Datadog and Slack informed"),
+                       {**copied, "path": "skills/jira-sync"}, ["verified", "stripe"],
+                       description="Use it for keeping Datadog and Slack informed."),
     ]
     storage.write_bytes("skills", "index.json", json.dumps({"entries": index}).encode())
     page.app.state.skill_sources.read_now()
     source = page.get("/api/admin/skills/sources").json()
     assert source["connected"] == ["atlassian", "stripe"]
-    for path in ("skills/upgrade-stripe", "skills/jira-sync"):
-        assert page.post("/api/admin/skills/community", json={"source": source["sources"][0]["id"], "path": path}).status_code == 201
 
     catalogue = page.get("/api/skills/catalog").json()
     assert catalogue["connected"] == ["atlassian", "stripe"]
