@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.128] - 2026-12-22
+
 ### Added
 
 - **Wiz connects through the permission service, read only.** Admin, Integrations, **Wiz**
