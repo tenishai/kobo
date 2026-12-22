@@ -290,6 +290,7 @@
               <td class="quiet nowrap">{when(r.created_at)}</td>
               <td>
                 <span class="status status--{r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'on' : r.status === 'withdrawn' ? 'off' : 'fail'}"><span class="status__dot" aria-hidden="true"></span>{r.status}</span>
+                {#if r.status === "withdrawn" && r.decided_by}<span class="detail detail--who">by {r.decided_by}</span>{/if}
                 {#if r.reason}<span class="quiet detail">{r.reason}</span>{/if}
               </td>
             </tr>
@@ -437,5 +438,7 @@
   .reach { margin: var(--space-2xs) 0 0; color: var(--ink); font-size: 0.85rem; }
   .quiet { color: var(--muted); font-size: 0.85rem; }
   .nowrap { white-space: nowrap; }
-  .detail { display: block; font-size: 0.78rem; }
+  /* Who and why, under the status: an address breaks rather than widen the table past its card. */
+  .detail { display: block; font-size: 0.78rem; overflow-wrap: anywhere; }
+  .detail--who { color: var(--ink); }
 </style>

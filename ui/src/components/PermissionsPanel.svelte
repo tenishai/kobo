@@ -46,7 +46,7 @@
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { permissionName } from "../lib/accessLevels";
   import { errorMessage, type AccessAccount, type AccessFailure, type AccessFlag, type AccessGrant, type AccessOpens, type AccessRequest, type AccessScope, type AccessVendor, type ApprovedChange, type GithubRepository, type PendingChange } from "../lib/api";
-  import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, revokeAgentAccessMutation, whoamiQuery } from "../lib/queries";
+  import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, revokeAgentAccessMutation, whoamiQuery, withdrawAccessRequestMutation } from "../lib/queries";
   import { clearHashQuery, formatHash, hashQuery } from "../lib/router.svelte";
   import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
@@ -89,6 +89,10 @@
   // route change (`{#key route.name}`), like every other panel here.
   const access = createQuery(() => (agentAccessQuery(agentName)));
   const revoke = createMutation(() => (revokeAgentAccessMutation(queryClient, agentName)));
+  // A request that still waits can be taken back by whoever filed it or may ask
+  // for the agent. The room says who that is on each waiting change
+  // (`can_take_back`), and offers nothing where its permission service cannot.
+  const takeBack = createMutation(() => (withdrawAccessRequestMutation(queryClient, agentName)));
   // Read only when the empty state is drawn, to know whether its word
   // Integrations may link into the admin panel; the normal view reads the
   // access route and nothing else.
@@ -302,6 +306,12 @@
     const by = c.requested_by ? ` Asked by ${c.requested_by}${c.requested_at ? `, ${whenDate(c.requested_at)}` : ""}.` : "";
     const term = c.days ? `${c.days} day${c.days === 1 ? "" : "s"}` : "No end date";
     return `Waiting for review.${by} ${term}.${wider(c.flags)}`;
+  }
+  function takeBackChange(c: Waiting): void {
+    takeBack.mutate([c.request_id], {
+      onSuccess: () => toast.success("Request taken back", `Nothing was granted. Ask again when ${agentName} needs it.`),
+      onError: (err: unknown) => toast.error("Could not take the request back", errorMessage(err, "Try again.")),
+    });
   }
   function revokeChange(c: Approved): void {
     revoke.mutate(c.grant_id, {
@@ -924,7 +934,10 @@
                 {#each changes.approved as c (c.grant_id)}
                   <li class="changes__row">
                     <span class="changes__text">
-                      <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                      <span class="changes__head">
+                        <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                        {#if c.custom}<span class="changes__custom">Custom change</span>{/if}
+                      </span>
                       <span class="changes__meta">{approvedLine(c)}</span>
                       <ReachLine reach={c.reach} notes={false} />
                       {@render opened(c)}
@@ -937,11 +950,17 @@
                 {#each changes.pending as c (c.request_id)}
                   <li class="changes__row">
                     <span class="changes__text">
-                      <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                      <span class="changes__head">
+                        <span class="changes__said">{c.said}{#if v.accounts.length > 1}{" "}on {c.where}{/if}</span>
+                        {#if c.custom}<span class="changes__custom">Custom change</span>{/if}
+                      </span>
                       <span class="changes__meta">{waitingLine(c)}</span>
                       <ReachLine reach={c.reach} notes={false} />
                       {@render opened(c)}
                     </span>
+                    {#if c.can_take_back}
+                      <button type="button" class="btn btn--quiet changes__back" disabled={frozen || takeBack.isPending} onclick={() => takeBackChange(c)}>Take back</button>
+                    {/if}
                   </li>
                 {/each}
               </ul>
@@ -1017,6 +1036,10 @@
   .changes__text { display: flex; min-width: 0; flex-direction: column; gap: 0.15rem; }
   .changes__said { color: var(--ink); font-size: 0.9rem; font-weight: 600; overflow-wrap: anywhere; }
   .changes__meta { color: var(--ink); font-size: 0.85rem; line-height: 1.45; }
+  /* Quiet, and still in ink: it sits where Revoke now sits on an approved change. */
+  .changes__back { color: var(--ink); }
+  .changes__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem var(--space-sm); }
+  .changes__custom { padding: 0.05rem 0.5rem; border: 1px solid var(--warn); border-radius: var(--radius-pill); color: var(--ink); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
   .changes__opens { color: var(--ink); font-size: 0.85rem; }
   .changes__opens > summary { width: fit-content; cursor: pointer; }
   .changes__opens[open] > summary { margin-bottom: var(--space-2xs); }

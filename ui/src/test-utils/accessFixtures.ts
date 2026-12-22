@@ -274,7 +274,7 @@ export function scopedChanges(
     const named = row?.label ?? g.permission;
     const base = { grant_id: g.id, approved_by: g.granted_by, approved_at: g.created_at, expires_at: g.expires_at };
     if (g.kind === "scoped") {
-      approved.push({ ...base, said: g.said || named, shape: g.shape ?? g.permission, term: g.term ?? "no end date", days: g.days ?? null, flags: g.flags ?? [], legacy: false });
+      approved.push({ ...base, said: g.said || named, shape: g.shape ?? g.permission, term: g.term ?? "no end date", days: g.days ?? null, flags: g.flags ?? [], legacy: false, custom: Boolean(g.custom) });
     } else if (row?.hidden && row.tier !== "read") {
       approved.push({ ...base, said: `Approved before scoped changes: ${named}`, shape: null, term: g.expires_at ? `until ${g.expires_at}` : "no end date", days: null, flags: [], legacy: true });
     }
@@ -284,6 +284,7 @@ export function scopedChanges(
     .map((r) => ({
       request_id: r.id, said: r.said ?? r.permissions[0], shape: r.shape ?? r.permissions[0], requested_by: r.requested_by,
       requested_at: r.created_at, term: r.term ?? "no end date", days: r.days ?? null, flags: r.flags ?? [],
+      custom: Boolean(r.custom),
     }));
   return { approved_changes: approved, pending_changes: waiting };
 }

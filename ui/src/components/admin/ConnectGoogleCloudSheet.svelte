@@ -8,7 +8,9 @@
   // Terraform, by hand), then the form. Either scope may name the Vertex AI
   // project whose models the room offers: tick it and the room checks it can
   // list models there at the location before saving. Nothing is saved until
-  // Google Cloud agrees.
+  // Google Cloud agrees. Where the permission service offers a change on
+  // Google Cloud (`takesChanges`), a project may also name the service
+  // account its approved changes run as: optional, and reads never use it.
   import { createQuery, keepPreviousData } from "@tanstack/svelte-query";
   import { adminGcpSetupQuery } from "../../lib/queries";
 
@@ -20,6 +22,8 @@
     modelsOnly = $bindable(false),
     vertexProject = $bindable(""),
     location = $bindable("global"),
+    changeAccount = $bindable(""),
+    takesChanges = false,
     integration = "gcp",
   }: {
     mode?: "project" | "parent";
@@ -29,6 +33,10 @@
     modelsOnly?: boolean;
     vertexProject?: string;
     location?: string;
+    /** The service account a project's approved changes run as. Empty: none. */
+    changeAccount?: string;
+    /** Whether the permission service offers a change on Google Cloud. */
+    takesChanges?: boolean;
     integration?: string;
   } = $props();
 
@@ -184,6 +192,16 @@
       </label>
     {/if}
 
+    {#if takesChanges && mode === "project" && !modelsOnly}
+      <label class="field">
+        <span>Service account for changes (optional)</span>
+        <input id="integration-change_service_account" type="email" bind:value={changeAccount} autocomplete="off" spellcheck="false" placeholder="changes@my-project-1234.iam.gserviceaccount.com" pattern={"[A-Za-z0-9._+\\-]+@[A-Za-z0-9.\\-]+\\.gserviceaccount\\.com"} />
+      </label>
+      <p class="note">Approved changes run as this account. Reads never use it.</p>
+    {:else if takesChanges && mode === "parent"}
+      <p class="note">Changes: after you connect a project, Edit on its row names the service account its approved changes run as.</p>
+    {/if}
+
     <label class="check">
       <input id="integration-models" type="checkbox" bind:checked={useVertex} />
       <span>Include this project's Vertex AI models in the room</span>
@@ -247,6 +265,8 @@
   .step__title { margin: 0; font-size: 1rem; line-height: 1.5rem; color: var(--ink); }
   .step__text { margin: 0; color: var(--ink); line-height: 1.5; }
   .hint { margin: 0; color: var(--muted); font-size: 0.9rem; }
+  /* What a field is for, in ink: a person reads it before typing. */
+  .note { margin: calc(var(--space-sm) * -1) 0 0; color: var(--ink); font-size: 0.9rem; line-height: 1.45; }
   .hint--inset { padding-left: var(--space-md); }
   .fail { color: var(--fail); }
 

@@ -30,6 +30,7 @@
     checkSelfHostedModelsMutation,
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
+    setGcpChangeAccountMutation,
   } from "../../lib/queries";
   import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
@@ -52,6 +53,38 @@
   // The vendors whose write access is only asked for one change at a time: their
   // sheet offers no "read and write", and the room decides what the connection allows.
   const writeByRequest = $derived(integrations.data?.write_by_request ?? []);
+  // Whether a Google Cloud project can be asked for a change: it may then name the
+  // service account its approved changes run as, at connect and under Edit on its row.
+  const gcpChanges = $derived(integrations.data?.gcp_changes === true);
+  const takesChangeAccount = (i: AdminIntegration): boolean =>
+    gcpChanges && i.vendor === "gcp" && i.spec.kind === "account" && !i.spec.models_only && i.spec.source !== "access";
+  const changeAccount = createMutation(() => (setGcpChangeAccountMutation(queryClient)));
+  let editing = $state<AdminIntegration | null>(null);
+  let editAccount = $state("");
+  let editError = $state<string | null>(null);
+  function openEdit(row: AdminIntegration): void {
+    editing = row;
+    editAccount = row.spec.change_service_account ?? "";
+    editError = null;
+  }
+  function submitEdit(event: SubmitEvent): void {
+    event.preventDefault();
+    if (!editing) return;
+    editError = null;
+    const account = editAccount.trim();
+    changeAccount.mutate(
+      { id: editing.id, serviceAccount: account },
+      {
+        onSuccess: (row) => {
+          toast.success(`${row.name} saved`, account ? `Approved changes run as ${account}.` : "No service account for changes is named.");
+          editing = null;
+        },
+        onError: (err: unknown) => {
+          editError = errorMessage(err, "Could not save. Try again.");
+        },
+      },
+    );
+  }
   const known = $derived([...catalogFor(accessOn), ...listed]);
   const connect = createMutation(() => (connectAdminIntegrationMutation(queryClient)));
   const disconnect = createMutation(() => (disconnectAdminIntegrationMutation(queryClient)));
@@ -242,7 +275,7 @@
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
-        : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION }
+        : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION, change_service_account: "" }
         : entry.id === "azure" ? { tenant_id: "", client_id: "", parent_resource: "", subscription: "" }
         : Object.fromEntries(entry.fields.map((f) => [f.key, kept[f.key] || (f.key === "region" && region) || ""])),
     };
@@ -339,6 +372,10 @@
       } else {
         auth = "gcp_identity";
         identity.project = (form.values.project ?? "").trim();
+        // The account approved changes run as, when the admin named one. Never on a
+        // project that serves models only: it takes no changes.
+        const changes = (form.values.change_service_account ?? "").trim();
+        if (gcpChanges && changes && !(useVertex && modelsOnly)) identity.change_service_account = changes;
       }
       if (useVertex) {
         identity.models_provider = "vertex_ai";
@@ -524,6 +561,7 @@
                       {#if i.spec.groups?.length}<span class="addr">Only for agents in {i.spec.groups.join(", ")}</span>{/if}
                     {/if}
                     {#if i.spec.project}<span class="quiet addr">{i.spec.project}</span>{/if}
+                    {#if i.spec.change_service_account}<span class="addr">Changes run as {i.spec.change_service_account}</span>{/if}
                     {#if i.spec.parent_resource}<span class="quiet addr">{i.spec.parent_resource}</span>{/if}
                     {#if i.spec.subscription}<span class="quiet addr">{i.spec.subscription}</span>{/if}
                     {#if servesModelsLine(i)}<span class="addr">{servesModelsLine(i)}</span>{/if}
@@ -577,6 +615,9 @@
                   {#if roomOwn(i)}
                     <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                   {/if}
+                  {#if takesChangeAccount(i)}
+                    <button type="button" class="btn btn--quiet" aria-label={`Edit ${i.name}`} onclick={() => openEdit(i)}>Edit</button>
+                  {/if}
                   <button type="button" class="btn btn--quiet" disabled={disconnect.isPending} onclick={() => (removing = i)}>Remove</button>
                 {/if}
               </td>
@@ -593,6 +634,7 @@
                       {#if c.spec.project}<span class="quiet addr">{c.spec.project}</span>{/if}
                       {#if c.spec.subscription}<span class="quiet addr">{c.spec.subscription}</span>{/if}
                       {#if modelsLabel(c)}<span class="addr">{modelsLabel(c)}</span>{/if}
+                      {#if c.spec.change_service_account}<span class="addr">Changes run as {c.spec.change_service_account}</span>{/if}
                       {#if c.spec.ceiling?.length}<span class="quiet addr">{c.spec.ceiling.length} permission{c.spec.ceiling.length === 1 ? "" : "s"} agents may ask for</span>{/if}
                     </div>
                   </div>
@@ -605,6 +647,9 @@
                 </td>
                 <td class="quiet">{when(c.created_at)}</td>
                 <td class="panel__cell--right">
+                  {#if takesChangeAccount(c)}
+                    <button type="button" class="btn btn--quiet" aria-label={`Edit ${c.name}`} onclick={() => openEdit(c)}>Edit</button>
+                  {/if}
                   <button type="button" class="btn btn--quiet" disabled={disconnect.isPending} onclick={() => (removing = c)}>Remove</button>
                 </td>
               </tr>
@@ -711,6 +756,8 @@
         bind:modelsOnly
         bind:vertexProject={form.values.models_project}
         bind:location={form.values.models_location}
+        bind:changeAccount={form.values.change_service_account}
+        takesChanges={gcpChanges}
         integration={slug(form.name) || "gcp"}
       />
       {#if formError}<p class="page__foot fail">{formError}</p>{/if}
@@ -904,6 +951,23 @@
   {/snippet}
 </Modal>
 
+<Modal open={editing !== null} title={editing ? `Edit ${editing.name}` : ""} onclose={() => (editing = null)}>
+  <form id="change-account-form" class="form" onsubmit={submitEdit}>
+    <label class="field">
+      <span>Service account for changes (optional)</span>
+      <input id="change-account" type="email" bind:value={editAccount} autocomplete="off" spellcheck="false" placeholder="changes@my-project-1234.iam.gserviceaccount.com" pattern={"[A-Za-z0-9._+\\-]+@[A-Za-z0-9.\\-]+\\.gserviceaccount\\.com"} />
+    </label>
+    <p class="edit__note">Approved changes run as this account. Reads never use it.</p>
+    {#if editError}<p class="page__foot fail">{editError}</p>{/if}
+  </form>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (editing = null)}>Cancel</button>
+    <button type="submit" form="change-account-form" class="btn btn--primary" disabled={changeAccount.isPending}>
+      {#if changeAccount.isPending}<span class="spin spin--btn" aria-hidden="true"></span>Saving…{:else}Save{/if}
+    </button>
+  {/snippet}
+</Modal>
+
 {#if pickerFor}
   <OrgUnitPicker integrationId={pickerFor.id} name={pickerFor.name} vendor={pickerFor.vendor} onclose={() => (pickerFor = null)} />
 {/if}
@@ -953,6 +1017,8 @@
   .quiet { color: var(--muted); font-size: 0.85rem; }
   .fail { color: var(--fail); }
   .addr { display: block; font-size: 0.75rem; }
+  /* What the field is for, in ink. */
+  .edit__note { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.45; }
   .pick {
     display: flex;
     align-items: center;

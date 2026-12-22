@@ -126,6 +126,26 @@ describe("Read access is one switch for each connection", () => {
     expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
     expect(readSwitch("Datadog").disabled).toBe(true);
     expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access waiting for review");
+    // The room did not say this person may take the request back (an older permission service): nothing is offered.
+    expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
+  });
+
+  it("takes a waiting read request back with one call, and the switch is off again", async () => {
+    const waiting = readAccess("waiting", { covers: COVERS, requests: [{ id: 14, requested_by: "owner@example.com" }], can_take_back: true });
+    const { calls } = room({ vendors: [datadog(waiting)] }, {
+      on: (_, state) => {
+        state.vendors = [datadog()];
+      },
+    });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Datadog/);
+
+    expect(screen.getByText("Waiting for review")).not.toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Take back" }));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "POST", path: "/api/agents/ledger/access/requests/14/withdraw", body: {} }]));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Take back" })).toBeNull());
+    expect(screen.getByText("Off")).not.toBeNull();
+    expect(readSwitch("Datadog").disabled).toBe(false);
   });
 
   it("turns read off with one call", async () => {
@@ -301,6 +321,8 @@ describe("Write access is asked for", () => {
        `Waiting for review. Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}. 30 days. Wider than suggested: no spreadsheet named.`],
     ]);
     expect(section.getAllByRole("button", { name: "Revoke now" })).toHaveLength(2);
+    // A waiting change the room does not say this person may take back offers nothing.
+    expect(section.queryByRole("button", { name: "Take back" })).toBeNull();
     expect(section.getByRole("link", { name: "Connect your assistant" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
     // What a change opens is the service's own list, behind a click.
     expect(section.getAllByText("What it opens")).toHaveLength(2);
@@ -338,6 +360,29 @@ describe("Write access is asked for", () => {
     await screen.findByRole("region", { name: "Approved changes" });
     expect(screen.getAllByText(note)).toHaveLength(1);
     expect(screen.getAllByText("Not open in this room yet.")).toHaveLength(3);
+  });
+
+  it("takes a waiting change back with one call where the room says this person may, and labels a custom change", async () => {
+    const mine = workspace();
+    Object.assign(mine.accounts[0].pending_changes![0], { can_take_back: true, custom: true });
+    const { calls } = room({ vendors: [mine], ...HELD }, {
+      on: (_, state) => {
+        const after = workspace();
+        after.accounts[0].pending_changes = [];
+        state.vendors = [after];
+      },
+    });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+
+    const section = within(screen.getByRole("region", { name: "Approved changes" }));
+    // The label is the row's own word, beside the change it is on and nowhere else.
+    expect(section.getAllByText("Custom change")).toHaveLength(1);
+    expect(section.getByText("Custom change").closest(".changes__row")?.querySelector(".changes__said")?.textContent).toBe(WIDE.said);
+    await fireEvent.click(section.getByRole("button", { name: "Take back" }));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "POST", path: "/api/agents/ledger/access/requests/31/withdraw", body: {} }]));
+    await vi.waitFor(() => expect(lines()).toHaveLength(2));
+    expect(section.queryByRole("button", { name: "Take back" })).toBeNull();
   });
 
   it("revokes a change through the route every grant is removed by", async () => {
