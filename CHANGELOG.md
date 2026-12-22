@@ -8,6 +8,10 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **The Access page's line about a refused attempt is only for something the agent asked for.**
+  A tool gateway asks every MCP server what it offers each time an agent lists its tools. A
+  refusal the permission service wrote for such an ask, at a vendor the agent holds nothing
+  on, is no longer shown as "Last attempt failed: not granted" on that vendor's row.
 - **The bundle schema the room checks its bundles against is daedalus 0.18.0's.** It adds
   `model.cache` and the engines' `env` lists. The room writes neither, so no bundle changes.
 - **The room's MCP read tools answer with what the page's route returns.** `kobo_whoami`,

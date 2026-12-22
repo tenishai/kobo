@@ -5946,7 +5946,9 @@ def test_the_access_tab_carries_each_vendors_last_failed_lease_until_a_newer_lea
     in the last day as `{at, kind, reason}`, so the owner reads why the agent's credential
     did not resolve. Another agent's failure, one older than a day and a lease issued before
     the failure leave it standing; a lease at the vendor issued after it clears it; and the
-    service's events being away leaves every vendor without one instead of failing the tab."""
+    service's events being away leaves every vendor without one instead of failing the tab.
+    A refusal written when a gateway only listed a server's tools for the agent (a carried
+    call that names no permission) is not the agent's failure and is never shown."""
     from datetime import timedelta
 
     c, h, bab = a2a_room.client, a2a_room.headers, a2a_room.bab
@@ -5961,6 +5963,8 @@ def test_the_access_tab_carries_each_vendors_last_failed_lease_until_a_newer_lea
         {"id": 2, "at": stamp(30), "kind": "lease.refused", "actor": "asker", "detail": {**failed, "reason": "not granted"}},
         {"id": 3, "at": stamp(12), "kind": "lease.failed", "actor": "asker", "detail": failed},
         {"id": 4, "at": stamp(1), "kind": "lease.failed", "actor": "oracle", "detail": {**failed, "agent": "oracle"}},
+        {"id": 5, "at": stamp(2), "kind": "lease.refused", "actor": "asker",
+         "detail": {"agent": "asker", "integration": "aws-prod", "permissions": [], "reason": "not granted", "via": "proxy"}},
     ])
     bab._leases.append({"id": 7, "agent": "asker", "integration": "aws-prod", "permissions": ["aws_inventory_read"], "task": "before",
                         "minter": "aws", "issued_at": stamp(20), "expires_at": stamp(-40)})
