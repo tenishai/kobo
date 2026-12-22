@@ -5,9 +5,9 @@
   // small grey tag saying where it comes from (`provider_tag`: GCP, AWS,
   // Azure, Self-hosted) when the room's model gateway is on. A model whose
   // cloud is not connected, or that the gateway cannot reach, stays in the
-  // list but cannot be picked: its name in ink, the reason in grey. A list
-  // of radios rather than a select, because a select cannot say why a row
-  // is off.
+  // list but cannot be picked, and its row says why; so does a helper the
+  // agent cannot take. A list of radios rather than a select, because a
+  // select cannot say why a row is off.
   //
   // A row is the model's name and nothing graded: the room once printed
   // "Best (most expensive)", "Balanced" and "Fast (cheapest)" here. The
@@ -101,7 +101,7 @@
 <style>
   /* Drawn like the persona list beside it: hairline-divided rows, the name
      in ink, the cloud's tag as a small grey chip after it (the room's
-     metadata style) and the reason a row is off in grey on the same line. */
+     metadata style) and the reason a row is off on the same line, in ink. */
   .models {
     display: flex;
     flex-direction: column;
@@ -169,7 +169,7 @@
     color: var(--ink);
   }
   .model-row__reason {
-    color: var(--muted);
+    color: var(--ink);
     font-size: 0.8rem;
   }
 </style>
