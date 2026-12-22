@@ -2,7 +2,7 @@
 card: arch-card:kobo-provisioning
 updated: 2026-12-22
 anchor: api/kobo_api/provisioner.py sha=14440c4b7b7c4708de710db22db57cc13edf5bac
-anchor: api/kobo_api/steps.py sha=1360775dafe6c9e3db4bd7b32ae0d7f08e7caca8
+anchor: api/kobo_api/steps.py sha=3160844260a467fe72033235d75bb1d9473f4f15
 ---
 # provisioning — the Create → running-agent step engine
 
@@ -44,3 +44,4 @@ API: `run_pipeline(session_factory, agent_id, *, config, clients, steps) -> Thre
 
 2026-12-22: `_stage_skills` passes over an entry of `agent.skills` whose `source` is `vendor` the way it passes over a `local` one: a skill from a publisher the room offers (`community_skills.VendorSkill.record`) has no `team`, its files are already in the agent's repository, and the catalog does not hold it.
 2026-12-22: the born switches write the agent's helper model into the first bundle (`helper_model.born_with`, then `update_agent_yaml_helper`) where its row has one (`Agent.helper_model`: what its maker asked for, or the room's default) and the runtime the compose names is 0.17.0 or newer; a helper the first bundle could not name is cleared from the row and the agent follows the room (`Agent.helper_model_custom` False), so the pass writes one later (`_Born.record_on`, and the room-kept lane's compose does the same). A row with no helper by its maker's choice (`helper_model_custom` True, no helper) is left as it is. Every `key_models(...)` call in steps.py passes `agent.helper_model`, so a key minted at birth, at a re-wire or at a repair may call the helper too.
+2026-12-22: the born switches then write the keys for tools opened on demand (`tools_on_demand.born`, after the helper so `model.helper` copies it) where the runtime the compose names is 0.19.1 or newer, and `_Born.record_on` keeps what was written on `Agent.tools_on_demand_written` (the room-kept lane's compose does the same); a new agent reaches no service yet, so it is born with the count and its helper and gets its service lines with its first access (`gateway_lane.sync_allow`).

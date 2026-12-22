@@ -29,7 +29,15 @@ from mcp.shared.context import RequestContext
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from kobo_api import admin_store, bootstrap, helper_model, model_providers, room_models
+from kobo_api import (
+    admin_store,
+    bootstrap,
+    gateway_lane,
+    helper_model,
+    model_providers,
+    room_models,
+    tools_on_demand,
+)
 from kobo_api import audit as room_audit
 from kobo_api.bootstrap import render_org_yaml
 from kobo_api.bundle_publish import bundle_reference
@@ -7173,6 +7181,174 @@ def test_a_broken_rule_carries_its_count(tmp_path, monkeypatch):
     assert body["rules"][0]["breaks"] == 2 and body["breaks_before_a_check"] == 2
     assert body["can_report"] is True
     assert client.post("/api/agents/gate/guardrails/999/broken").status_code == 404
+
+
+# --- tools opened on demand (`kobo_api.tools_on_demand`) ------------------------
+
+METRICS_LINE = "Datadog. Monitors, dashboards, logs, metrics and traces."
+
+
+def _on_demand_room(tmp_path, *, runtime="0.19.1"):
+    """`_helper_room`, with clio allowed its own tools and one service through
+    the tool gateway, on a runtime that opens tools on demand."""
+    client, headers, session_factory, github, gateway = _helper_room(tmp_path, runtime=runtime)
+    github.files["bundle/agent.yaml"] = github.files["bundle/agent.yaml"].replace(
+        "tools: {allow: []}",
+        "tools: {provider: colleagues, allow: [colleagues.ask_colleague, memory.remember, slack.*, datadog-mcp.*]}",
+    )
+    github.files["Dockerfile"] = f"FROM {RUNTIME}:{runtime}\n"
+    return client, headers, session_factory, github, gateway
+
+
+def test_tools_on_demand_is_three_keys_in_the_bundle_and_one_switch_takes_them_out(tmp_path):
+    """Wire shape: an agent whose tools are opened on demand carries `tools.defer_over`, one
+    `tools.services` line for each service its allow list reaches through the gateway (none for
+    its own tools), and `model.helper`, the bundle's own `memory.filter_model`. A helper model
+    change writes all of it in its one commit. The switch off takes the three out in one commit
+    and leaves the memory helper; asking again pushes nothing. A `model.helper` the room did
+    not write is left alone both ways, and an agent its owner runs on another engine gets none
+    of the keys."""
+    from kobo_api.composer import validate_agent_yaml
+
+    client, headers, session_factory, github, _ = _on_demand_room(tmp_path)
+    switch = lambda on: client.put("/api/agents/clio/tools-on-demand", json={"on": on}, headers=headers)
+    shown = lambda: client.get("/api/agents/clio", headers=headers).json()["tools_on_demand"]
+
+    assert shown() == {"on": True, "off": None, "min_runtime": "0.19.1", "in_force": False}
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": HAIKU}, headers=headers)
+
+    assert github.kept == 1  # the helper and the keys, one commit, one restart
+    bundle = github.bundle
+    assert (bundle["tools"]["defer_over"], bundle["tools"]["services"]) == (10, {"datadog-mcp": METRICS_LINE})
+    assert bundle["model"]["helper"] == bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+    assert bundle["tools"]["allow"] == ["colleagues.ask_colleague", "memory.remember", "slack.*", "datadog-mcp.*"]
+    (tmp_path / "pushed").mkdir()
+    (tmp_path / "pushed" / "agent.yaml").write_text(
+        github.files["bundle/agent.yaml"].replace("transports: []", "transports: [{kind: cli}]"))
+    validate_agent_yaml(tmp_path / "pushed")
+    assert shown()["in_force"] is True
+
+    off = switch(False)
+    assert (off.status_code, off.json()) == (
+        200, {"on": False, "off": None, "min_runtime": "0.19.1", "in_force": True, "restarting": True})
+    assert not {"defer_over", "services"} & set(github.bundle["tools"]) and "helper" not in github.bundle["model"]
+    assert github.bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+    assert (switch(False).json()["restarting"], github.kept) == (False, 2)
+    with session_factory() as session:
+        assert tools_on_demand.sync(session, client.app.state.config, client.app.state.clients) == {"written": 0, "failed": 0}
+        assert [e.summary for e in session.query(AuditLog).filter_by(action="agent.tools_on_demand")] == [
+            "ops turned off tools on demand for agent clio"]
+
+    github.files["bundle/agent.yaml"] = github.files["bundle/agent.yaml"].replace("max_tokens: 8192", "max_tokens: 8192, helper: openai/by-hand")
+    assert (switch(True).json()["restarting"], github.bundle["tools"]["defer_over"]) == (True, 10)
+    assert github.bundle["model"]["helper"] == "openai/by-hand"
+    assert switch(False).json()["restarting"] is True and github.bundle["model"]["helper"] == "openai/by-hand"
+
+    github.files["gojira.yaml"] = "app: clio\nsecrets_from: [clio-models]\nenv: {DAEDALUS_ENGINE: claude-code}\n"
+    held = switch(True)
+    assert (held.json()["off"], held.json()["restarting"], "defer_over" in github.bundle["tools"]) == ("engine", False, False)
+
+
+def test_an_access_change_and_the_pass_keep_the_service_lines_in_step(tmp_path):
+    """Wire shape: an agent already running is brought in line by the room's pass with nobody
+    pressing anything, one commit, and an agent in step is not cloned again. A change of
+    access writes the allow list and the service lines in one commit, both ways, so the agent
+    restarts once. With no helper model there is no `model.helper`."""
+    client, _, session_factory, github, _ = _on_demand_room(tmp_path)
+    config, clients = client.app.state.config, client.app.state.clients
+    follow = lambda session, patterns: gateway_lane.sync_allow(
+        session, clients, agent_name="clio", patterns=patterns, lanes=gateway_lane.Lanes())
+
+    with session_factory() as session:
+        assert tools_on_demand.sync(session, config, clients) == {"written": 1, "failed": 0}
+        assert (github.kept, github.bundle["tools"]["services"], "helper" in github.bundle["model"]) == (
+            1, {"datadog-mcp": METRICS_LINE}, False)
+        clones = len([call for call in github.calls if call.startswith("clone:")])
+        assert tools_on_demand.sync(session, config, clients) == {"written": 0, "failed": 0}
+        assert len([call for call in github.calls if call.startswith("clone:")]) == clones
+        assert session.query(AuditLog).filter_by(action="agent.tools_on_demand").one().summary == (
+            "The room turned on tools on demand for agent clio")
+
+        said = follow(session, {"datadog-mcp.*", "atlassian.*"})
+        session.commit()
+        assert "now allows atlassian.*" in said and github.kept == 2
+        assert github.bundle["tools"]["services"] == {
+            "atlassian": "Atlassian. Jira issues and Confluence pages.", "datadog-mcp": METRICS_LINE}
+
+        follow(session, set())
+        session.commit()
+        tools = github.bundle["tools"]
+        assert (github.kept, tools["defer_over"], "services" in tools) == (3, 10, False)
+        assert tools["allow"] == ["colleagues.ask_colleague", "memory.remember", "slack.*"]
+        assert tools_on_demand.sync(session, config, clients) == {"written": 0, "failed": 0}
+
+
+def test_a_runtime_move_brings_tools_on_demand_and_a_move_back_takes_them_out(tmp_path):
+    """Wire shape: on a runtime older than the first that opens tools on demand the switch is
+    held and nothing is written. The commit that moves the agent onto one writes the three
+    keys with it, so it restarts once and comes back with them; a move back takes them out in
+    its own commit and leaves the memory helper."""
+    client, headers, _, github, _ = _on_demand_room(tmp_path, runtime="0.19.0")
+    client.put("/api/admin/models/helper", json={"allowed": [HAIKU], "default": HAIKU}, headers=headers)
+    move = lambda version: client.patch(
+        "/api/agents/clio/runtime", json={"runtime_image": f"{RUNTIME}:{version}"}, headers=headers)
+    shown = lambda: client.get("/api/agents/clio", headers=headers).json()["tools_on_demand"]
+
+    assert (github.kept, "defer_over" in github.bundle["tools"], "helper" in github.bundle["model"]) == (1, False, False)
+    assert shown() == {"on": True, "off": "runtime", "min_runtime": "0.19.1", "in_force": None}
+    refused = client.put("/api/agents/clio/tools-on-demand", json={"on": False}, headers=headers)
+    assert (refused.status_code, refused.json()["error"]) == (409, "Update this agent's runtime to 0.19.1 or later first.")
+
+    assert move("0.19.1").status_code == 200
+    assert (github.kept, github.files["Dockerfile"].splitlines()[0]) == (2, f"FROM {RUNTIME}:0.19.1")
+    assert github.bundle["tools"]["services"] == {"datadog-mcp": METRICS_LINE}
+    assert github.bundle["model"]["helper"] == "openai/claude-haiku-4-5"
+    assert shown()["in_force"] is True
+
+    assert move("0.19.0").status_code == 200
+    assert github.kept == 3 and not {"defer_over", "services"} & set(github.bundle["tools"])
+    assert "helper" not in github.bundle["model"] and github.bundle["memory"]["filter_model"] == "openai/claude-haiku-4-5"
+
+
+def test_a_service_line_says_what_the_room_knows_of_each_kind_of_connection(tmp_path):
+    """Wire shape: the line an agent's model and its router read for a service. A vendor
+    reached as two services has a line for each, a listed MCP vendor says its own summary, a
+    server connected by its address its name and its first tools, a handler of a vendor the
+    room has no words for, or one of several handlers of one vendor, what its own card says,
+    and a retired pattern nothing."""
+    _, _, session_factory, _, _ = _helper_room(tmp_path)
+    cards = gateway_lane.parse_cards([
+        {"name": "ledger", "card": {"description": "Invoices  and\nledger entries.", "required_scope": "ledger:read",
+                                    "labels": {"vendor": "ledger"}, "tools": [{"name": "find", "permissions": ["*"]}]}},
+        {"name": "github-write", "card": {"description": "github-write", "required_scope": "github:review",
+                                          "labels": {"vendor": "github"}, "tools": [{"name": "comment", "permissions": ["*"]}]}},
+        {"name": "fastly", "card": {"description": "Fastly through the room's permissions.", "required_scope": "fastly:read",
+                                    "labels": {"vendor": "fastly"}, "tools": [{"name": "read", "permissions": ["*"]}]}},
+        *({"name": name, "card": {"description": said, "required_scope": "gcp:read", "labels": {"vendor": "gcp"},
+                                  "tools": [{"name": "read", "permissions": ["*"]}]}}
+          for name, said in (("gcp-logs", "Log entries of a project."), ("gcp-compute", "Virtual machines and disks."))),
+    ])
+    with session_factory() as session:
+        for row_id, name, spec in (
+            ("notion", "Notion", {"catalog": "notion"}),
+            ("billing", "Billing tools", {"tools": {"read": ["list_invoices", "get_invoice"], "write": ["refund"]}}),
+        ):
+            admin_store.put_integration(session, vendor="mcp", name=name, base_access="read", spec=spec,
+                                        credential_ref=None, actor="ops@example.com", integration_id=row_id)
+        lanes = gateway_lane.Lanes(cards=cards, known=True,
+                                   servers=gateway_lane.server_parts("notion") | gateway_lane.server_parts("billing"))
+        lines = tools_on_demand.lines(session, lanes)
+
+    assert lines["github-mcp"] == "GitHub, reading. Code, issues, pull requests and workflow runs."
+    assert lines["github-mcp-write"].startswith("GitHub, changes.") and lines["github-write"].startswith("GitHub, signed writes.")
+    assert lines["notion-mcp"] == "Notion. Pages, databases and comments."
+    assert lines["billing-mcp"] == (
+        "Billing tools. An MCP server this room connects to, with tools such as list_invoices, get_invoice, refund.")
+    assert lines["ledger"] == "Invoices and ledger entries."
+    assert lines["fastly"] == "Fastly. Services, TLS, traffic and purges by surrogate key."
+    assert (lines["gcp-logs"], lines["gcp-compute"]) == ("Log entries of a project.", "Virtual machines and disks.")
+    assert lines["amplitude-eu-mcp"] == "Amplitude. Product analytics: charts, dashboards and queries. The EU data region."
+    assert "github" not in lines and all("\n" not in line and len(line) <= 200 for line in lines.values())
 
 
 # --- portraits (2026-11-20) ---

@@ -658,7 +658,7 @@ def commit_gateway_model(
     agent_name: str, config: Config, gateway_model: str,
     kubectl=None, issued: Mapping[str, Mapping[str, str]] | None = None,
     context: tuple[tuple[int, int] | None] | None = None,
-    helper: str | None = None,
+    helper: str | None = None, on_demand: Callable[[Path], object] | None = None,
 ) -> str:
     """Change model with the gateway on, for a composed agent: one commit
     that rewrites `bundle/agent.yaml`'s model stanza to the gateway block,
@@ -674,6 +674,9 @@ def commit_gateway_model(
     as its bundle names it (`kobo_api.helper_model.bundle_id`), for an agent
     that has one: the same commit writes it again, so an agent that moves
     onto the gateway with this change keeps a helper its new key can call.
+    `on_demand` is called with the bundle after that, in the same commit
+    (`kobo_api.tools_on_demand.Rider`): the model stanza was written anew, so
+    the helper that opens the agent's services is named in it again.
     Returns how it went: `committed` or `unchanged`. Raises `ClientError` on
     any refusal."""
     with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
@@ -686,6 +689,8 @@ def commit_gateway_model(
             changed = update_agent_yaml_context(workdir / "bundle", limits=context[0]) or changed
         if helper is not None:
             changed = update_agent_yaml_helper(workdir / "bundle", model=helper) or changed
+        if on_demand is not None:
+            changed = bool(on_demand(workdir / "bundle")) or changed
         gojira_yaml = workdir / "gojira.yaml"
         if gojira_yaml.exists():
             data = yaml.safe_load(gojira_yaml.read_text()) or {}

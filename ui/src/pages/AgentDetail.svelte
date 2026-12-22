@@ -1100,6 +1100,7 @@
               canUpdateRuntime={data.destroy_visible}
               colleagueMode={data.colleague_mode}
               memory={data.memory}
+              toolsOnDemand={data.tools_on_demand}
               pendingLearnings={data.pending_learnings}
               canDecideLearnings={data.can_decide_learnings}
               capability={data.capability}

@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     false,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -377,6 +378,17 @@ class Agent(Base):
     helper_model_custom: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=false()
     )
+    # Tools opened on demand (`kobo_api.tools_on_demand`): the switch on the
+    # agent's Harness tab. On for every agent until its owner turns it off;
+    # the room writes the runtime's keys for it only where the agent's
+    # runtime reads them. `tools_on_demand_written` is what the room last
+    # wrote into the agent's bundle, as JSON: the count, the service lines
+    # and the `model.helper` it put there, which is how it knows that one as
+    # its own. NULL is nothing written.
+    tools_on_demand: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    tools_on_demand_written: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     steps: Mapped[list[AgentStep]] = relationship(
         back_populates="agent", order_by="AgentStep.id"

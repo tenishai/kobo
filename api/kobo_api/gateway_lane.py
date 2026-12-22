@@ -37,7 +37,10 @@ grants in the permission service and writes it live through the gateway's
 admin plane, leaving whatever else the grant carries (scopes and handlers the
 room did not put there) alone, and brings the agent's own bundle allow list
 in step both ways: a pattern the agent now earns is added, one it no longer
-earns is withdrawn (one commit, one restart). Best effort: it never raises,
+earns is withdrawn (one commit, one restart). For an agent whose tools are
+opened on demand the same commit names the services the new list reaches
+(`tools.services`, `kobo_api.tools_on_demand.Rider`), so access and its
+service lines never restart an agent twice. Best effort: it never raises,
 it answers one sentence for the audit row.
 
 What counts as the room's to withdraw is everything a lane names now, every
@@ -388,12 +391,14 @@ class CardTool(NamedTuple):
 class HandlerCard(NamedTuple):
     """A handler a permission can open: its name on the gateway (what a grant's
     `allowed_handlers` and the tool names use), the vendor whose permissions open
-    it, whether only an agent that runs its own code may hold it, and its tools."""
+    it, whether only an agent that runs its own code may hold it, and its tools.
+    `description` is what the card says the handler is, "" where it says nothing."""
 
     name: str
     vendor: str
     own_code: bool
     tools: tuple[CardTool, ...]
+    description: str = ""
 
     def opened_by(self, permission: str) -> list[CardTool]:
         return [t for t in self.tools if permission in t.permissions or ANY_PERMISSION in t.permissions]
@@ -433,7 +438,9 @@ def parse_cards(raw: Any) -> tuple[HandlerCard, ...]:
             risk = t.get("risk") if isinstance(t.get("risk"), str) and t.get("risk") in RISKS else None
             tools.append(CardTool(t["name"], scope, frozenset(permissions), risk))
         if tools:
-            out.append(HandlerCard(name, vendor, audience == OWN_CODE, tuple(tools)))
+            said = card.get("description")
+            out.append(HandlerCard(name, vendor, audience == OWN_CODE, tuple(tools),
+                                   " ".join(said.split()) if isinstance(said, str) else ""))
     return tuple(sorted(out, key=lambda c: c.name))
 
 
@@ -994,9 +1001,11 @@ def sync_allow(session: Session, clients, *, agent_name: str, patterns: set[str]
     """Make the agent's own bundle admit exactly the managed patterns in
     `patterns` (one commit, one restart): the ones it lacks are added, the
     managed ones it carries and no longer earns are withdrawn; entries the
-    room never put there stay. Returns a clause for the sentence: "" when
-    nothing had to change or the agent is not the room's own, else what was
-    pushed or why it could not be."""
+    room never put there stay. The same commit carries the service lines of
+    an agent whose tools are opened on demand (`tools_on_demand.Rider`),
+    read off the list as this leaves it. Returns a clause for the sentence:
+    "" when nothing had to change or the agent is not the room's own, else
+    what was pushed or why it could not be."""
     agent = session.query(Agent).filter_by(name=agent_name).one_or_none()
     github = getattr(clients, "github", None) if clients is not None else None
     if agent is None or not owns_repo(agent) or not agent.repo_full_name or github is None:
@@ -1006,6 +1015,12 @@ def sync_allow(session: Session, clients, *, agent_name: str, patterns: set[str]
     wanted = sorted(patterns & lanes.managed_allow)
     withdraw = sorted(lanes.managed_allow - patterns)
     repo = agent.repo_full_name
+    # The services the list reaches are named in the same commit, so an agent
+    # whose tools are opened on demand restarts once for both. Imported here,
+    # not at module top, to keep this module import-light.
+    from . import tools_on_demand
+
+    services = tools_on_demand.rider(session, clients, agent, lanes=lanes)
     try:
         with repo_write_lock(repo), tempfile.TemporaryDirectory(prefix="kobo-allow-") as tmp:
             workdir = Path(tmp) / "repo"
@@ -1014,12 +1029,18 @@ def sync_allow(session: Session, clients, *, agent_name: str, patterns: set[str]
             withdraw = sorted(set(withdraw) | {p for p in before if p.startswith(RETIRED_PREFIXES) and p not in patterns})
             if not update_agent_yaml_allow(workdir / "bundle", entries=wanted, remove=withdraw):
                 return ""
+            if services is not None:
+                services(workdir / "bundle")
             added = [p for p in wanted if p not in before]
             gone = [p for p in withdraw if p in before]
             delivery.push(github, workdir, _commit_message(added, gone, lanes))
     except (ClientError, OSError) as exc:
         log.warning("allow list for %s could not be updated: %s", agent_name, exc)
         return f"{ALLOW_FAILED}: {exc}"
+    if services is not None:
+        # On the caller's session, for the caller to commit. One that does not
+        # costs the nightly pass a clone and no restart (`tools_on_demand.sync`).
+        services.keep(agent)
     said = []
     if added:
         said.append(f"now allows {', '.join(added)}")
@@ -1208,6 +1229,7 @@ def _heal_ready_agents(app) -> list[str]:
             with app.state.session_factory() as session:
                 said = sync_allow(session, clients, agent_name=name, patterns=desired_allow(lanes_of(held, lanes)),
                                   lanes=lanes)
+                session.commit()  # what the same commit wrote for tools on demand, kept on the agent's row
         except ClientError as exc:
             log.warning("allow list for %s could not be brought in step: %s", name, exc)
             continue
