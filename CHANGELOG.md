@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.132] - 2026-12-22
+
 Needs the permission service at 0.4.54 or later for write access requested this way. In
 front of an older one the room works as before and offers no such change.
 
