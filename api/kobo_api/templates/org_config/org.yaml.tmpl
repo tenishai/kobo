@@ -120,12 +120,15 @@ liminal_admin_url: __KOBO_LIMINAL_ADMIN_URL__
 # gateway: the MCP address agents call, the namespace the room keeps its own
 # route, backend and policies in, and the Gateway they attach to, as
 # <namespace>/<name>. The listener and host name are optional and keep the
-# room's route to one of each. All empty: no such gateway.
+# room's route to one of each. All empty: no such gateway. The last is where
+# an admin opens the gateway's own UI, when the deployment gives it an https
+# address behind a sign-in; the room only links to it from Admin > Services.
 agentgateway_url: __KOBO_AGENTGATEWAY_URL__
 agentgateway_namespace: __KOBO_AGENTGATEWAY_NAMESPACE__
 agentgateway_gateway: __KOBO_AGENTGATEWAY_GATEWAY__
 agentgateway_listener: __KOBO_AGENTGATEWAY_LISTENER__
 agentgateway_hostname: __KOBO_AGENTGATEWAY_HOSTNAME__
+agentgateway_ui_url: __KOBO_AGENTGATEWAY_UI_URL__
 
 # Base URL of the switchboard (cabal) service this room registers agents
 # with and (once wired) relays chat through, and the template for an

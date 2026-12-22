@@ -70,6 +70,7 @@ ORG_KEYS = frozenset(
         "agentgateway_gateway",
         "agentgateway_listener",
         "agentgateway_hostname",
+        "agentgateway_ui_url",
         "bab_url",
         "bab_service_account",
         "agents_group",

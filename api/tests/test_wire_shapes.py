@@ -5528,6 +5528,7 @@ def test_render_org_yaml_golden_with_computed_defaults():
         "agentgateway_gateway": "",
         "agentgateway_listener": "",
         "agentgateway_hostname": "",
+        "agentgateway_ui_url": "",
         "cabal_url": None,
         "agent_endpoint_template": None,
         "groups": [],
@@ -6745,6 +6746,20 @@ def _portrait_room(path, *, image, avatar_png=None):
     client = _make_client__api_avatars(factory, config, github=github, image=image)
     _seed_agent__api_avatars(factory, config, avatar_png=avatar_png)
     return client, github
+
+
+def test_the_tool_gateway_row_links_to_the_gateways_own_ui_only_at_an_https_address(tmp_path):
+    from kobo_api import admin_addons
+
+    def row(**settings) -> dict:
+        config = Config(workdir=tmp_path / "work", agentgateway_url="http://gateway/mcp", **settings)
+        return next(c for c in admin_addons.addon_cards(config, None) if c["id"] == "tool-gateway")
+
+    assert row()["url"] is None
+    assert row(agentgateway_ui_url="https://gateway-ui.example.com/ui/")["url"] == "https://gateway-ui.example.com/ui/"
+    # A link is offered only where the deployment put the page behind a sign-in.
+    assert row(agentgateway_ui_url="http://gateway.internal:15000/ui/")["url"] is None
+    assert "agentgateway_ui_url" in row()["keys"]
 
 
 def test_a_portrait_is_kept_by_its_version_and_checked_otherwise(tmp_path):
