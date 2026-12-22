@@ -25,7 +25,10 @@ Who decides what:
 
 A value is written into the agent's bundle and the agent restarts once with
 it. Only an agent whose bundle the room writes, built on a runtime at or
-past `MIN_RUNTIME`, has one.
+past `MIN_RUNTIME`, has one. The helper is also the model that opens the
+services of an agent whose tools are opened on demand: every commit that
+writes `memory.filter_model` here names it as `model.helper` too
+(`kobo_api.tools_on_demand.Rider`, a copy of the same value).
 
 The runtime calls the helper the way it calls the agent's own model, so how
 the room writes one goes by the agent and not by the room (`_calls_directly`,
@@ -69,6 +72,7 @@ from __future__ import annotations
 import logging
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -452,6 +456,7 @@ def _through_gateway(bundle_dir: Path) -> bool | None:
 
 def commit_helper(
     github: GitHubClient, repo: str, model: str | None, *, label: str | None = None, direct: bool | None = None,
+    on_demand: Callable[[Path], Any] | None = None,
 ) -> bool:
     """Clone `repo`, name the helper model in its bundle or take it out,
     commit and push. Returns whether anything was pushed (the agent restarts
@@ -460,14 +465,18 @@ def commit_helper(
     model when it chose the form of `model` (`_calls_directly`): the bundle
     is in hand here, so a bundle that says otherwise raises `Refused` and
     nothing is written, where the helper would have been named in a form the
-    agent cannot call. Raises `ClientError` on any GitHub, agent.yaml or
-    delivery failure."""
+    agent cannot call. `on_demand` is called with the bundle after the
+    helper is written, in the same commit: the helper is also the model that
+    opens an agent's services (`kobo_api.tools_on_demand.Rider`). Raises
+    `ClientError` on any GitHub, agent.yaml or delivery failure."""
     with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         if model is not None and direct is not None and _through_gateway(workdir / "bundle") is direct:
             raise Refused(UNSURE)
         update_agent_yaml_helper(workdir / "bundle", model=model)
+        if on_demand is not None:
+            on_demand(workdir / "bundle")
         return delivery.push(
             github, workdir,
             f"kobo: helper model is now {label or model}" if model else "kobo: no helper model, it uses its own model",
@@ -484,8 +493,16 @@ def _write(
     the bundle; straight to a provider the catalogue id, and no key.
     Answers whether anything was pushed and what was written. Raises
     `Refused` or `ClientError` with nothing written."""
+    # The helper is also the model that opens the agent's services, so the
+    # same commit names it there (imported here: that module imports this one).
+    from kobo_api import tools_on_demand
+
+    on_demand = tools_on_demand.rider(session, clients, agent)
     if model_id is None:
-        return commit_helper(clients.github, agent.repo_full_name, None), None
+        pushed = commit_helper(clients.github, agent.repo_full_name, None, on_demand=on_demand)
+        if on_demand is not None:
+            on_demand.keep(agent)
+        return pushed, None
     if direct is None:
         raise Refused(NO_GATEWAY)
     known = room_models.all_entries(session)
@@ -494,7 +511,10 @@ def _write(
         allow_on_key(clients, agent, gateway_model_for(known, model_id))
     pushed = commit_helper(
         clients.github, agent.repo_full_name, written, label=label, direct=direct if gateway_on(config) else None,
+        on_demand=on_demand,
     )
+    if on_demand is not None:
+        on_demand.keep(agent)
     return pushed, written
 
 

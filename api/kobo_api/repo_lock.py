@@ -49,7 +49,8 @@ returns, as before.
 
 Taken by every lane of the room that writes to an agent's repository
 after it is made: the skills, tooling, intake, guardrails, persona, memory,
-question-tool, helper-model, context, Slack and gateway writers, a runtime
+question-tool, helper-model, tools-on-demand, context, Slack and gateway
+writers, a runtime
 move (`kobo_api.runtime.commit_runtime_image`), a model change
 (`kobo_api.model_providers.commit_gateway_model`), the environment, secret
 and model edits of gojira.yaml (`kobo_api.agent_env.edit_gojira_yaml`), the

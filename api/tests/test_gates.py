@@ -432,6 +432,10 @@ def _set_memory(client, headers):
     return client.put(f"/api/agents/{AGENT_NAME}/memory", json={"on": True}, headers=headers)
 
 
+def _set_tools_on_demand(client, headers):
+    return client.put(f"/api/agents/{AGENT_NAME}/tools-on-demand", json={"on": False}, headers=headers)
+
+
 def _delete_knowledge(client, headers):
     return client.delete(f"/api/agents/{AGENT_NAME}/knowledge/gotchas.md", headers=headers)
 
@@ -537,6 +541,7 @@ SMOKE_ROUTES = [
     ("colleague-mode", _set_colleague_mode),
     ("slack-reading", _set_slack_reading),
     ("memory", _set_memory),
+    ("tools-on-demand", _set_tools_on_demand),
     ("knowledge-delete", _delete_knowledge),
     ("retry", _retry),
     ("directory-sync", _sync_directory),
@@ -822,6 +827,7 @@ READY_GATED_ROUTES = [
     ("PUT", f"/api/agents/{AGENT_NAME}/colleague-mode", {"json": {"mode": "roster-only"}}),
     ("PUT", f"/api/agents/{AGENT_NAME}/slack/reading", {"json": {"on": True}}),
     ("PUT", f"/api/agents/{AGENT_NAME}/memory", {"json": {"on": True}}),
+    ("PUT", f"/api/agents/{AGENT_NAME}/tools-on-demand", {"json": {"on": False}}),
     ("PATCH", f"/api/agents/{AGENT_NAME}/metadata", {"json": {"purpose_tags": ["billing"]}}),
     ("POST", f"/api/agents/{AGENT_NAME}/metadata/regenerate", {}),
     ("POST", f"/api/agents/{AGENT_NAME}/directory/sync", {}),
@@ -1116,6 +1122,7 @@ GUARDED_ROUTES = [
     ("PUT", f"/api/agents/{AGENT_NAME}/colleague-mode", {"json": {"mode": "roster-only"}}),
     ("PUT", f"/api/agents/{AGENT_NAME}/slack/reading", {"json": {"on": True}}),
     ("PUT", f"/api/agents/{AGENT_NAME}/memory", {"json": {"on": True}}),
+    ("PUT", f"/api/agents/{AGENT_NAME}/tools-on-demand", {"json": {"on": False}}),
     # Making a Slack app is not here since issue #484: for a connected agent it
     # proposes a pull request (tests/test_wire_shapes.py), never a push.
     ("POST", f"/api/agents/{AGENT_NAME}/slack/move", {}),

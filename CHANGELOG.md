@@ -8,6 +8,38 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **Tools on demand.** An agent with access to several services is allowed dozens of
+  tools, and it sent its model the description of every one with every request. With
+  agent runtime 0.19.1 the room turns on the runtime's tools opened on demand: the agent
+  sends its own tools and a short list of its services, and a service's tools only once
+  a task needs them. What an agent may call does not change. On a deployed agent with
+  about 70 tools, a request that needs none went from about 76,000 input tokens to about
+  7,000.
+  - One switch on the Harness tab, **Tools on demand**, under **Auto compact**. It is on
+    for every agent, the ones already there included. On a runtime older than 0.19.1 it
+    is held at off and says to update the runtime first. The agent's owner or a room
+    admin changes it, and a change restarts the agent once.
+  - The room writes three keys into the agent's bundle: `tools.defer_over` (10),
+    `tools.services` (one line for each service the agent's allow list reaches through
+    the tool gateway, saying what the service is for) and `model.helper` (the agent's
+    helper model, which opens the services a message needs before the first model
+    call). An agent with no helper model gets the first two and opens services itself.
+    Off, or on an older runtime, none of the three is in the bundle; a `model.helper`
+    the room did not write is left alone.
+  - Nobody presses anything. An agent already on runtime 0.19.1 is brought in line when
+    the room's worker starts and every night after. An agent moved onto 0.19.1 comes
+    back from that move with the keys. A change of access writes the allow list and the
+    service lines in one commit, a helper model change names the helper in both places
+    in one commit, and so does a model change, so each restarts the agent once.
+  - `PUT /api/agents/{name}/tools-on-demand`, and `kobo_set_tools_on_demand` with it.
+    `GET /api/agents/{name}`, and `kobo_get_agent` with it, carries `tools_on_demand`:
+    `on`, `off` (what holds it: `runtime`, `engine` or `own_code`), `min_runtime` and
+    `in_force`.
+  - An agent whose owner set another engine for it (`DAEDALUS_ENGINE`) gets none of the
+    keys: only the runtime's own engine reads them.
+  - `tools/list` is 19,022 characters, from 18,863.
+  - Database: a migration adds `agents.tools_on_demand` and
+    `agents.tools_on_demand_written`.
 - **An approved change on GitHub, Jira or a connected MCP server reaches its tools.** With
   the permission service's release after 0.4.54, a change there is held on the vendor's
   own MCP server: the service carries each call and holds its tool and its arguments to

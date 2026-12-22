@@ -71,6 +71,7 @@ from kobo_api import (
     skill_publishers,
     slack_relay,
     spend_limits,
+    tools_on_demand,
 )
 from kobo_api.admin_addons import ServiceVersions, addon_cards, room_version
 from kobo_api.agent_env import (
@@ -1148,6 +1149,12 @@ class SlackReadingRequest(BaseModel):
 
 class AgentMemoryRequest(BaseModel):
     """PUT .../memory body: whether the agent keeps memory in conversation."""
+
+    on: bool
+
+
+class ToolsOnDemandRequest(BaseModel):
+    """PUT .../tools-on-demand body: whether the agent's tools are opened on demand."""
 
     on: bool
 
@@ -4229,6 +4236,11 @@ def _move_every_agent(app: FastAPI, actor: str) -> None:
                 # An agent that follows the room takes the room's helper
                 # model in the same commit, where its new runtime has one.
                 helper_for=lambda agent: helper_model.rides_a_move(session, cfg, clients, agent, cfg.runtime_image),
+                # And comes back with its tools opened on demand, where its
+                # new runtime reads the keys (`kobo_api.tools_on_demand`).
+                on_demand_for=lambda agent: tools_on_demand.rider(
+                    session, clients, agent, runtime_image=cfg.runtime_image,
+                ),
             )
             moved, failed = out["moved"], out["failed"]
             audit.record(
@@ -9772,6 +9784,10 @@ def create_app(
                     "needs_runtime": MEMORY_MIN_RUNTIME_LABEL,
                     "with_update": not keeps_memory and takes_memory_by_default(agent, cfg.runtime_image),
                 },
+                # Tools opened on demand (`kobo_api.tools_on_demand`): the
+                # switch, why it is held whatever it says (`off`), and
+                # whether the agent's files carry what it says (`in_force`).
+                "tools_on_demand": tools_on_demand.agent_view(agent),
                 # Nothing waits on a person where memory is on: the queue is
                 # the nightly pass's, and that pass leaves such an agent out.
                 "pending_learnings": 0 if keeps_memory else session.query(AgentLearning)
@@ -14886,6 +14902,7 @@ def create_app(
             ok, refusal = model_providers.availability_in(view, model_id)
             if not ok:
                 return JSONResponse({"error": refusal}, status_code=409)
+            on_demand = tools_on_demand.rider(session, clients, agent)
             try:
                 known = room_models.all_entries(session)
                 plan = context_use.plan_for(
@@ -14912,9 +14929,14 @@ def create_app(
                     gateway_model=model_providers.gateway_model_for(known, model_id),
                     kubectl=clients.kubectl, issued=issued, context=bounds,
                     helper=helper_model.bundle_id(cfg, known, agent.helper_model) if agent.helper_model else None,
+                    # The model stanza is written anew, so the helper that
+                    # opens the agent's services is named in it again.
+                    on_demand=on_demand,
                 )
             except ClientError as exc:
                 return _lane_failed("model change", agent, exc, AGENT_FILES_UNREACHABLE)
+            if on_demand is not None:
+                on_demand.keep(agent)
             result = SimpleNamespace(how=how)
         else:
             choice = next((m for m in cfg.models if m.id == model_id), None)
@@ -15080,6 +15102,63 @@ def create_app(
         return JSONResponse(
             {**helper_model.agent_view(session, cfg, app.state.clients, agent), "restarting": restarting}
         )
+
+    @app.put("/api/agents/{name}/tools-on-demand")
+    @offered(
+        "kobo_set_tools_on_demand",
+        "Turn an agent's tools on demand on or off.",
+        area="agents",
+        gate=Gate.MANAGER,
+        guide="the-harness",
+        refusal=Refusal.AFTER_VISIBILITY,
+        idempotent=True,
+        description="""
+        Turn `agent`'s **Tools on demand** on or off, the switch on its
+        Harness tab. On, the agent is sent a service's tools only when a
+        task needs them, so its requests are much smaller; what it may call
+        does not change. Off, every tool it is allowed is sent with every
+        request. It is on for every agent until someone turns it off.
+        `kobo_get_agent` shows where it stands (`tools_on_demand`). The
+        agent restarts once to take a change (`restarting`). `agent` must be
+        READY, built by the room, and on a runtime at or past
+        `min_runtime`: on an older one the switch is held until the runtime
+        is updated, and the agent comes back from that update with it on.
+        Answers `tools_on_demand` as `kobo_get_agent` gives it, with
+        `restarting`.
+        """,
+    )
+    def set_agent_tools_on_demand(
+        name: str, payload: ToolsOnDemandRequest, request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Whether this agent's tools are opened on demand
+        (`kobo_api.tools_on_demand`): the runtime's three keys in its bundle,
+        written or taken out in one commit, so the agent restarts once. Same
+        gates as its neighbours on the Harness tab: owner or operator, READY,
+        an agent whose files the room writes. Refused on a runtime older
+        than the first the room writes the keys for, where the page holds
+        the switch."""
+        agent = _ready_agent_or_error(
+            session, request, name, not_ready_message="agent is not ready for this change yet"
+        )
+        if isinstance(agent, JSONResponse):
+            return agent
+        gate = _owner_or_operator_or_403(agent, request)
+        if gate is not None:
+            return gate
+        blocked = _room_edits_this_agent_or_409(agent) or _settings_in_contract_or_409(agent)
+        if blocked is not None:
+            return blocked
+        try:
+            restarting = tools_on_demand.set_agent(session, app.state.clients, agent, payload.on, request=request)
+        except tools_on_demand.Refused as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        except ClientError as exc:
+            session.rollback()
+            return _lane_failed("tools on demand change", agent, exc, AGENT_FILES_UNREACHABLE)
+        session.commit()
+        return JSONResponse({**tools_on_demand.agent_view(agent), "restarting": restarting})
 
     @app.post("/api/agents/{name}/restart")
     def restart_agent(
@@ -15249,6 +15328,10 @@ def create_app(
                 # An agent that follows the room takes the room's helper
                 # model in the same commit, where its new runtime has one.
                 helper=helper_model.rides_a_move(session, cfg, app.state.clients, agent, runtime_image),
+                # The same commit writes the keys for tools opened on demand
+                # on a runtime that reads them, and takes them out on one
+                # that does not (`kobo_api.tools_on_demand`).
+                on_demand=tools_on_demand.rider(session, app.state.clients, agent, runtime_image=runtime_image),
             )
         except ClientError as exc:
             log.warning("runtime image commit failed for %s: %s", name, exc)

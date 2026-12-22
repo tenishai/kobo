@@ -681,6 +681,7 @@ def run_nightly(app) -> None:
             _adopt_gateway(session, app.state.config, app.state.clients)
             _sync_context(session, app.state.config, app.state.clients)
             _sync_helpers(session, app.state.config, app.state.clients)
+            _sync_tools_on_demand(session, app.state.config, app.state.clients)
             _sweep(session, app.state.config, app.state.clients, now)
             _directory_sweep(session, app.state.config, app.state.clients)
             _audit_prune(session, app.state.config)
@@ -758,6 +759,26 @@ def _sync_helpers(session, config, clients) -> None:
             "helper model: written for %d agent(s), %d waiting, %d failed",
             out["written"], out["waiting"], out["failed"],
         )
+
+
+def _sync_tools_on_demand(session, config, clients) -> None:
+    """Every agent's bundle carries the keys for tools opened on demand
+    that its switch, its runtime, its access and its helper model come to
+    (`kobo_api.tools_on_demand.sync`). After the helper pass, whose commit
+    already carries them for the agents it writes. Fail-soft like the
+    passes around it; deferred import for the same reason."""
+    from kobo_api import tools_on_demand
+
+    if getattr(clients, "github", None) is None:
+        return
+    try:
+        out = tools_on_demand.sync(session, config, clients)
+    except Exception as exc:  # noqa: BLE001
+        session.rollback()
+        log.warning("tools on demand: nightly pass skipped: %s", exc)
+        return
+    if any(out.values()):
+        log.warning("tools on demand: written for %d agent(s), %d failed", out["written"], out["failed"])
 
 
 def _adopt_ask(session, clients) -> None:
