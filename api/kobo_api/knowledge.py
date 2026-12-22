@@ -24,6 +24,7 @@ from pathlib import Path
 
 from kobo_api import delivery
 from kobo_api.clients import ClientError, GitHubClient, KubectlClient, image_tag
+from kobo_api.repo_lock import repo_write_lock
 
 # 1-40 chars: a lowercase letter, then lowercase/digit/hyphen, ".md" — no path
 # separators, no leading dot/digit/hyphen, nothing that could escape
@@ -116,7 +117,7 @@ def save_knowledge_file(
     """
     _validate_filename(filename)
     _validate_content(content)
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         knowledge_dir = workdir / "bundle" / "knowledge"
@@ -148,7 +149,7 @@ def delete_knowledge_file(
     delete itself IS the delivery) unaffected.
     """
     _validate_filename(filename)
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         target = workdir / "bundle" / "knowledge" / filename

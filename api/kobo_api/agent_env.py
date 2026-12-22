@@ -52,6 +52,7 @@ from kobo_api.clients import (
     GitHubClient,
     GojiraClient,
 )
+from kobo_api.repo_lock import repo_write_lock
 
 log = logging.getLogger(__name__)
 
@@ -847,7 +848,7 @@ def edit_gojira_yaml(
     Raises `ClientError` for anything the repository or the platform
     refuses; no secret value passes through here at all.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
 

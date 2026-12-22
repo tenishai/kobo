@@ -23,6 +23,7 @@ from pathlib import Path
 from kobo_api import delivery
 from kobo_api.clients import GitHubClient
 from kobo_api.composer import update_agent_yaml_colleague_mode
+from kobo_api.repo_lock import repo_write_lock
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ def commit_colleague_mode(
     the agent's current roster, or None to remove it (`none` mode).
     Raises `ClientError` on any GitHub or agent.yaml failure.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         bundle = workdir / "bundle"

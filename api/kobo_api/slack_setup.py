@@ -789,49 +789,53 @@ def wire_slack_values(
 
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
-        github.clone(repo, workdir)
+        # One writer at a time on this repository, from the clone to the push. The
+        # wait for the deploy platform below is outside it: it takes minutes and
+        # writes nothing here.
+        with repo_write_lock(repo):
+            github.clone(repo, workdir)
 
-        agent_yaml_path = workdir / "bundle" / "agent.yaml"
-        if not agent_yaml_path.exists():
-            # A repository without the bundle is not one the room composed;
-            # say so as a ClientError (the routes' 502) rather than crash.
-            raise ClientError(f"{repo} has no bundle/agent.yaml to wire Slack into")
-        _update_agent_yaml_transports(agent_yaml_path, channels, every_channel=every_channel)
-        if allow_tools:
-            try:
-                update_agent_yaml_allow(workdir / "bundle", entries=[SLACK_TOOLS_ALLOW])
-            except ClientError as exc:
-                # No tools section to open them in: the wiring still lands.
-                log.info("%s: the Slack tools were not opened: %s", name, exc)
-        gojira_yaml_path = workdir / "gojira.yaml"
-        contract_before = gojira_yaml_path.read_text() if gojira_yaml_path.exists() else ""
-        _update_gojira_secrets_from(gojira_yaml_path, name)
-        if edit_gojira is not None:
-            data = yaml.safe_load(gojira_yaml_path.read_text()) or {}
-            if edit_gojira(data):
-                gojira_yaml_path.write_text(yaml.safe_dump(data, sort_keys=False))
-        contract_changed = (gojira_yaml_path.read_text() if gojira_yaml_path.exists() else "") != contract_before
-        previous = None
-        note = ""
-        pin = delivery.save_pin(runtime_image)
-        if pin is not None:
-            previous = update_dockerfile_runtime_image(workdir / "Dockerfile", pin)
-            note = repin_commit_note(repo, previous, pin)
-        by_restart = delivery.configured() and not contract_changed
+            agent_yaml_path = workdir / "bundle" / "agent.yaml"
+            if not agent_yaml_path.exists():
+                # A repository without the bundle is not one the room composed;
+                # say so as a ClientError (the routes' 502) rather than crash.
+                raise ClientError(f"{repo} has no bundle/agent.yaml to wire Slack into")
+            _update_agent_yaml_transports(agent_yaml_path, channels, every_channel=every_channel)
+            if allow_tools:
+                try:
+                    update_agent_yaml_allow(workdir / "bundle", entries=[SLACK_TOOLS_ALLOW])
+                except ClientError as exc:
+                    # No tools section to open them in: the wiring still lands.
+                    log.info("%s: the Slack tools were not opened: %s", name, exc)
+            gojira_yaml_path = workdir / "gojira.yaml"
+            contract_before = gojira_yaml_path.read_text() if gojira_yaml_path.exists() else ""
+            _update_gojira_secrets_from(gojira_yaml_path, name)
+            if edit_gojira is not None:
+                data = yaml.safe_load(gojira_yaml_path.read_text()) or {}
+                if edit_gojira(data):
+                    gojira_yaml_path.write_text(yaml.safe_dump(data, sort_keys=False))
+            contract_changed = (gojira_yaml_path.read_text() if gojira_yaml_path.exists() else "") != contract_before
+            previous = None
+            note = ""
+            pin = delivery.save_pin(runtime_image)
+            if pin is not None:
+                previous = update_dockerfile_runtime_image(workdir / "Dockerfile", pin)
+                note = repin_commit_note(repo, previous, pin)
+            by_restart = delivery.configured() and not contract_changed
 
-        if by_restart:
-            # The Secret is written and the transport is in the bundle (born dormant): a
-            # restart delivers it, no build and no reprovision. Through the platform the
-            # values land at its next re-read, so the restart waits for them, off this
-            # request; a direct write is there already and the restart follows at once.
-            pushed = delivery.push(github, workdir, f"{message}{note}", restart=False)
-            delivery.restart_once_secret_carries(
-                kubectl, name, f"{name}-slack", list(values),
-                commit=delivery.delivered_by_restart(github, workdir) if pushed else None,
-            )
-            changed = False
-        else:
-            changed = delivery.push(github, workdir, f"{message}{note}", asks_platform=True)
+            if by_restart:
+                # The Secret is written and the transport is in the bundle (born dormant): a
+                # restart delivers it, no build and no reprovision. Through the platform the
+                # values land at its next re-read, so the restart waits for them, off this
+                # request; a direct write is there already and the restart follows at once.
+                pushed = delivery.push(github, workdir, f"{message}{note}", restart=False)
+                delivery.restart_once_secret_carries(
+                    kubectl, name, f"{name}-slack", list(values),
+                    commit=delivery.delivered_by_restart(github, workdir) if pushed else None,
+                )
+                changed = False
+            else:
+                changed = delivery.push(github, workdir, f"{message}{note}", asks_platform=True)
         # An agent kept as a folder has no app on the deploy platform
         # (`gojira_app_id` is None): the push above is its whole delivery,
         # so there is nothing to ask for and nothing to wait on.
@@ -931,7 +935,7 @@ def rewire_slack_channels(
     for why: a fresh GitHub API read can lag behind a push this same
     process just made).
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
 

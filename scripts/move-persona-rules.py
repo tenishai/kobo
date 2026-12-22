@@ -53,6 +53,7 @@ from kobo_api.kinds import KIND_COMPOSED
 from kobo_api.models import Agent, AgentStatus, GuardrailRule
 from kobo_api.org import load_org_config
 from kobo_api.personas import split_rules
+from kobo_api.repo_lock import configure as configure_repo_lock
 from kobo_api.repo_lock import repo_write_lock
 from sqlalchemy import select
 
@@ -72,6 +73,8 @@ def main(argv: list[str]) -> int:
         return 2
     engine = make_engine(config.db_url)
     init_db(engine)
+    # This runs beside a live room: its commits wait for the room's, and the room's for these.
+    configure_repo_lock(engine)
     session_factory = make_session_factory(engine)
     session = session_factory()
     clients = Clients.real(config)

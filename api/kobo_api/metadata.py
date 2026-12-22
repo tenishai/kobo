@@ -43,6 +43,7 @@ from kobo_api.composer import (
     update_agent_card_metadata,
 )
 from kobo_api.purpose_tags import MAX_CREATE_TAGS, normalize_tags
+from kobo_api.repo_lock import repo_write_lock
 from kobo_api.search import get_entry
 from kobo_api.tooling import list_tooling
 
@@ -208,7 +209,7 @@ def commit_card_metadata(
     card byte-identical to what compose produced, regardless of which
     caller (PATCH, regenerate, HelloStep's tail) passed it through.
     """
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         update_agent_card_metadata(

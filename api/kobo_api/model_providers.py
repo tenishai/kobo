@@ -80,6 +80,7 @@ from kobo_api.composer import (
 )
 from kobo_api.config import Config, ModelChoice
 from kobo_api.models import AdminIntegration
+from kobo_api.repo_lock import repo_write_lock
 
 log = logging.getLogger(__name__)
 
@@ -675,7 +676,7 @@ def commit_gateway_model(
     onto the gateway with this change keeps a helper its new key can call.
     Returns how it went: `committed` or `unchanged`. Raises `ClientError` on
     any refusal."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
         changed = update_agent_yaml_model(
