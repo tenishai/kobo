@@ -143,6 +143,7 @@ from kobo_api.bab import KEEP as BAB_KEEP
 from kobo_api.bab import ROOM_ACTOR as BAB_ROOM_ACTOR
 from kobo_api.bab import SCOPED_KIND as BAB_SCOPED_KIND
 from kobo_api.bab import TOOL_CALLED as BAB_TOOL_CALLED
+from kobo_api.bab import ServiceRefused as BabRefused
 from kobo_api.bab import active_leases as bab_active_leases
 from kobo_api.bab import actor_for as bab_actor_for
 from kobo_api.bab import agent_access_summary as bab_agent_access_summary
@@ -150,7 +151,6 @@ from kobo_api.bab import agent_connections as bab_agent_connections
 from kobo_api.bab import build_bab
 from kobo_api.bab import child_every as github_access_child_every
 from kobo_api.bab import child_repositories as github_access_child_repositories
-from kobo_api.bab import ServiceRefused as BabRefused
 from kobo_api.bab import ensure_agent_integrations as bab_ensure_agent_integrations
 from kobo_api.bab import flag_words as bab_flag_words
 from kobo_api.bab import last_failures as bab_last_failures
@@ -5841,6 +5841,10 @@ def create_app(
         with its status: a value that is not there, a change it does not offer, a
         connection it cannot read for the agent. It being down or failing is the 502
         every access route gives."""
+        if isinstance(exc, BabRefused) and exc.status == 404 and (exc.said or "").strip() == "Not Found":
+            # The service has no such route: it is from before changes were asked for this way.
+            return JSONResponse({"error": "write access is not requested this way in this room yet: it needs a "
+                                          "newer permission service, which a room admin updates"}, status_code=404)
         if isinstance(exc, BabRefused) and exc.status == 404:
             return JSONResponse({"error": f"this room has no connection {connection!r}: kobo_get_agent_access lists "
                                           "an agent's connections, each account's id"}, status_code=404)
@@ -5893,7 +5897,7 @@ def create_app(
     ) -> JSONResponse:
         """What a connection can be asked to allow: the permission service's write
         shapes for it, in brief. Anyone who sees the agent."""
-        bab, agent, refusal = _write_agent(session, request, name, connection, asks=False)
+        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
         if refusal is not None:
             return refusal
         try:
@@ -5937,7 +5941,7 @@ def create_app(
         name: str, shape: str, connection: str, request: Request, session: Session = Depends(get_session)  # noqa: B008
     ) -> JSONResponse:
         """One write shape as the permission service describes it, with the term rule."""
-        bab, agent, refusal = _write_agent(session, request, name, connection, asks=False)
+        bab, _, refusal = _write_agent(session, request, name, connection, asks=False)
         if refusal is not None:
             return refusal
         try:

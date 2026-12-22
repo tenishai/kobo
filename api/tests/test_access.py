@@ -46,7 +46,12 @@ from kobo_api.groups import OktaGroupResolver
 from kobo_api.iap import ASSERTION_HEADER, IAP_ISSUER
 from kobo_api.kinds import KIND_COMPOSED, KIND_CONNECTED, RUN_MODE_HTTP
 from kobo_api.liminal_admin import TARGETS_UNSUPPORTED, GatewayGrant, TargetNotFound
-from kobo_api.main import WRITE_WAITS, _flatten_conversation_entries, _is_admin, create_app
+from kobo_api.main import (
+    WRITE_WAITS,
+    _flatten_conversation_entries,
+    _is_admin,
+    create_app,
+)
 from kobo_api.mcp import audit, rate_limit
 from kobo_api.mcp import coverage as mcp_coverage
 from kobo_api.mcp.authz import (
@@ -95,6 +100,7 @@ from tests.fakes import (
     GWORKSPACE_SCOPED_CATALOGUE,
     HOUSE_RULES,
     HOUSE_WHAT_THEY_DO,
+    SHEET_WRITE,
     FakeAgent,
     FakeBab,
     FakeCabal,
@@ -107,7 +113,6 @@ from tests.fakes import (
     FakeSero,
     FakeSlack,
     FakeStorage,
-    SHEET_WRITE,
 )
 
 # --- from test_web_visibility.py ---
@@ -9999,8 +10004,8 @@ def test_write_access_is_asked_for_by_whoever_runs_the_agent_and_never_by_the_ag
     # and never for the agent's own account.
     its_own = "agent-ledger@room-project.iam.gserviceaccount.com"
     for email, says in (("stranger@example.com", "Only this agent's owner or a room operator can change it."),
-                        (its_own, "An agent cannot ask for its own write access. Its owner, a person who manages it "
-                                  "or a room operator asks.")):
+                        (its_own, ("An agent cannot ask for its own write access. Its owner, a person who manages it "
+                                   "or a room operator asks."))):
         for refused in (c.get(f"{base}/values", params=values, headers=as_(email)),
                         c.post(f"{base}/check", json=_SHEET_ASK, headers=as_(email)),
                         c.post(f"{base}/requests", json=_SHEET_ASK, headers=as_(email))):
@@ -10072,7 +10077,7 @@ def test_a_reviewer_approves_a_change_as_filed_or_narrows_it_and_sets_how_long_i
 
     c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
     ops = as_("ops@example.com")
-    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=as_("owner@example.com"),  # noqa: E731
+    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=as_("owner@example.com"),
                                  json={**_SHEET_ASK, **more}).json()["id"]
     first, second = file(days=30), file()
 
@@ -10133,7 +10138,7 @@ def test_an_agents_access_lists_its_approved_and_pending_changes_and_offers_no_t
     before scoped changes and can be revoked like any other."""
     c, as_, bab, _ = _write_room(tmp_path, fake_storage)
     owner, ops = as_("owner@example.com"), as_("ops@example.com")
-    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=owner,  # noqa: E731
+    file = lambda **more: c.post("/api/agents/ledger/access/write/requests", headers=owner,
                                  json={**_SHEET_ASK, **more}).json()["id"]
     approved = file(scope={"spreadsheet": [BUDGET_SHEET], "range": ["Totals!A1:D50"]}, days=90)
     c.post("/api/admin/access/decide", headers=ops, json={"ids": [approved], "verdict": "approve"})
