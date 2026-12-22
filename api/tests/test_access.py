@@ -6817,6 +6817,40 @@ GWORKSPACE_CATALOGUE = {"gworkspace": {"vendor": "gworkspace", "groups": [{"name
     "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None}, {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]}}
 
 
+def test_okta_token_goes_to_a_service_that_serves_okta_itself_and_to_no_other(tmp_path, fake_storage, monkeypatch):
+    """Gate (secrets): a permission service that serves Okta's tools itself makes each call with
+    the token, so connecting Okta hands it over (and connecting again, which is Replace, hands the
+    new one); a service that does not keep Okta's credential is sent none. The token is never in
+    the answer either way."""
+    from kobo_api import admin_integrations
+    monkeypatch.setattr(admin_integrations, "_okta_probe", lambda name, domain, token: None)
+    body = {"vendor": "okta", "name": "Okta", "base_access": "read", "auth": "okta_token",
+            "identity": {"domain": "example.okta.com"}, "secrets": {"TOKEN": "00-okta-token"}}
+
+    older = FakeBab(integrations=[], catalogue=OKTA_CATALOGUE)
+    (tmp_path / "older").mkdir()
+    (tmp_path / "newer").mkdir()
+    client, headers = _access_client(tmp_path / "older", fake_storage, bab=older)
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+    assert response.json()["state"] == "applied" and older.credentials == {}
+    assert "keeps the API token" not in response.json()["state_detail"]
+
+    bab = FakeBab(integrations=[], catalogue=OKTA_CATALOGUE)
+    bab.keeps = {"okta"}
+    client, headers = _access_client(tmp_path / "newer", fake_storage, bab=bab)
+    response = client.post("/api/admin/integrations", json=body, headers=headers)
+    row = response.json()
+    assert row["state"] == "applied", row
+    assert row["state_detail"].endswith("the permission service keeps the API token as well")
+    assert bab.credentials == {"okta": {"token": "00-okta-token"}} and "00-okta-token" not in response.text
+    (integ,) = bab.integrations("x")
+    assert integ["credential_kept"] is True and integ["ceiling"] == ["okta_directory_read"]
+
+    replaced = client.post("/api/admin/integrations", json={**body, "secrets": {"TOKEN": "00-next-token"}}, headers=headers)
+    assert replaced.json()["state"] == "applied" and bab.credentials == {"okta": {"token": "00-next-token"}}
+    assert "00-next-token" not in replaced.text
+
+
 def test_google_workspace_connects_with_nothing_typed_and_an_agents_page_shows_its_own_google_address(tmp_path, fake_storage):
     """Gate (authorization): Google Workspace holds no credential. Connect asks the permission
     service whether it can mint, keeps the pattern of the agents' Google addresses on the row,

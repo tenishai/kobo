@@ -6,6 +6,14 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Connecting Okta, or replacing its API token, hands the token to the
+  permission service when that service serves Okta's tools itself, the way an
+  Atlassian connection's email and token already are. The connection's row
+  says so. A service that does not keep Okta's credential is sent nothing, and
+  the first gateway reads its own copy as before.
+
 ## [0.3.120] - 2026-12-22
 
 ### Added
