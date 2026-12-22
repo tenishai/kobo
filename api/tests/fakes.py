@@ -3392,3 +3392,13 @@ class FakeModelsGateway:
                     key["max_budget"], key["monthly"] = max_budget, True
                     return
         raise ClientError("model gateway set a key's spend limit failed (404): no such key")
+
+    def allow_key_model(self, alias: str, model: str) -> bool:
+        self.calls.append(f"allow_key_model:{alias}:{model}")
+        self._guard("add a model to a key")
+        held = self.keys.get(alias)
+        if not held:
+            return False
+        if model not in held[-1]["models"]:
+            held[-1]["models"].append(model)
+        return True

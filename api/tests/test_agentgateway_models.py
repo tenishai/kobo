@@ -95,6 +95,21 @@ def test_a_monthly_limit_means_the_calendar_month_on_a_count_that_never_resets()
     assert file.state()["keys"]["agent:sakura"]["base"] == 0.03
 
 
+def test_a_model_is_added_to_a_key_without_a_new_key():
+    """A helper model goes onto the key an agent already holds: the same key, one more model
+    it may call, and nothing for a name the gateway holds no key under."""
+    gateway, file = _Gateway(), _File()
+    room = AgentGatewayModels(file, "http://gw", client=gateway.client())
+    room.mint_key("sakura", ["m"], alias="agent:sakura")
+    before = file.state()["keys"]["agent:sakura"]
+
+    assert room.allow_key_model("agent:sakura", "helper") is True
+    after = file.state()["keys"]["agent:sakura"]
+    assert (after["models"], after["hash"]) == (["helper", "m"], before["hash"])
+    assert key_entry("agent:sakura", after)["allowedModels"] == ["helper", "m"]
+    assert room.allow_key_model("agent:nobody", "helper") is False
+
+
 def test_a_new_key_is_handed_over_once_the_gateway_honours_it(monkeypatch):
     """The gateway learns a key by re-reading its file. The room asks for the
     model list with the new key until it is no longer refused, so an agent

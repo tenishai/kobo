@@ -53,6 +53,7 @@
   import AgentToAgentPanel from "./AgentToAgentPanel.svelte";
   import MemoryPanel from "./MemoryPanel.svelte";
   import ModelPicker from "./ModelPicker.svelte";
+  import HelperModelSetting from "./HelperModelSetting.svelte";
   import LongTaskSetting from "./LongTaskSetting.svelte";
   import ModelUsePanel from "./ModelUsePanel.svelte";
   import SkillsPanel from "./SkillsPanel.svelte";
@@ -342,8 +343,13 @@
                   {modelLabel}
                 {/if}
               </dd>
-              <!-- The helper model's radio group goes here, directly under
-                   Model, as a row of its own. -->
+              {#if !connected}
+                <!-- The smaller model for the agent's small side tasks, picked
+                     from the ones an admin allows. Same gate as the model
+                     row. An agent that runs its own code has none. -->
+                <dt>Helper model</dt>
+                <dd><HelperModelSetting {agentName} canEdit={canChangeModel} {frozen} /></dd>
+              {/if}
               <dt>Runtime</dt>
               <dd>
                 <!-- The version, its state and the one action, on one row. -->

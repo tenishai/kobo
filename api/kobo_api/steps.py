@@ -52,6 +52,7 @@ from kobo_api import (
     delivery,
     gateway_lane,
     github_access,
+    helper_model,
     room_notes,
     room_repos,
     spend_limits,
@@ -99,6 +100,7 @@ from kobo_api.composer import (
     update_agent_yaml_allow,
     update_agent_yaml_ask,
     update_agent_yaml_context,
+    update_agent_yaml_helper,
     update_agent_yaml_memory,
     validate_agent_yaml,
     wire_gateway_token,
@@ -1111,11 +1113,15 @@ class _Born:
     people: list | None
     asking: bool
     bounded: object
+    helper: bool = False
 
     def record_on(self, agent) -> None:
         agent.memory_on = self.memory
         agent.asks_people = self.asking
         agent.context_written = context_use.record(self.bounded)
+        if not self.helper:
+            # A helper the first bundle could not name is not kept on the row.
+            agent.helper_model = None
         if self.people is not None:
             agent.memory_people = people_record(self.people)
 
@@ -1135,7 +1141,9 @@ def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) 
     refuses to start on a bundle naming it. A long task bounded, where the
     room knows its model's limit and the runtime trims
     (`kobo_api.context_use`); a model gateway that does not answer just now
-    costs the birth nothing, the nightly pass writes the bounds."""
+    costs the birth nothing, the nightly pass writes the bounds. Its helper
+    model, where its maker or the room's default gave it one and the runtime
+    is new enough for the room to write it (`kobo_api.helper_model`)."""
     memory = takes_memory_by_default(agent, runtime_image)
     people = people_for(ctx.session, agent, runtime_image) if memory else None
     if memory:
@@ -1149,7 +1157,10 @@ def _write_born_switches(ctx: Ctx, agent, runtime_image: str, bundle_dir: Path) 
     ).limits
     if bounded is not None:
         update_agent_yaml_context(bundle_dir, limits=bounded)
-    return _Born(memory=memory, people=people, asking=asking, bounded=bounded)
+    helper = helper_model.born_with(ctx.session, ctx.config, agent, runtime_image)
+    if helper is not None:
+        update_agent_yaml_helper(bundle_dir, model=helper)
+    return _Born(memory=memory, people=people, asking=asking, bounded=bounded, helper=helper is not None)
 
 
 def agent_directory(config: Config, name: str) -> Path:
@@ -1376,7 +1387,7 @@ class DirectoryWireStep:
                 ctx.clients, config, agent,
                 models=key_models(
                     _offered_entries(ctx.session, config), _integration_rows(ctx.session),
-                    _model_entries(ctx.session), agent.model_id,
+                    _model_entries(ctx.session), agent.model_id, agent.helper_model,
                 ),
                 acting_email=agent.created_by,
                 spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
@@ -1522,6 +1533,11 @@ class ComposeBundleStep:
         ).limits
         if born_bounded is not None:
             update_agent_yaml_context(compose_dir / "bundle", limits=born_bounded)
+        born_helper = helper_model.born_with(ctx.session, config, agent, spec.runtime_image)
+        if born_helper is not None:
+            update_agent_yaml_helper(compose_dir / "bundle", model=born_helper)
+        else:
+            agent.helper_model = None
         if not agent.skip_baseline and config.skills_repo:
             _stage_baseline_tools(ctx.clients.github, config, compose_dir / "bundle")
         validate_agent_yaml(compose_dir / "bundle")
@@ -1637,7 +1653,7 @@ class ContractWireStep:
                 ctx.clients, config, agent,
                 models=key_models(
                     _offered_entries(ctx.session, config), _integration_rows(ctx.session),
-                    _model_entries(ctx.session), agent.model_id,
+                    _model_entries(ctx.session), agent.model_id, agent.helper_model,
                 ),
                 acting_email=agent.created_by,
                 spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
@@ -2601,7 +2617,7 @@ class WireStep:
                 ctx.clients, config, agent,
                 models=key_models(
                     _offered_entries(ctx.session, config), _integration_rows(ctx.session),
-                    _model_entries(ctx.session), agent.model_id,
+                    _model_entries(ctx.session), agent.model_id, agent.helper_model,
                 ),
                 acting_email=agent.created_by,
                 spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(ctx.session)),
@@ -3294,6 +3310,7 @@ def deliver_connected_identity(session, clients, config, agent, *, only_missing:
             clients, config, agent,
             models=key_models(
                 _offered_entries(session, config), _integration_rows(session), _model_entries(session), agent.model_id,
+                agent.helper_model,
             ),
             acting_email=agent.created_by,
             spend_limit=spend_limits.limit_for(agent, spend_limits.room_limit(session)),

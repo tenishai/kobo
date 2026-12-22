@@ -1795,6 +1795,61 @@ def update_agent_yaml_memory(bundle_dir: Path, *, on: bool, people: list[str] | 
     return True
 
 
+# The agent's helper model: the model the runtime asks for its small side
+# tasks (today the memory filter, which decides what is worth remembering),
+# named as the runtime calls the agent's own model and reached on the same
+# endpoint with the same key. Absent, the runtime uses the agent's own model.
+MEMORY_HELPER = "filter_model"
+
+
+def update_agent_yaml_helper(bundle_dir: Path, *, model: str | None) -> bool:
+    """Name the agent's helper model in an already-composed
+    `bundle_dir/agent.yaml` (`memory.filter_model`), or take it out (None).
+    Returns whether the file changed; every line outside the memory section
+    stays byte-identical, and every other key of the section rides through.
+
+    None has nothing to take out of a file that is missing, does not parse
+    or has no memory section, and leaves that alone; a model to write raises
+    `ClientError` on such a file. Either raises when the section is laid out
+    in a way the room cannot rewrite.
+    """
+    agent_yaml_path = bundle_dir / "agent.yaml"
+    try:
+        text = agent_yaml_path.read_text()
+        data = yaml.safe_load(text)
+    except OSError as exc:
+        if model is None:
+            return False
+        raise ClientError(f"agent.yaml not found: {agent_yaml_path}") from exc
+    except yaml.YAMLError as exc:
+        if model is None:
+            return False
+        raise ClientError(f"agent.yaml does not parse: {agent_yaml_path}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("memory"), dict):
+        if model is None:
+            return False
+        raise ClientError(f"agent.yaml has no memory section to update: {agent_yaml_path}")
+    memory = dict(data["memory"])
+    if model is None:
+        memory.pop(MEMORY_HELPER, None)
+    else:
+        memory[MEMORY_HELPER] = model
+    if memory == data["memory"]:
+        return False
+    rendered = yaml.dump(memory, default_flow_style=True, sort_keys=False, width=10**9).strip()
+    updated, count = _MEMORY_SECTION_RE.subn(lambda match: f"memory: {rendered}", text, count=1)
+    try:
+        after = yaml.safe_load(updated) if count else None
+    except yaml.YAMLError:
+        after = None
+    if not isinstance(after, dict) or after.get("memory") != memory or {**after, "memory": None} != {**data, "memory": None}:
+        raise ClientError(
+            f"agent.yaml's memory section is laid out in a way the room cannot rewrite: {agent_yaml_path}"
+        )
+    agent_yaml_path.write_text(updated)
+    return True
+
+
 def update_agent_yaml_skills_load(bundle_dir: Path) -> bool:
     """Make an already-composed `bundle_dir/agent.yaml`'s allow list admit
     `skills.load`, appending it when no entry matches (issue #137).

@@ -1006,6 +1006,33 @@ def test_a_keys_spend_limit_goes_to_the_model_gateway_as_a_monthly_budget():
     assert sent[-1] == ("/key/hash-2/reset_spend", {"reset_to": 1.25})
 
 
+def test_a_model_is_added_to_a_key_by_the_gateways_name_for_it():
+    """Wire shape: a helper model is added to the key an agent already holds, by the gateway's
+    own name for that key and with the models it had; a key that already may call it, or one
+    with no list (it may call every model), is left alone; no key under the alias is False."""
+    sent: list[tuple[str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content) if request.content else None))
+        if request.url.path == "/key/list":
+            return httpx.Response(200, json={"total_pages": 1, "keys": [
+                {"token": "hash-1", "key_alias": "agent:clio", "models": ["sonnet"]},
+                {"token": "hash-2", "key_alias": "agent:open", "models": []},
+            ]})
+        return httpx.Response(200, json={})
+
+    gateway = HttpxModelsGatewayClient(
+        "http://models.local", master_key_provider=lambda: "sk-master",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert gateway.allow_key_model("agent:clio", "haiku") is True
+    assert sent[-1] == ("/key/update", {"key": "hash-1", "models": ["sonnet", "haiku"]})
+    updates = len([path for path, _ in sent if path == "/key/update"])
+    assert gateway.allow_key_model("agent:clio", "sonnet") is True and gateway.allow_key_model("agent:open", "haiku") is True
+    assert len([path for path, _ in sent if path == "/key/update"]) == updates
+    assert gateway.allow_key_model("agent:nobody", "haiku") is False
+
+
 def test_the_gateways_cards_come_back_as_written_and_no_answer_is_never_an_empty_list():
     """Wire shape (gateway admin plane, liminal 0.10.0): `GET /admin/cards` with the room's token
     gives each handler's card under its name, labels and tool fields as written. A gateway without

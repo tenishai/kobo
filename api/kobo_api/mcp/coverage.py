@@ -166,6 +166,8 @@ BY_DESIGN: dict[Route, Reason] = {
     ("POST", "/api/admin/mcp/revocations"): Reason.ADMIN,
     ("GET", "/api/admin/models"): Reason.ADMIN,
     ("PUT", "/api/admin/models"): Reason.ADMIN,
+    ("GET", "/api/admin/models/helper"): Reason.ADMIN,
+    ("PUT", "/api/admin/models/helper"): Reason.ADMIN,
     ("GET", "/api/admin/people"): Reason.ADMIN,
     ("PUT", "/api/admin/people"): Reason.ADMIN,
     ("GET", "/api/admin/roles"): Reason.ADMIN,

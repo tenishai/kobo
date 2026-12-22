@@ -8,9 +8,15 @@
   // cloud: that is Integrations.
   import { createMutation, createQueries, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { CaretDown, CaretRight } from "phosphor-svelte";
-  import { errorMessage, type AdminDiscoveredModel, type AdminModelProvider } from "../../lib/api";
+  import { errorMessage, type AdminDiscoveredModel, type AdminHelperModel, type AdminModelProvider } from "../../lib/api";
   import { groupRows, isOffered, modelRows, type ModelRow } from "../../lib/admin/models";
-  import { adminModelListingQuery, adminModelsQuery, putAdminModelsMutation } from "../../lib/queries";
+  import {
+    adminHelperModelsQuery,
+    adminModelListingQuery,
+    adminModelsQuery,
+    putAdminHelperModelsMutation,
+    putAdminModelsMutation,
+  } from "../../lib/queries";
   import { relativeTime } from "../../lib/time";
   import { toast } from "../../lib/toast.svelte";
 
@@ -91,6 +97,38 @@
     });
   }
 
+  // Helper models: which offered models an owner may give an agent for its
+  // small side tasks, and the room's default among them. A tick or a pick of
+  // the default saves at once, like the ticks above; the whole list goes
+  // each time. Unticking a model agents use changes nothing for them: each
+  // keeps it until its owner picks another, and the last column counts them.
+  const helpers = createQuery(() => adminHelperModelsQuery());
+  const putHelpers = createMutation(() => putAdminHelperModelsMutation(queryClient));
+  const helperRows = $derived(helpers.data?.models ?? []);
+  const helperCount = $derived(helperRows.filter((m) => m.helper).length);
+
+  function saveHelpers(allowed: string[], fallback: string | null, done: string): void {
+    putHelpers.mutate({ allowed, default: fallback }, {
+      onSuccess: () => toast.success(done),
+      onError: (err: unknown) => toast.error("Could not save the helper models", errorMessage(err, "Try again in a moment.")),
+    });
+  }
+
+  function toggleHelper(model: AdminHelperModel): void {
+    const allowed = helperRows.filter((m) => (m.id === model.id ? !m.helper : m.helper)).map((m) => m.id);
+    const fallback = helpers.data?.default ?? null;
+    saveHelpers(
+      allowed,
+      fallback && allowed.includes(fallback) ? fallback : null,
+      model.helper ? `${model.label} is no longer a helper model` : `${model.label} can be a helper model`,
+    );
+  }
+
+  function pickDefault(model: AdminHelperModel | null): void {
+    const allowed = helperRows.filter((m) => m.helper).map((m) => m.id);
+    saveHelpers(allowed, model?.id ?? null, model ? `${model.label} is the default helper model` : "No default helper model");
+  }
+
   /** The line under a model's name: the cloud's own id, or the name two clouds share. */
   function idLine(row: ModelRow): string {
     const cells = Object.values(row.cells);
@@ -124,6 +162,84 @@
   </tr>
 {/snippet}
 
+{#snippet helperSection()}
+  {#if helperRows.length > 0}
+    <section class="models" aria-labelledby="models-helper">
+      <h3 id="models-helper" class="panel__subheading">Helper models <span class="models__count">{helperCount}</span></h3>
+      <p class="models__lead">
+        Owners pick one of these for an agent's small side tasks. {helpers.data?.recommendation}
+      </p>
+      <div class="table-card">
+        <table class="panel__table">
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th class="col-tick">Helper</th>
+              <th class="col-tick">Default</th>
+              <th class="col-count">Agents using it</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each helperRows as m (m.id)}
+              <tr>
+                <td>
+                  <span class="helper__name">
+                    {m.label}
+                    {#if m.provider_tag}<span class="helper__tag">{m.provider_tag}</span>{/if}
+                    {#if m.recommended}<span class="helper__tag helper__tag--pick">Recommended</span>{/if}
+                    {#if !m.offered}<span class="model__note">No longer offered</span>{/if}
+                  </span>
+                </td>
+                <td class="col-tick">
+                  {#if m.offered}
+                    <input
+                      type="checkbox"
+                      aria-label={`Allow ${m.label} as a helper model`}
+                      checked={m.helper}
+                      disabled={putHelpers.isPending}
+                      onchange={() => toggleHelper(m)}
+                    />
+                  {/if}
+                </td>
+                <td class="col-tick">
+                  {#if m.helper}
+                    <input
+                      type="radio"
+                      name="helper-default"
+                      aria-label={`Make ${m.label} the default helper model`}
+                      checked={helpers.data?.default === m.id}
+                      disabled={putHelpers.isPending}
+                      onchange={() => pickDefault(m)}
+                    />
+                  {/if}
+                </td>
+                <td class="col-count">{m.agents}</td>
+              </tr>
+            {/each}
+            {#if helperCount > 0}
+              <tr>
+                <td>No default</td>
+                <td class="col-tick"></td>
+                <td class="col-tick">
+                  <input
+                    type="radio"
+                    name="helper-default"
+                    aria-label="No default helper model"
+                    checked={!helpers.data?.default}
+                    disabled={putHelpers.isPending}
+                    onchange={() => pickDefault(null)}
+                  />
+                </td>
+                <td class="col-count"></td>
+              </tr>
+            {/if}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {/if}
+{/snippet}
+
 {#snippet tableHead()}
   <thead>
     <tr>
@@ -151,6 +267,7 @@
     <p class="page__foot">Could not read the models just now.</p>
   {:else if columns.length === 0}
     <div class="table-card"><p class="panel__empty">{view.data.empty_state}</p></div>
+    {@render helperSection()}
   {:else}
     <div class="page__toolbar">
       <input class="field__input page__search" type="search" placeholder="Search models" bind:value={search} aria-label="Search models" />
@@ -179,6 +296,8 @@
         {/if}
       </div>
     </section>
+
+    {@render helperSection()}
 
     <section class="models" aria-labelledby="models-all">
       <h3 id="models-all" class="panel__subheading">All models {#if listed.length > 0}<span class="models__count">{listed.length}</span>{/if}</h3>
@@ -241,6 +360,52 @@
   .models__count {
     margin-left: var(--space-2xs);
     font-weight: 500;
+  }
+
+  .models__lead {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.85rem;
+  }
+
+  .col-tick {
+    width: 6rem;
+  }
+
+  .col-tick input {
+    display: block;
+    margin: 0;
+  }
+
+  .col-count {
+    width: 9rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .helper__name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--space-xs);
+    color: var(--ink);
+  }
+
+  /* The cloud's tag, as the pickers draw it; Recommended is the same chip in ink. */
+  .helper__tag {
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    color: var(--muted);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    line-height: 1.5;
+    text-transform: uppercase;
+  }
+
+  .helper__tag--pick {
+    background: var(--accent-soft);
+    color: var(--ink);
   }
 
   .models__error {

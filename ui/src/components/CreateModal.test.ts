@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, screen, waitFor, within } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import CreateModal from "./CreateModal.svelte";
 import { renderWithClient, stubFetch } from "../test-utils/render";
@@ -803,12 +803,36 @@ describe("CreateModal — models from the connected clouds (kobo#390)", () => {
 
     expect(await screen.findByText("GCP")).not.toBeNull();
     expect(screen.getByText("AWS")).not.toBeNull();
-    const greyed = screen.getByRole("radio", { name: /Claude, Fast/ }) as HTMLInputElement;
+    const greyed = screen.getByRole("radio", { name: /Claude Fast Haiku/ }) as HTMLInputElement;
     expect(greyed.disabled).toBe(true);
     expect(screen.getByText("Ask a kobo admin to connect AWS")).not.toBeNull();
-    const offered = screen.getByRole("radio", { name: /Claude, Balanced/ }) as HTMLInputElement;
+    const offered = screen.getByRole("radio", { name: /Claude Affordable Sonnet/ }) as HTMLInputElement;
     expect(offered.disabled).toBe(false);
     expect(offered.checked).toBe(true);
+  });
+
+  it("offers the helper model under the model, on the room's default, and sends the choice", async () => {
+    stubCreateModalCatalogs({
+      "/api/catalog/helper-models": {
+        models: [{ id: "vertex_ai/claude-haiku-4-5", label: "Claude Haiku 4.5", provider_tag: "GCP", available: true, reason: null }],
+        default: "vertex_ai/claude-haiku-4-5", on: true, min_runtime: "0.17.0",
+      },
+      "/api/catalog/models": GATEWAY_MODELS,
+      "/api/personas/search": { results: [HELPER] },
+      "/api/agents": { name: "helper-bot", status: "provisioning" },
+      "/api/availability": { available: true, reason: null },
+    });
+    renderWithClient(CreateModal, { open: true, onclose: () => {} });
+    await findFormReady();
+
+    const group = await screen.findByRole("radiogroup", { name: "Helper model" });
+    const rows = within(group).getAllByRole("radio") as HTMLInputElement[];
+    expect(rows.map((r) => [r.value, r.checked])).toEqual([["", false], ["vertex_ai/claude-haiku-4-5", true]]);
+    expect(screen.getByText("Used for small side tasks such as deciding what to remember.")).not.toBeNull();
+
+    await pickHelperAndName();
+    await fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(createPostBody().helper_model).toBe("vertex_ai/claude-haiku-4-5"));
   });
 
   it("disables Create agent with one sentence when no connected cloud serves a model", async () => {

@@ -193,6 +193,13 @@ import {
   fetchContextUse,
   putContextUse,
   fetchAgentContextUse,
+  fetchAgentHelperModel,
+  fetchAdminHelperModels,
+  fetchHelperModels,
+  putAgentHelperModel,
+  putAdminHelperModels,
+  type AgentHelperModel,
+  type AdminHelperModels,
   putAgentContextUse,
   type ContextUseChange,
   type AuditAgentsFilters,
@@ -898,6 +905,8 @@ export function putAdminModelsMutation(queryClient: QueryClient) {
         },
       );
       queryClient.invalidateQueries({ queryKey: ["catalog", "models"] });
+      queryClient.invalidateQueries({ queryKey: ["catalog", "helper-models"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "helper-models"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "audit"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "addons"] });
     },
@@ -1176,6 +1185,52 @@ export function putAgentContextUseMutation(queryClient: QueryClient, name: strin
     onSuccess: () => {
       again();
       setTimeout(again, 20_000);
+    },
+  };
+}
+
+/** The agent page's Helper model row. */
+export function agentHelperModelQuery(name: string) {
+  return queryOptions({
+    queryKey: ["agents", name, "helper-model"] as const,
+    queryFn: () => fetchAgentHelperModel(name),
+    staleTime: 30_000,
+  });
+}
+
+export function putAgentHelperModelMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: (model: string | null) => putAgentHelperModel(name, model),
+    onSuccess: (out: AgentHelperModel) => {
+      queryClient.setQueryData(["agents", name, "helper-model"], out);
+      queryClient.invalidateQueries({ queryKey: ["admin", "helper-models"] });
+    },
+  };
+}
+
+/** What New agent offers under the model. */
+export function helperModelsQuery() {
+  return queryOptions({
+    queryKey: ["catalog", "helper-models"] as const,
+    queryFn: fetchHelperModels,
+  });
+}
+
+/** The admin Models page's helper table. */
+export function adminHelperModelsQuery() {
+  return queryOptions({
+    queryKey: ["admin", "helper-models"] as const,
+    queryFn: fetchAdminHelperModels,
+    staleTime: 15_000,
+  });
+}
+
+export function putAdminHelperModelsMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (change: { allowed: string[]; default: string | null }) => putAdminHelperModels(change),
+    onSuccess: (out: AdminHelperModels) => {
+      queryClient.setQueryData(["admin", "helper-models"], out);
+      queryClient.invalidateQueries({ queryKey: ["catalog", "helper-models"] });
     },
   };
 }

@@ -131,6 +131,8 @@ ASKED: dict[str, tuple[dict, dict]] = {
     "kobo_list_agent_owners": ({"agent": "asker"}, {}),
     "kobo_agent_spend": ({"agent": "asker"}, {}),
     "kobo_get_long_task_limit": ({"agent": "asker"}, {}),
+    "kobo_list_helper_models": ({}, {}),
+    "kobo_get_helper_model": ({"agent": "asker"}, {}),
     "kobo_get_build_log": ({"agent": "asker"}, {}),
     "kobo_list_groups": ({}, {}),
     "kobo_get_setup": ({}, {}),
@@ -525,6 +527,12 @@ PAGE_ACTIONS: list[tuple[str, dict, object, object, object]] = [
     ("kobo_agent_spend", {"agent": "asker"}, {"measured": False, "days": 30}, {"measured": False, "days": 30}, NOT_FOUND),
     ("kobo_set_long_task_limit", {"agent": "asker", "custom": True, "percent": 50},
      {"agent": "asker", "custom": True, "percent": 50, "room": 65, "restarting": False}, NOT_YOURS, NOT_FOUND),
+    # The helper model: `asker` is built on a runtime the room cannot read a version off, so its
+    # owner is told what to do first, and nobody else gets that far.
+    ("kobo_get_helper_model", {"agent": "asker"}, *[{"agent": "asker", "helper": None, "options": [], "off": "runtime"}] * 2,
+     NOT_FOUND),
+    ("kobo_set_helper_model", {"agent": "asker", "model": "vertex_ai/claude-haiku-4-5"},
+     "Update this agent's runtime to 0.17.0 or later first.", NOT_YOURS, NOT_FOUND),
     # The build log, and Retry. Retry tells nobody but the owner that the agent is there.
     ("kobo_get_build_log", {"agent": "asker"},
      {"agent": "asker", "run": {"id": 1, "status": "completed", "conclusion": "success", "head_sha": ""},

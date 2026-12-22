@@ -60,6 +60,10 @@ SETTING_KEYS: dict[str, int] = {
     # model limits an admin typed in (`kobo_api.context_use`):
     # `{"percent": int, "sizes": {catalogue id: tokens}}`.
     "context.use": 1,
+    # Which offered models may be an agent's helper model, and the room's
+    # default among them (`kobo_api.helper_model`):
+    # `{"allowed": [catalogue id, ...], "default": catalogue id or null}`.
+    "models.helper": 1,
     # The room's group list once it reads its groups from the directory
     # (`kobo_api.group_book`, which owns the shape and every write).
     "room.groups": 1,
@@ -98,7 +102,7 @@ def record(
     `kobo_api.audit.record` (issue #316): the sentence is built here from
     the before and after bodies, which go into the row's bounded detail."""
     agent_name = object_id.partition("/")[0] if object_type == "grant" and "/" in object_id else None
-    if object_type == "spend_limit" and object_id != "room":
+    if object_type in ("spend_limit", "helper_model") and object_id != "room":
         agent_name = object_id
     return audit.record(
         session, request=request, actor=actor, action=action, target_kind=object_type, target_id=object_id,
@@ -222,6 +226,22 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
             return f"Put {object_id} back on the room's auto compact"
         whose = "the room's" if object_id == "room" else f"{object_id}'s"
         return f"Set {whose} auto compact to {after.get('percent')}% of the model's limit"
+    if action == "helper_model.set":
+        before, after = before or {}, after or {}
+        if object_id != "room":
+            if not after.get("helper"):
+                return f"Took {object_id}'s helper model off: it uses its own model"
+            return f"Set {object_id}'s helper model to {after.get('label') or after['helper']}"
+        names = after.get("labels") or {}
+        was, now = list(before.get("allowed") or []), list(after.get("allowed") or [])
+        parts = [f"allowed {names.get(m, m)} as a helper model" for m in now if m not in was]
+        parts += [f"took {names.get(m, m)} off the helper models" for m in was if m not in now]
+        if before.get("default") != after.get("default"):
+            default = after.get("default")
+            parts.append(f"made {names.get(default, default)} the default helper model" if default
+                         else "left the room with no default helper model")
+        text = ", ".join(parts) or "saved the helper models"
+        return text[:1].upper() + text[1:]
     if object_type == "groups":
         body = body or {}
         if action == "groups.read":

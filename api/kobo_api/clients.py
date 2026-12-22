@@ -5880,6 +5880,13 @@ class ModelsGatewayClient(Protocol):
         the agent holding it needs no restart."""
         ...
 
+    def allow_key_model(self, alias: str, model: str) -> bool:
+        """Add `model` (the name agents ask the gateway for) to what the key
+        filed under `alias` may call, and leave the rest of it alone. The
+        key itself does not change, so the agent holding it needs no
+        restart. False when the gateway holds no key under `alias`."""
+        ...
+
 
 # How long a key's count of spend runs before the gateway starts it over: a
 # calendar month, from the first (LiteLLM's `budget_duration`).
@@ -6039,6 +6046,20 @@ class HttpxModelsGatewayClient:
             json={"key": key_id, "max_budget": max_budget, "budget_duration": KEY_BUDGET_WINDOW},
             what="set a key's spend limit",
         )
+
+    def allow_key_model(self, alias: str, model: str) -> bool:
+        held = next((entry for entry in self._keys("read a key's models") if entry.get("key_alias") == alias), None)
+        if held is None:
+            return False
+        models = [str(name) for name in held.get("models") or []]
+        # A key with no list may call every model already; naming one would narrow it.
+        if not models or model in models:
+            return True
+        self._call(
+            "POST", "/key/update", json={"key": str(held.get("token") or ""), "models": [*models, model]},
+            what="add a model to a key",
+        )
+        return True
 
 
 def models_gateway_master_key_reader(config: Config, kubectl: KubectlClient) -> Callable[[], str]:
