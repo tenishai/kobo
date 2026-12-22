@@ -1,42 +1,44 @@
 <script lang="ts">
-  // Skills other people publish in public repositories, which an admin adds
-  // to the room's own catalog. From there an agent's owner attaches one the
-  // way they attach any catalog skill. The page is one searchable list
-  // across the room's sources; each row says what the skill is for, where
-  // it comes from, its licence and whether it carries scripts. Preview shows
-  // the instructions an agent would read, so nothing is added unread.
+  // Which vendors' skills this room offers to its agents. One row per
+  // publisher, one switch each: on, the owner of any agent finds that
+  // publisher's skills under Vendor skills in the agent's Skills section and
+  // adds the ones they want; off, they are not listed there. Offering copies
+  // nothing. A skill reaches an agent only when its owner adds it, from the
+  // publisher's own public repository at the version the room read.
   //
-  // The room starts with the verified sources: the publishers' own
-  // repositories for the vendors the room lists. A skill from one wears
-  // Verified and its publisher's name, and nothing else earns that. What a
-  // person may do with a skill is the room's answer (`terms`): Add copies
-  // it, with the publisher's licence and notice kept beside it; a skill its
-  // publisher does not allow copies of is listed with a link and has no Add.
-  // "For this room's connections" keeps the list to the vendors the room is
-  // connected to: their own skills first, then skills named for them (the
-  // room says which, from a skill's id and name, never its description).
-  // An admin may add any other public repository; its skills are not verified.
+  // The rows are the publishers whose own repositories the room reads, for
+  // the vendors a room can connect to. Those wear Verified, and nothing else
+  // earns that. The vendors this room is connected to are listed first and
+  // marked Connected, and one button offers them all. A set its publisher's
+  // row keeps apart (one skill for each of a vendor's products) is a row of
+  // its own and is turned on by its own switch only. A repository an admin
+  // added is a row too, marked Not verified.
+  //
+  // The page shows one count, every skill the rows hold, and nothing a
+  // person ticks changes it. Opening a row lists that publisher's skills,
+  // with a search and Preview, which shows the instructions an agent would
+  // read. Nothing is added from here.
   //
   // The page opens from the room's own copy of its sources and never waits
-  // on one. It reads two answers: the sources and where each stands (small,
-  // from the room's database), then each source's skills by revision, which
-  // the browser keeps for good because a revision never changes. Search and
-  // the two filters run here over what was read. The room reads its sources
-  // in the background every six hours; Refresh starts that read now and
-  // answers at once, and the page watches the sources answer until each
-  // source says its read has ended, then shows the new revision.
+  // on one. It reads the rows and where each stands (small, from the room's
+  // database), then, for the row that is open, its sources' skills by
+  // revision, which the browser keeps for good because a revision never
+  // changes. The room reads its sources in the background every six hours;
+  // the button at the foot starts that read now and answers at once, and the
+  // page watches until each source says its read has ended.
   import { createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { onDestroy } from "svelte";
   import Modal from "../Modal.svelte";
   import {
-    addCommunitySkill,
     errorMessage,
     fetchCommunitySkillPreview,
+    offerConnectedSkills,
     refreshSkillSources,
-    removeCommunitySkill,
     saveSkillSources,
+    setSkillsOffered,
     type CommunitySkill,
     type CommunitySkillPreview,
+    type SkillOffer,
     type SkillSource,
   } from "../../lib/api";
   import {
@@ -52,10 +54,10 @@
 
   // Watching: asking the sources answer again every two seconds. On while a
   // read is under way (or one is owed: a source the room has never read),
-  // for a few minutes at most after the page opens or Refresh is pressed.
+  // for a few minutes at most after the page opens or a read is asked for.
   let watchOpen = $state(true);
   let watching = $state(false);
-  // The room's clock when Refresh was last pressed, and whether that read
+  // The room's clock when a read was last asked for, and whether that read
   // is still being waited for.
   let askedAt = $state<string | null>(null);
   let refreshing = $state(false);
@@ -70,7 +72,6 @@
   onDestroy(() => clearTimeout(watchTimer));
 
   const page = createQuery(() => skillSourcesQuery(watching));
-  const lists = createQuery(() => skillSourceEntriesQuery(page.data?.sources ?? []));
 
   $effect(() => {
     const settling = skillSourcesSettling(page.data, askedAt);
@@ -78,131 +79,70 @@
     if (refreshing && page.data !== undefined && (!settling || !watchOpen)) {
       refreshing = false;
       if (page.data.sources.some((s) => s.error)) {
-        toast.error("A source could not be read", "The list shows the copy the room has of it.");
+        toast.error("A repository could not be read", "The page shows the copy the room has of it.");
       } else {
-        toast.success("Sources read again", "The list shows what each holds now.");
+        toast.success("Repositories read again", "The page shows what each holds now.");
       }
     }
   });
 
-  const MOST = 60;
+  const MOST = 30;
+  // The row that is open, by id; one at a time.
+  let open = $state<string | null>(null);
   let search = $state("");
-  // "" is every publisher; `v:<vendor>` one publisher; `s:<source id>` one source an admin added.
-  let from = $state("");
-  let only = $state<"all" | "added">("all");
-  let forConnections = $state(false);
   let showAll = $state(false);
   let busy = $state("");
   let newSource = $state("");
   let sourceError = $state("");
   let sourcesOpen = $state(false);
-  // A long list of sources stays folded under one line that says how they
-  // stand, and unfolds when asked for, when it is being changed, or when
-  // one could not be read: its reason is on its row.
-  const SOURCES_UNFOLDED = 5;
   let sourcesShown = $state(false);
 
-  /** One skill of one source, with where it stands in the room's catalog. */
-  type Row = {
-    source: SkillSource;
-    skill: CommunitySkill;
-    /** The commit this listing of the source was read at. */
-    commit: string;
-    /** In the room's catalog, from this source; `addedCommit` is the version the room holds. */
-    added: boolean;
-    addedCommit: string;
-    /** The room's catalog has a skill of this name from somewhere else. */
-    taken: boolean;
-    /** How it answers "For this room's connections": 0 a connected vendor's own, 1 named for one, null neither. */
-    connection: 0 | 1 | null;
-  };
+  /** One skill of the open row, with the source and commit the room read it at. */
+  type Row = { source: SkillSource; skill: CommunitySkill; commit: string };
   let preview = $state<{ row: Row; body: CommunitySkillPreview | null; error: string } | null>(null);
 
   const sources = $derived(page.data?.sources ?? []);
-  const writable = $derived(page.data?.writable === true);
+  const offers = $derived(page.data?.offers ?? []);
   const connected = $derived(page.data?.connected ?? []);
   const vendorName = (id: string): string => page.data?.publishers[id] ?? id;
+  const openOffer = $derived(offers.find((o) => o.id === open) ?? null);
+  const openSources = $derived(openOffer === null ? [] : sources.filter((s) => openOffer.sources.includes(s.id)));
+  const lists = createQuery(() => skillSourceEntriesQuery(openSources));
 
-  /** Every skill the sources hold, once each. A publisher that ships a
-   * skill in two of its repositories, or in two folders the room reads, is
-   * listed where it can be copied, and where it is always listed, first. */
+  // What the one button would turn on: the connected vendors' own rows that are off.
+  const toOffer = $derived(offers.filter((o) => o.connected && o.verified && !o.apart && !o.offered));
+  const connectedRows = $derived(offers.filter((o) => o.connected && o.verified && !o.apart));
+
+  /** The open row's skills, each once: a skill its publisher ships in two
+   * repositories is the one that can be copied, then the one whose source
+   * comes first. The room counts the row the same way. */
   const rows = $derived.by((): Row[] => {
-    const added = page.data?.added ?? {};
-    const vendors = new Set(connected);
     const held = new Map((lists.data ?? []).map((l) => [l.id, l]));
-    const all = sources.flatMap((source, at) => {
+    const all = openSources.flatMap((source, at) => {
       const list = held.get(source.id);
-      return (list?.skills ?? []).map((skill) => {
-        const mine = added[skill.id];
-        const fromHere = mine !== undefined && mine.source === source.repo && mine.path === skill.path;
-        const row: Row = {
-          source, skill, commit: list?.commit ?? source.commit,
-          added: fromHere, addedCommit: fromHere ? mine.commit : "", taken: mine !== undefined && !fromHere,
-          connection: source.vendor !== "" && vendors.has(source.vendor) ? 0 : skill.about.some((v) => vendors.has(v)) ? 1 : null,
-        };
-        const order = (source.verified ? 0 : 4) + (skill.terms === "link" ? 2 : 0) + (source.when_connected ? 1 : 0);
-        return { row, order, at };
-      });
+      return (list?.skills ?? []).map((skill) => ({ at, row: { source, skill, commit: list?.commit ?? source.commit } }));
     });
-    all.sort((a, b) => a.order - b.order || a.at - b.at);
+    all.sort((a, b) => Number(a.row.skill.terms === "link") - Number(b.row.skill.terms === "link") || a.at - b.at);
     const seen = new Set<string>();
     const out: Row[] = [];
     for (const { row } of all) {
-      const place = `${row.source.repo}:${row.skill.path}`;
-      const same = row.source.verified ? `${row.source.vendor}/${row.skill.id}` : place;
-      if (seen.has(place) || seen.has(same)) continue;
-      seen.add(place).add(same);
+      if (seen.has(row.skill.id)) continue;
+      seen.add(row.skill.id);
       out.push(row);
     }
-    return out;
+    return out.sort((a, b) => a.skill.name.localeCompare(b.skill.name, undefined, { sensitivity: "base" }));
   });
-  // A source marked for the room's connections is listed only when the page
-  // is kept to them and the room is connected to its publisher, or for what
-  // the room already took from it.
-  const whenKept = (r: Row): boolean => !r.source.when_connected || r.connection === 0;
-  const listed = $derived(rows.filter((r) =>
-    !r.source.when_connected || (forConnections && whenKept(r)) || (only === "added" && r.added)));
-  const total = $derived(listed.length);
-  const addedCount = $derived(rows.filter((r) => r.added).length);
-  const forConnectionsCount = $derived(rows.filter((r) => r.connection !== null && whenKept(r)).length);
-  /** Where a row comes from, as the Publisher filter names it. */
-  const origin = (row: Row): string => (row.source.verified ? `v:${row.source.vendor}` : `s:${row.source.id}`);
-  const origins = $derived.by(() => {
-    const counts = new Map<string, { label: string; count: number }>();
-    for (const row of listed) {
-      const key = origin(row);
-      const have = counts.get(key) ?? { label: row.source.verified ? vendorName(row.source.vendor) : row.source.spec, count: 0 };
-      have.count += 1;
-      counts.set(key, have);
-    }
-    return [...counts.entries()].map(([value, o]) => ({ value, ...o })).sort((a, b) => a.label.localeCompare(b.label));
-  });
-  const matches = $derived(listed.filter((row) => {
-    const { skill, added } = row;
-    if (from && origin(row) !== from) return false;
-    if (only === "added" && !added) return false;
-    if (forConnections && row.connection === null) return false;
-    // Every word typed has to be somewhere in the skill's name, group, publisher or description.
+  const matches = $derived(rows.filter(({ skill }) => {
+    // Every word typed has to be somewhere in the skill's name, group or description.
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-    const text = `${skill.name} ${skill.id} ${skill.group} ${vendorName(row.source.vendor)} ${skill.description}`.toLowerCase();
+    const text = `${skill.name} ${skill.id} ${skill.group} ${skill.description}`.toLowerCase();
     return words.every((w) => text.includes(w));
-  }).sort((a, b) =>
-    (forConnections ? (a.connection ?? 2) - (b.connection ?? 2) : 0)
-    || a.skill.name.localeCompare(b.skill.name, undefined, { sensitivity: "base" })));
+  }));
   const shown = $derived(showAll ? matches : matches.slice(0, MOST));
   // No source has been read yet and none has failed: a room in its first minute.
   const firstRead = $derived(sources.length > 0 && sources.every((s) => s.read_at === null && s.error === null));
-  // Entries the sources answer names that have not arrived yet.
-  const listsArriving = $derived(sources.some((s) => s.revision > 0) && lists.isPending);
   const failed = $derived(sources.filter((s) => s.error));
-  const sourcesListed = $derived(sources.length <= SOURCES_UNFOLDED || sourcesShown || sourcesOpen || failed.length > 0);
-  /** Skills in the room's catalog from a source the room no longer reads:
-   * still attachable, and still the admin's to take off. */
-  const leftBehind = $derived.by(() => {
-    if (page.data === undefined || listsArriving || lists.isError || firstRead) return [];
-    const here = new Set(rows.filter((r) => r.added).map((r) => r.skill.id));
-    return Object.entries(page.data.added).filter(([id]) => !here.has(id)).map(([id, origin]) => ({ id, ...origin }));
-  });
+  const copiedEarlier = $derived(Object.keys(page.data?.added ?? {}).length);
   /** The verified sources this room does not read, for a room that keeps its own list. */
   const notRead = $derived.by(() => {
     const have = new Set(sources.map((s) => s.spec.toLowerCase()));
@@ -217,15 +157,30 @@
 
   const short = (commit: string): string => commit.slice(0, 7);
   const key = (row: Row): string => row.source.id + row.skill.path;
+  const plural = (n: number, one: string): string => (n === 1 ? `1 ${one}` : `${n} ${one}s`);
+
+  /** A row's licence in a word, and how many of its skills are listed with
+   * a link only when some but not all are. */
+  function licence(o: SkillOffer): { word: string; links: string } {
+    if (o.count === 0) return { word: "", links: "" };
+    if (o.link_only === o.count) return { word: "Link only", links: "" };
+    return { word: o.licence || "Stated per skill", links: o.link_only > 0 ? `${o.link_only} link only` : "" };
+  }
+
+  /** When the room last read a row. */
+  function readAt(o: SkillOffer): string {
+    if (o.read_at !== null) return o.reading ? "Reading now" : `Read ${relativeTime(o.read_at)}`;
+    if (o.error) return "Could not be read";
+    return o.reading || firstRead ? "Reading for the first time" : "Not read yet";
+  }
 
   /** Where the room's copy of a source stands, in a few words. */
   function standing(s: SkillSource): string {
-    const count = s.count === 1 ? "1 skill" : `${s.count} skills`;
     if (s.read_at === null) {
       if (s.error) return "could not be read";
       return s.reading || firstRead ? "reading for the first time" : "not read yet";
     }
-    const held = `${count}, at ${short(s.commit)}`;
+    const held = `${plural(s.count, "skill")}, at ${short(s.commit)}`;
     if (s.error) return `${held}, read ${relativeTime(s.read_at)}; the last read failed`;
     return s.reading ? `${held}; reading now` : `${held}, read ${relativeTime(s.read_at)}`;
   }
@@ -234,41 +189,53 @@
     await queryClient.invalidateQueries({ queryKey: ["admin", "skills", "sources"] });
   }
 
-  /** The room's catalog changed: an agent's Skills section picks from it. */
-  function catalogChanged(): void {
-    void queryClient.invalidateQueries({ queryKey: ["catalog", "skills"] });
+  /** What is offered changed: an agent's Skills section lists it. */
+  function offeredChanged(): void {
+    void queryClient.invalidateQueries({ queryKey: ["catalog", "skills", "vendor"] });
   }
 
-  async function add(row: Row): Promise<void> {
-    busy = key(row);
+  function toggleOpen(o: SkillOffer): void {
+    open = open === o.id ? null : o.id;
+    search = "";
+    showAll = false;
+  }
+
+  async function setOffered(o: SkillOffer, on: boolean): Promise<void> {
+    busy = o.id;
     try {
-      const made = await addCommunitySkill(row.source.id, row.skill.path);
-      catalogChanged();
+      await setSkillsOffered(o.id, on);
+      offeredChanged();
       await reload();
-      toast.success(`${made.name} added`, "It is in the room's catalog. An agent's owner can attach it under Skills.");
-      if (preview !== null && key(preview.row) === key(row)) preview = null;
+      if (on) {
+        toast.success(`${o.name} skills are offered`, "The owner of any agent can add them under Vendor skills.");
+      } else {
+        toast.success(`${o.name} skills are no longer offered`, "An agent that already carries one keeps it.");
+      }
     } catch (err) {
-      toast.error("Could not add that skill", errorMessage(err, "Try again."));
+      toast.error("Could not change that", errorMessage(err, "Try again."));
     } finally {
       busy = "";
     }
   }
 
-  async function remove(id: string, name: string, busyKey: string): Promise<void> {
-    busy = busyKey;
+  async function offerConnected(): Promise<void> {
+    busy = "connected";
     try {
-      await removeCommunitySkill(id);
-      catalogChanged();
+      const done = await offerConnectedSkills();
+      offeredChanged();
       await reload();
-      toast.success(`${name} taken off the catalog`, "An agent that already carries it keeps its copy.");
+      toast.success(
+        done.turned_on.length === 1 ? "1 connected vendor offered" : `${done.turned_on.length} connected vendors offered`,
+        "The owner of any agent can add their skills under Vendor skills.",
+      );
     } catch (err) {
-      toast.error("Could not remove that skill", errorMessage(err, "Try again."));
+      toast.error("Could not offer the connected vendors", errorMessage(err, "Try again."));
     } finally {
       busy = "";
     }
   }
 
-  async function open(row: Row): Promise<void> {
+  async function show(row: Row): Promise<void> {
     preview = { row, body: null, error: "" };
     try {
       const body = await fetchCommunitySkillPreview(row.source.id, row.skill.path);
@@ -290,7 +257,7 @@
       watchForAWhile();
       await reload();
     } catch (err) {
-      sourceError = errorMessage(err, "Could not save the sources.");
+      sourceError = errorMessage(err, "Could not save the repositories.");
     } finally {
       busy = "";
     }
@@ -306,7 +273,7 @@
       watchForAWhile();
       await reload();
     } catch (err) {
-      toast.error("Could not start reading the sources", errorMessage(err, "Try again."));
+      toast.error("Could not start reading the repositories", errorMessage(err, "Try again."));
     } finally {
       busy = "";
     }
@@ -317,9 +284,12 @@
   <div class="page__header">
     <h2 id="skills-heading" class="page__title">Skills</h2>
     <p class="page__lead">
-      Skills from the publishers' own repositories, for the vendors this room can connect to. Add one and it joins the
-      room's catalog, where an agent's owner can attach it. The room copies it at the version you add, so it does not
-      change under an agent later.
+      Choose which vendors' skills this room offers. When a vendor is offered, the owner of any agent can add its skills
+      from <strong>Vendor skills</strong> in the agent's Skills section. Nothing reaches an agent until its owner adds it.
+    </p>
+    <p class="page__lead">
+      Each vendor's skills come from the vendor's own public repository. The room copies a skill at the version it read,
+      so it does not change under an agent later.
     </p>
   </div>
 
@@ -328,154 +298,193 @@
   {:else if page.isError}
     <p class="panel__note">{errorMessage(page.error, "Could not read the skills just now.")}</p>
   {:else}
-    {#if page.data.writable === false}
-      <p class="panel__note" role="note">
-        This room's skills catalog is published from a repository, so the room does not write to it. You can look here; add a skill to that repository to offer it.
+    <div class="page__toolbar">
+      <p class="offers__count">
+        <strong>{plural(page.data.total, "skill")}</strong> from {plural(offers.length, "publisher")}
       </p>
-    {/if}
-
-    <div class="skills__bar">
-      <input class="skills__search" type="search" bind:value={search} placeholder="Search {total} skills" aria-label="Search the skills" autocomplete="off" />
-      <select bind:value={from} aria-label="Publisher">
-        <option value="">Every publisher</option>
-        {#each origins as o (o.value)}<option value={o.value}>{o.label} ({o.count})</option>{/each}
-      </select>
-      <select bind:value={only} aria-label="Show">
-        <option value="all">All</option>
-        <option value="added">In the room's catalog ({addedCount})</option>
-      </select>
-    </div>
-    <label class="skills__connections" class:skills__connections--off={connected.length === 0}>
-      <input type="checkbox" bind:checked={forConnections} disabled={connected.length === 0} />
-      <span>For this room's connections{connected.length > 0 ? ` (${forConnectionsCount})` : ""}</span>
-      <span class="skills__connections-note">
-        {#if connected.length === 0}
-          This room has no connection to a vendor listed here yet. Connect one under Integrations.
+      <button type="button" class="btn btn--primary" disabled={busy !== "" || toOffer.length === 0} onclick={offerConnected}>
+        {#if busy === "connected"}
+          Offering…
+        {:else if connectedRows.length > 0 && toOffer.length === 0}
+          Every connected vendor is offered
         {:else}
-          {connected.map(vendorName).join(", ")}. Their own skills first, then skills named for them.
+          Offer every connected vendor
         {/if}
-      </span>
-    </label>
+      </button>
+    </div>
+    <p class="offers__connected">
+      {#if connected.length === 0}
+        This room is not connected to a vendor yet. Connect one under Integrations, or offer any vendor below.
+      {:else if connectedRows.length === 0}
+        This room is connected to {connected.map(vendorName).join(", ")}. None of them publishes skills the room reads.
+      {:else}
+        This room is connected to {connectedRows.map((o) => o.name).join(", ")}. They are listed first.
+      {/if}
+    </p>
 
     {#if failed.length > 3}
       <p class="panel__note fail" role="alert">
-        {failed.length} sources could not be read. The list shows the copy the room has of each. Each one's reason is beside it under Sources.
+        {failed.length} repositories could not be read. The page shows the copy the room has of each. Each one's reason is beside it under Repositories.
       </p>
     {:else}
       {#each failed as s (s.id)}
         <p class="panel__note fail" role="alert">
           {s.error}.
-          {#if s.read_at !== null}The list shows what the room read {relativeTime(s.read_at)}.{/if}
+          {#if s.read_at !== null}The page shows what the room read {relativeTime(s.read_at)}.{/if}
         </p>
       {/each}
     {/if}
 
-    {#if lists.isError}
-      <p class="panel__note fail" role="alert">
-        Could not open the list of skills just now.
-        <button type="button" class="btn--link" onclick={() => { void reload(); void lists.refetch(); }}>Try again</button>
-      </p>
-    {:else if matches.length === 0}
-      {#if firstRead}
-        <p class="panel__empty" role="status">Reading sources for the first time. The skills appear here when the first read lands.</p>
-      {:else if listsArriving}
-        <p class="panel__empty" role="status">Opening the list…</p>
-      {:else}
-        <p class="panel__empty">{total === 0 && !forConnections ? "No skills yet. Add a source below." : "No skill matches that."}</p>
-      {/if}
+    {#if offers.length === 0}
+      <p class="panel__empty">This room reads no repository. Add one under Repositories.</p>
     {:else}
-      <ul class="skills__list">
-        {#each shown as row (key(row))}
-          {@const s = row.skill}
-          {@const linkOnly = s.terms === "link"}
-          <li class="skills__row">
-            <div class="skills__text">
-              <p class="skills__name">
-                {s.name}
-                {#if row.source.verified}
-                  <span class="chip skills__have" title="Read from {vendorName(row.source.vendor)}'s own repository">Verified · {vendorName(row.source.vendor)}</span>
-                {/if}
-                {#if s.group}<span class="chip">{s.group}</span>{/if}
-                {#if row.added}<span class="chip skills__have">In the catalog</span>{/if}
-                {#if linkOnly}<span class="chip">Link only</span>{/if}
-              </p>
-              <p class="skills__desc">{s.description}</p>
-              <p class="skills__meta">
-                <a href={row.source.page} target="_blank" rel="noopener noreferrer">{row.source.repo}</a>
-                · {s.license || "no licence stated"}
-                · {s.files} file{s.files === 1 ? "" : "s"}{#if s.scripts > 0}, {s.scripts} of them script{s.scripts === 1 ? "" : "s"}{/if}
-                {#if row.added && row.addedCommit !== row.commit}· a newer version is out{/if}
-              </p>
-              {#if linkOnly}
-                <p class="skills__terms">Its publisher's terms do not allow a copy, so the room lists it and links to it.</p>
+      <div class="table-card">
+        <table class="panel__table offers">
+          <thead>
+            <tr>
+              <th scope="col" class="offers__col-switch">Offered</th>
+              <th scope="col" class="offers__col-publisher">Publisher</th>
+              <th scope="col">Skills</th>
+              <th scope="col">Licence</th>
+              <th scope="col">Last read</th>
+              <th scope="col"><span class="panel__sr">Its skills</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each offers as o (o.id)}
+              {@const isOpen = open === o.id}
+              {@const terms = licence(o)}
+              <tr class="offers__row" class:offers__row--open={isOpen}>
+                <td class="offers__switch">
+                  <button
+                    type="button"
+                    role="switch"
+                    class="switch"
+                    aria-checked={o.offered}
+                    aria-label="Offer {o.name} skills to this room's agents"
+                    disabled={busy !== ""}
+                    onclick={() => setOffered(o, !o.offered)}
+                  >
+                    <span class="switch__thumb" aria-hidden="true"></span>
+                  </button>
+                  <span class="offers__state" class:offers__state--on={o.offered}>{o.offered ? "Offered" : "Not offered"}</span>
+                </td>
+                <td>
+                  <div class="offers__who">
+                    <span class="offers__name">{o.name}</span>
+                    {#if o.verified}
+                      <span class="chip offers__ok" title="Read from {vendorName(o.vendor)}'s own public repository">Verified</span>
+                    {:else}
+                      <span class="chip" title="A repository an admin of this room added">Not verified</span>
+                    {/if}
+                    {#if o.connected}<span class="chip" title="This room has a connection to {vendorName(o.vendor)}">Connected</span>{/if}
+                  </div>
+                  {#if o.note}<p class="offers__note">{o.note}</p>{/if}
+                </td>
+                <td class="offers__num">{o.count}</td>
+                <td class="offers__licence">
+                  {terms.word}
+                  {#if terms.links}<span class="offers__links">{terms.links}</span>{/if}
+                </td>
+                <td class="offers__read" class:fail={o.error !== null}>{readAt(o)}</td>
+                <td class="panel__cell--right">
+                  <button type="button" class="btn btn--quiet" aria-expanded={isOpen} disabled={o.count === 0} onclick={() => toggleOpen(o)}>
+                    {isOpen ? "Hide skills" : "Show skills"}
+                  </button>
+                </td>
+              </tr>
+              {#if isOpen}
+                <tr class="offers__open">
+                  <td colspan="6">
+                    <div class="offers__inside">
+                      <input class="offers__search" type="search" bind:value={search}
+                        placeholder="Search {o.name} skills" aria-label="Search {o.name} skills" autocomplete="off" />
+                      {#if lists.isError}
+                        <p class="panel__note fail" role="alert">
+                          Could not open the list of skills just now.
+                          <button type="button" class="btn--link" onclick={() => { void reload(); void lists.refetch(); }}>Try again</button>
+                        </p>
+                      {:else if lists.isPending}
+                        <p class="panel__empty" role="status">Opening the list…</p>
+                      {:else if matches.length === 0}
+                        <p class="panel__empty">No skill matches that.</p>
+                      {:else}
+                        <ul class="skills__list">
+                          {#each shown as row (key(row))}
+                            {@const s = row.skill}
+                            {@const linkOnly = s.terms === "link"}
+                            <li class="skills__row">
+                              <div class="skills__text">
+                                <p class="skills__name">
+                                  {s.name}
+                                  {#if s.group}<span class="chip">{s.group}</span>{/if}
+                                  {#if linkOnly}<span class="chip">Link only</span>{/if}
+                                </p>
+                                <p class="skills__desc">{s.description}</p>
+                                <p class="skills__meta">
+                                  <a href={row.source.page} target="_blank" rel="noopener noreferrer">{row.source.repo}</a>
+                                  · {s.license || "no licence stated"}
+                                  · {plural(s.files, "file")}{#if s.scripts > 0}, {s.scripts} of them script{s.scripts === 1 ? "" : "s"}{/if}
+                                </p>
+                                {#if linkOnly}
+                                  <p class="skills__terms">Its publisher's terms do not allow a copy. It is listed with a link and cannot be added to an agent.</p>
+                                {/if}
+                              </div>
+                              <div class="skills__actions">
+                                <button type="button" class="btn btn--quiet" onclick={() => show(row)}>Preview</button>
+                                {#if linkOnly}
+                                  <a class="btn" href={publisherPage(row)} target="_blank" rel="noopener noreferrer">Open at {o.name}</a>
+                                {/if}
+                              </div>
+                            </li>
+                          {/each}
+                        </ul>
+                        {#if matches.length > shown.length}
+                          <div><button type="button" class="btn btn--quiet" onclick={() => (showAll = true)}>Show all {matches.length}</button></div>
+                        {/if}
+                      {/if}
+                    </div>
+                  </td>
+                </tr>
               {/if}
-              {#if row.source.note}<p class="skills__terms">{row.source.note}</p>{/if}
-            </div>
-            <div class="skills__actions">
-              <button type="button" class="btn btn--quiet" onclick={() => open(row)}>Preview</button>
-              {#if linkOnly}
-                <a class="btn" href={publisherPage(row)} target="_blank" rel="noopener noreferrer">Open at {vendorName(row.source.vendor)}</a>
-              {:else if row.added}
-                {#if row.addedCommit !== row.commit}
-                  <button type="button" class="btn" disabled={busy !== "" || !writable} onclick={() => add(row)}>Update</button>
-                {/if}
-                <button type="button" class="btn btn--quiet" disabled={busy !== "" || !writable} onclick={() => remove(s.id, s.name, key(row))}>Remove</button>
-              {:else}
-                <button type="button" class="btn" disabled={busy !== "" || row.taken || !writable}
-                  title={row.taken ? "The room's catalog already has a skill of this name" : undefined} onclick={() => add(row)}>
-                  {busy === key(row) ? "Adding…" : "Add"}
-                </button>
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
-      {#if matches.length > shown.length}
-        <div><button type="button" class="btn btn--quiet" onclick={() => (showAll = true)}>Show all {matches.length}</button></div>
-      {/if}
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
 
-    {#if leftBehind.length > 0}
-      <h3 class="panel__subheading">In the catalog from a source this room no longer reads</h3>
-      <p class="page__foot">Agents can still be given these. Remove takes one off the catalog; an agent that carries it keeps its copy.</p>
-      <ul class="skills__list">
-        {#each leftBehind as left (left.id)}
-          <li class="skills__row">
-            <div class="skills__text">
-              <p class="skills__name">{left.id}</p>
-              <p class="skills__meta">{left.source}, in {left.path}</p>
-            </div>
-            <div class="skills__actions">
-              <button type="button" class="btn btn--quiet" disabled={busy !== "" || !writable} onclick={() => remove(left.id, left.id, `left:${left.id}`)}>Remove</button>
-            </div>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-
-    <h3 class="panel__subheading">Sources</h3>
-    <p class="page__foot">
-      Public repositories the room reads skills from, with no account and no key. The room reads them every six hours and keeps its own copy, which is what this page shows.
-      A verified source is its publisher's own repository, on the list the room comes with for the vendors it can connect to.
-      <button type="button" class="btn--link" onclick={() => (sourcesOpen = !sourcesOpen)}>{sourcesOpen ? "Done" : "Change"}</button>
-    </p>
-    {#if sources.length > SOURCES_UNFOLDED}
-      <p class="skills__standing">
-        {sources.length} sources, {sources.filter((s) => s.verified).length} of them verified, hold {sources.reduce((n, s) => n + s.count, 0)} skills.
-        {#if failed.length > 0}{failed.length === 1 ? "1 could not be read." : `${failed.length} could not be read.`}{/if}
-        {#if failed.length === 0 && !sourcesOpen}
-          <button type="button" class="btn--link" onclick={() => (sourcesShown = !sourcesShown)}>{sourcesShown ? "Hide the sources" : "Show the sources"}</button>
-        {/if}
+    {#if copiedEarlier > 0}
+      <p class="page__foot">
+        {plural(copiedEarlier, "skill")} copied into this room's own catalog earlier {copiedEarlier === 1 ? "stays" : "stay"} there, under Company skills.
       </p>
     {/if}
-    <ul class="skills__sources" hidden={!sourcesListed}>
+
+    <h3 class="panel__subheading">Repositories</h3>
+    <p class="offers__connected">
+      The room reads {sources.length === 1 ? "1 public repository" : `${sources.length} public repositories`} every six hours, with no account and no key, and keeps its own copy, which is what this page shows.
+      {#if failed.length > 0}{failed.length === 1 ? "1 could not be read." : `${failed.length} could not be read.`}{/if}
+    </p>
+    <div class="offers__links-row">
+      {#if !sourcesOpen && failed.length === 0}
+        <button type="button" class="btn btn--quiet" onclick={() => (sourcesShown = !sourcesShown)}>
+          {sourcesShown ? "Hide the repositories" : "Show the repositories"}
+        </button>
+      {/if}
+      <button type="button" class="btn btn--quiet" onclick={() => (sourcesOpen = !sourcesOpen)}>
+        {sourcesOpen ? "Done changing" : "Add or remove a repository"}
+      </button>
+      <button type="button" class="btn btn--quiet" disabled={refreshing || busy !== ""} onclick={refresh}>
+        {refreshing || busy === "refresh" ? "Checking in the background" : "Check for new skills now"}
+      </button>
+    </div>
+    <ul class="skills__sources" hidden={!(sourcesShown || sourcesOpen || failed.length > 0)}>
       {#each sources as s (s.id)}
         <li>
           <a href={s.page} target="_blank" rel="noopener noreferrer">{s.repo}</a>
           {#if s.under}<code>{s.under}</code>{/if}
-          {#if s.verified}<span class="chip skills__have">Verified · {vendorName(s.vendor)}</span>{/if}
+          {#if s.verified}<span class="chip offers__ok">Verified · {vendorName(s.vendor)}</span>{/if}
           <span class="quiet" class:fail={s.error !== null}>
-            {standing(s)}{#if s.terms === "link"}; link only{/if}{#if s.when_connected}; listed with For this room's connections{/if}{#if s.error}: {s.error}{/if}
+            {standing(s)}{#if s.terms === "link"}; link only{/if}{#if s.error}: {s.error}{/if}
           </span>
           {#if sourcesOpen}
             <button type="button" class="btn btn--quiet" disabled={busy !== ""} onclick={() => saveSources(sources.filter((x) => x.id !== s.id).map((x) => x.spec))}>Remove</button>
@@ -486,43 +495,38 @@
     {#if sourcesOpen}
       {#if notRead.length > 0}
         <p class="page__foot">
-          This room does not read {notRead.length === 1 ? "1 verified source" : `${notRead.length} verified sources`}.
+          This room does not read {notRead.length === 1 ? "1 verified repository" : `${notRead.length} verified repositories`}.
           <button type="button" class="btn btn--quiet" disabled={busy !== ""} onclick={() => saveSources([...sources.map((x) => x.spec), ...notRead])}>
-            Add the {notRead.length === 1 ? "verified source" : `${notRead.length} verified sources`}
+            Add {notRead.length === 1 ? "it" : "them"}
           </button>
         </p>
       {/if}
       <form class="skills__add" onsubmit={(e) => { e.preventDefault(); if (newSource.trim()) void saveSources([...sources.map((x) => x.spec), newSource.trim()]); }}>
         <input type="text" bind:value={newSource} placeholder="owner/repo, or gitlab.com/group/project" aria-label="A public repository" autocomplete="off" spellcheck="false" />
-        <button type="submit" class="btn" disabled={busy !== "" || newSource.trim() === ""}>Add source</button>
+        <button type="submit" class="btn" disabled={busy !== "" || newSource.trim() === ""}>Add repository</button>
       </form>
       {#if sourceError}<p class="panel__note fail" role="alert">{sourceError}</p>{/if}
       <p class="page__foot">
         Any public repository on GitHub or GitLab whose folders hold a SKILL.md. Add <code>@tag</code> to keep to one version, and <code>:folder</code> to read one folder of it.
-        Skills from a repository you add are not verified.
+        A repository you add is a row of its own above, marked Not verified, with its own switch.
       </p>
     {/if}
-    <div>
-      <button type="button" class="btn btn--quiet" disabled={refreshing || busy !== ""} onclick={refresh}>
-        {refreshing || busy === "refresh" ? "Refreshing in the background" : "Check the sources for new skills"}
-      </button>
-    </div>
   {/if}
 </section>
 
 <Modal open={preview !== null} title={preview?.row.skill.name ?? ""} size="wide" onclose={() => (preview = null)}>
   {#if preview}
     {@const seen = preview.row}
-    <p class="page__foot">
-      From <a href={seen.source.page} target="_blank" rel="noopener noreferrer">{seen.source.repo}</a>, in <code>{seen.skill.path}</code>.
+    <p class="skills__about">
+      From <a href={seen.source.page} target="_blank" rel="noopener noreferrer">{seen.source.repo}</a>, in <code>{seen.skill.path}</code>, at <code>{short(seen.commit)}</code>.
       {#if seen.source.verified}Verified: this is {vendorName(seen.source.vendor)}'s own repository.{/if}
       {seen.skill.license ? `Licence: ${seen.skill.license}.` : "No licence is stated."}
       {#if seen.skill.terms === "link"}
-        Its publisher's terms do not allow a copy, so it cannot be added. Read it at the publisher.
+        Its publisher's terms do not allow a copy, so it cannot be added to an agent. Read it at the publisher.
       {:else if seen.source.verified}
         A copy keeps the publisher's licence and notice files beside the skill.
       {/if}
-      {#if seen.skill.scripts > 0}It carries {seen.skill.scripts} script{seen.skill.scripts === 1 ? "" : "s"}; an agent runs one only if it has a tool that can.{/if}
+      {#if seen.skill.scripts > 0}It carries {plural(seen.skill.scripts, "script")}; an agent runs one only if it has a tool that can.{/if}
       {seen.source.note}
     </p>
     {#if preview.error}
@@ -539,47 +543,184 @@
     {/if}
   {/if}
   {#snippet footer()}
-    <button type="button" class="btn" onclick={() => (preview = null)}>Close</button>
     {#if preview && preview.row.skill.terms === "link"}
-      <a class="btn btn--primary" href={publisherPage(preview.row)} target="_blank" rel="noopener noreferrer">Open at {vendorName(preview.row.source.vendor)}</a>
-    {:else if preview && !preview.row.added}
-      <button type="button" class="btn btn--primary" disabled={busy !== "" || preview.row.taken || !writable}
-        onclick={() => preview && add(preview.row)}>Add to the catalog</button>
+      <a class="btn" href={publisherPage(preview.row)} target="_blank" rel="noopener noreferrer">Open at the publisher</a>
     {/if}
+    <button type="button" class="btn btn--primary" onclick={() => (preview = null)}>Done</button>
   {/snippet}
 </Modal>
 
 <style>
-  .skills__bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-sm);
-    margin-bottom: var(--space-md);
+  .offers__count {
+    margin: 0;
+    color: var(--ink);
+    font-size: 1rem;
   }
 
-  .skills__search {
-    flex: 1 1 16rem;
+  .offers__connected {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.9rem;
   }
 
-  /* The one filter that changes what the list is for sits on its own line, said in full. */
-  .skills__connections {
+  .offers td {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    color: var(--ink);
+    font-size: 0.9rem;
+  }
+
+  .offers__col-switch {
+    width: 10.5rem;
+  }
+
+  .offers__col-publisher {
+    width: 42%;
+  }
+
+  .offers__switch {
+    white-space: nowrap;
+  }
+
+  .offers__switch .switch {
+    vertical-align: middle;
+  }
+
+  /* The name and what is said of it stay on one line. */
+  .offers__who {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
+    gap: var(--space-2xs);
+    white-space: nowrap;
+  }
+
+  .offers__name {
+    margin-right: var(--space-2xs);
+    font-weight: 600;
+  }
+
+  .offers__note {
+    max-width: 34rem;
+    margin: 0.25rem 0 0;
+    color: var(--ink);
+    font-size: 0.8rem;
+  }
+
+  .offers__ok {
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+
+  .offers__links-row {
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-xs);
-    margin-bottom: var(--space-md);
+  }
+
+  .offers__num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .offers__licence {
+    white-space: nowrap;
+  }
+
+  .offers__links {
+    display: block;
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .offers__read {
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .offers__state {
+    margin-left: var(--space-xs);
+    color: var(--muted);
+    font-size: 0.85rem;
+    vertical-align: middle;
+  }
+
+  .offers__state--on {
     color: var(--ink);
     font-weight: 600;
   }
 
-  .skills__connections--off {
-    font-weight: 400;
+  /* The open row and its list read as one block. */
+  .offers__row--open td {
+    border-bottom-color: transparent;
+    background: var(--accent-soft);
   }
 
-  .skills__connections-note {
+  .offers .offers__open td {
+    padding: 0 var(--space-md) var(--space-md);
+    background: var(--accent-soft);
+  }
+
+  .offers .offers__open:hover td {
+    background: var(--accent-soft);
+  }
+
+  .offers__inside {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+  }
+
+  .offers__search {
+    max-width: 24rem;
+  }
+
+  /* One switch a row: a track and a thumb, on in the room's ok colour. */
+  .switch {
+    position: relative;
+    width: 2.25rem;
+    height: 1.25rem;
+    padding: 0;
+    border: 1px solid var(--ring);
+    border-radius: 999px;
+    background: var(--border);
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease;
+  }
+
+  .switch__thumb {
+    position: absolute;
+    top: 1px;
+    left: 1px;
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    background: var(--panel);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+    transition: transform 0.15s ease;
+  }
+
+  .switch[aria-checked="true"] {
+    border-color: var(--ok);
+    background: var(--ok);
+  }
+
+  .switch[aria-checked="true"] .switch__thumb {
+    transform: translateX(1rem);
+  }
+
+  .switch:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .switch:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .skills__about {
+    margin: 0;
     color: var(--ink);
-    font-size: 0.85rem;
-    font-weight: 400;
+    font-size: 0.9rem;
   }
 
   .skills__terms {
@@ -595,7 +736,8 @@
     padding: 0;
     list-style: none;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
   }
 
   .skills__row {
@@ -603,7 +745,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: var(--space-md);
-    padding: var(--space-md);
+    padding: var(--space-sm) var(--space-md);
     border-bottom: 1px solid var(--border);
   }
 
@@ -623,11 +765,6 @@
     margin: 0;
     color: var(--ink);
     font-weight: 600;
-  }
-
-  .skills__have {
-    border-color: var(--ok);
-    color: var(--ok);
   }
 
   /* Two lines say what a skill is for; Preview has the rest. */
@@ -661,12 +798,6 @@
     margin: 0 0 var(--space-sm);
     padding: 0;
     list-style: none;
-    font-size: 0.9rem;
-  }
-
-  .skills__standing {
-    margin: 0 0 var(--space-sm);
-    color: var(--ink);
     font-size: 0.9rem;
   }
 

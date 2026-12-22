@@ -492,12 +492,14 @@ def _stage_skills(
     marketplace_catalog = read_marketplace_catalog(storage, config.skills_bucket)
 
     for entry in agent.skills:
-        if entry.get("source") == "local":
+        if entry.get("source") in ("local", "vendor"):
             # Local skills live in the repo bundle already; staging is
             # catalog-only. No current path reaches this (compose only runs
             # pre-repo-creation, before a local skill could exist), but a
             # local entry carries no "team" key, so falling through to the
-            # lookups below would KeyError.
+            # lookups below would KeyError. The same goes for a skill that
+            # came from its publisher's repository: its files are in the
+            # agent's repository and the catalog does not hold it.
             resolved_entries.append(entry)
             continue
 

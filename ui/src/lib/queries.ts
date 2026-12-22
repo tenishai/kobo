@@ -12,8 +12,9 @@
 //   ["agents", name, "learnings"]                   - an agent's learnings
 //                                                      queue, every status
 //                                                      (daily-learnings spec)
-//   ["agents", name, "skills"]                      - an agent's skills (catalog + local)
-//   ["agents", name, "skills", "suggested"]         - catalog skills for the
+//   ["agents", name, "skills"]                      - an agent's skills (catalog,
+//                                                      vendor and local)
+//   ["agents", name, "skills", "suggested"]         - skills for the
 //                                                      connections it holds
 //   ["agents", name, "intake"]                      - an agent's intake files
 //   ["agents", name, "tooling"]                     - an agent's tooling files
@@ -55,9 +56,12 @@
 //   ["catalog", "skills"]                           - the whole skills
 //                                                      catalogue, searched in
 //                                                      the page
+//   ["catalog", "skills", "vendor"]                 - the skills of the
+//                                                      publishers an admin
+//                                                      offers
 //   ["admin", "skills", "sources"]                  - the admin Skills page's
-//                                                      sources and their state
-//   ["admin", "skills", "entries", "id:rev,..."]    - every source's skills
+//                                                      rows, sources and state
+//   ["admin", "skills", "entries", "id:rev,..."]    - the open row's skills
 //                                                      at the revisions named
 //   ["catalog", "personas", {q, team, scope}]       - a persona catalog search
 //   ["personas", "movable"]                         - the persona ids the
@@ -235,6 +239,7 @@ import {
   fetchRecommendedSkills,
   fetchSkillsCatalogue,
   fetchSuggestedSkills,
+  fetchVendorSkills,
   fetchSkillSourceEntries,
   fetchSkillSources,
   fetchRequestable,
@@ -526,9 +531,24 @@ export function skillsCatalogueQuery(enabled = true) {
   });
 }
 
-/** Catalog skills for the connections an agent holds something on. Asked
- * for when the Skills section's suggestions are opened; kept a short while,
- * since a grant made on the Access section changes it. */
+/** The skills of the publishers an admin offers, one answer for every
+ * agent's Skills tab: the picker's Vendor skills. Searched in the page like
+ * the catalogue. Asked for when that list is first opened; kept a short
+ * while, since an admin's switch changes it. */
+export function vendorSkillsQuery(enabled = true) {
+  return queryOptions({
+    queryKey: ["catalog", "skills", "vendor"] as const,
+    queryFn: fetchVendorSkills,
+    enabled,
+    staleTime: 60_000,
+    retry: shouldRetry,
+  });
+}
+
+/** Skills for the connections an agent holds something on, and which
+ * connections those are. Asked for when the Skills section's suggestions
+ * or its Vendor skills are opened; kept a short while, since a grant made
+ * on the Access section changes it. */
 export function suggestedSkillsQuery(name: string, enabled = true) {
   return queryOptions({
     queryKey: ["agents", name, "skills", "suggested"] as const,
@@ -783,10 +803,11 @@ export function skillSourcesQuery(watch = false) {
   });
 }
 
-/** Every source's skills, at the revisions the sources answer names. The key
- * is those revisions, so the list is fetched again exactly when one moves,
- * and the answers for the ones that did not move come from the browser's
- * own cache. What was showing stays up while the new list arrives. */
+/** The skills of these sources (one publisher's, when its row is opened), at
+ * the revisions the sources answer names. The key is those revisions, so
+ * the list is fetched again exactly when one moves, and the answers for the
+ * ones that did not move come from the browser's own cache. What was
+ * showing stays up while the new list arrives. */
 export function skillSourceEntriesQuery(sources: { id: string; revision: number }[]) {
   const wanted = sources.filter((s) => s.revision > 0);
   return queryOptions({
@@ -1846,13 +1867,15 @@ export function addCatalogSkillMutation(queryClient: QueryClient, name: string) 
 }
 
 /**
- * Picks several catalog skills for this agent in one change (issue #266);
- * on success, invalidates that agent's skills query the same way the single
+ * Picks several skills for this agent in one change (issue #266), from the
+ * room's own catalog, from the publishers the room offers, or both; on
+ * success, invalidates that agent's skills query the same way the single
  * pick does.
  */
 export function addCatalogSkillsMutation(queryClient: QueryClient, name: string) {
   return {
-    mutationFn: (picks: { name: string; team: string }[]) => addCatalogSkills(name, picks),
+    mutationFn: ({ skills, vendor }: { skills: { name: string; team: string }[]; vendor: { source: string; path: string }[] }) =>
+      addCatalogSkills(name, skills, vendor),
     onSuccess: () => restarted(queryClient, name),
   };
 }

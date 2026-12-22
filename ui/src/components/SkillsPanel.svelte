@@ -1,8 +1,10 @@
 <script lang="ts">
   // What a ready agent can do, on top of what it knows (MemoryPanel's
-  // `bundle/knowledge/*.md`). Two provenance classes share one list: a
-  // catalog pick (read-only content, lives in the org's skills catalog —
-  // Remove only) and a local, guardrail-authored skill (edited here —
+  // `bundle/knowledge/*.md`). Three provenance classes share one list: a
+  // catalog pick (read-only content, lives in the org's skills catalog:
+  // Remove only), a skill from a publisher the room offers (read-only,
+  // copied from the publisher's repository at the commit the room read:
+  // Remove only) and a local, guardrail-authored skill (edited here:
   // Edit + Remove). Same rebuild-the-user-never-names convention as
   // MemoryPanel: copy speaks only of saving/adding/removing, never
   // "commit"/"deploy"/"repo"/"pipeline".
@@ -12,18 +14,20 @@
   // (`active`). Then: the agent's skills, which the room answers from its
   // own record without touching the agent's files (it checks those behind
   // the answer and says so, `checking`), and the skills catalogue, one
-  // answer for the whole catalogue that the browser keeps. Browsing and
-  // searching the catalogue is a pass over that list in the page
-  // (`lib/skillSearch`): no request per keystroke, no list cut short.
-  // Suggestions are asked for when that list is opened: skills for the
-  // connections this agent holds, then skills for what it does. The
-  // catalogue says which vendors the room is connected to and which skills
-  // are theirs or named for them, so "For this room's connections" is a
-  // pass over the same list.
+  // answer for the whole catalogue that the browser keeps. The picker has
+  // two lanes. Company skills is that catalogue. Vendor skills is the
+  // skills of the publishers a room admin offers, asked for when the
+  // picker is opened and kept the same way, each with its publisher,
+  // whether that is verified, its licence and its files; the skills for
+  // the connections this agent holds are listed first. One search box
+  // works in whichever lane is open, and searching is a pass over the list
+  // in the page (`lib/skillSearch`): no request per keystroke, no list cut
+  // short. Suggestions are asked for when that list is opened: skills for
+  // the connections this agent holds, then skills for what it does.
   //
   // Three affordances, three different shapes:
-  //   - One picker over two lists (issue #266): "Browse the catalog" (an
-  //     inline, toggleable search over the catalogue the page holds)
+  //   - One picker over its lists (issue #266): "Browse the catalog" (an
+  //     inline, toggleable search over the two lanes the page holds)
   //     and "Suggestions" each show a checkbox per row; the
   //     ticks feed one sticky "Save N skills" bar that sends ONE batch
   //     request at once, no second confirm (issue #287). The chosen rows
@@ -50,13 +54,21 @@
   import ErrorState from "./ErrorState.svelte";
   import Modal from "./Modal.svelte";
   import Skeleton from "./Skeleton.svelte";
-  import { errorMessage, readLocalSkill, type AgentSkill, type CatalogEntry } from "../lib/api";
+  import {
+    errorMessage,
+    fetchVendorSkillPreview,
+    readLocalSkill,
+    type AgentSkill,
+    type CatalogEntry,
+    type CommunitySkillPreview,
+    type VendorSkill,
+  } from "../lib/api";
   import {
     beginDelivery as noteDeliveryBegan,
     reportDelivery as noteDeliveryState,
   } from "../lib/delivery.svelte";
   import { lineDiff, type DiffLine } from "../lib/diff";
-  import { forConnections, indexSkills, searchSkills, skillTeams } from "../lib/skillSearch";
+  import { indexSkills, indexVendorSkills, searchSkills, searchVendorSkills, skillTeams } from "../lib/skillSearch";
   import { relativeTime } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import {
@@ -68,6 +80,7 @@
     saveLocalSkillMutation,
     skillsCatalogueQuery,
     suggestedSkillsQuery,
+    vendorSkillsQuery,
   } from "../lib/queries";
 
   let {
@@ -114,9 +127,17 @@
   const recommended = createQuery(() =>
     recommendedSkillsQuery(recommendWho, recommendWhat, shown && suggestionsOpen),
   );
+  // The picker, and which of its two lanes is open.
+  let catalogOpen = $state(false);
+  let lane = $state<"company" | "vendor">("company");
   // Skills for the connections this agent holds, asked for with the list.
+  // The Vendor skills lane asks too: it lists those connections' skills first.
   // svelte-ignore state_referenced_locally
-  const suggested = createQuery(() => suggestedSkillsQuery(agentName, shown && suggestionsOpen));
+  const suggested = createQuery(() =>
+    suggestedSkillsQuery(agentName, shown && (suggestionsOpen || (catalogOpen && lane === "vendor"))),
+  );
+  // The skills of the publishers an admin offers, asked for with the picker.
+  const vendor = createQuery(() => vendorSkillsQuery(shown && catalogOpen));
   // svelte-ignore state_referenced_locally
   const addPicked = createMutation(() => (addCatalogSkillsMutation(queryClient, agentName)));
   // svelte-ignore state_referenced_locally
@@ -291,41 +312,43 @@
   // The search runs in the page over the catalogue the panel holds, so the
   // list follows each keystroke with nothing asked of the room.
 
-  let catalogOpen = $state(false);
+  // One search box for whichever lane is open.
   let catalogQ = $state("");
   // "" means "All teams" — a <select>'s DOM value is always a string;
   // converted to `null` only where the search params are committed, below.
   let catalogTeamFilter = $state("");
+  // "" means every offered vendor; else one offered publisher's id.
+  let vendorFilter = $state("");
   // One error for the whole picker, rendered in BOTH lists: a failed add
   // from Suggestions used to show nothing at all (issue #266).
   let pickerError = $state<string | null>(null);
   // Ticked rows, by skill id (the name the agent carries it under), across
-  // both lists. Reassigned on every change so the derived count and the row
-  // checkboxes follow.
-  let picked = $state<Record<string, CatalogEntry>>({});
+  // both lanes and the suggestions. Reassigned on every change so the
+  // derived count and the row checkboxes follow.
+  type Pick = { lane: "company"; entry: CatalogEntry } | { lane: "vendor"; skill: VendorSkill };
+  let picked = $state<Record<string, Pick>>({});
   const pickedCount = $derived(Object.keys(picked).length);
 
   // The catalogue with each skill's search text made once, the teams that
   // publish in it, and what the search box and team filter leave of it.
   const catalogIndex = $derived(indexSkills(catalogue.data?.skills ?? []));
   const catalogTeams = $derived(skillTeams(catalogue.data?.skills ?? []));
-  // The vendors this room is connected to, and whether the list is kept to
-  // skills for them. Offered only in a room that has a connection.
-  const connected = $derived(catalogue.data?.connected ?? []);
-  let catalogForConnections = $state(false);
-  const catalogMatches = $derived.by(() => {
-    const found = searchSkills(catalogIndex, catalogQ, catalogTeamFilter);
-    return catalogForConnections && connected.length > 0 ? forConnections(found, connected) : found;
-  });
+  const catalogMatches = $derived(searchSkills(catalogIndex, catalogQ, catalogTeamFilter));
+
+  // The offered publishers and their skills, searched the same way. The
+  // vendors behind the connections this agent holds come first.
+  const offered = $derived(vendor.data?.publishers ?? []);
+  const offeredNames = $derived(Object.fromEntries(offered.map((o) => [o.id, o.name])));
+  const held = $derived((suggested.data?.connections ?? []).map((c) => c.id));
+  const heldOffered = $derived(offered.filter((o) => held.includes(o.vendor)));
+  const vendorIndex = $derived(indexVendorSkills(vendor.data?.skills ?? [], offeredNames));
+  const vendorMatches = $derived(searchVendorSkills(vendorIndex, catalogQ, vendorFilter, held));
 
   /** A vendor's name as the room gives it, or its id. */
   function vendorName(id: string): string {
     return catalogue.data?.publishers[id] ?? id;
   }
 
-  function namesOf(ids: string[]): string {
-    return ids.map(vendorName).join(", ");
-  }
   // A long list is drawn a screenful at a time; the count and the button
   // under it say how many there are, so nothing is left out unsaid.
   const CATALOG_ROWS_AT_FIRST = 100;
@@ -333,37 +356,30 @@
   const catalogRows = $derived(
     catalogShowAll ? catalogMatches : catalogMatches.slice(0, CATALOG_ROWS_AT_FIRST),
   );
+  const vendorRows = $derived(
+    catalogShowAll ? vendorMatches : vendorMatches.slice(0, CATALOG_ROWS_AT_FIRST),
+  );
+  const searching = $derived(catalogQ.trim().length > 0);
 
-  // Search combobox (shape ported from CreateModal's old skill-search
-  // station, adapted to this panel's BEM root and single-select-with-
-  // immediate-add semantics): the results list only shows while focus is
-  // somewhere in the search row or the dropdown itself, closing once focus
-  // leaves that subtree entirely — an Add click keeps focus inside (it moves
-  // to the button, still a descendant of the combobox root), so it never
-  // closes the dropdown out from under itself.
-  let catalogDropdownOpen = $state(false);
-
-  function closeCatalogDropdownOnFocusout(event: FocusEvent): void {
-    const next = event.relatedTarget;
-    const root = event.currentTarget as HTMLElement;
-    if (!(next instanceof Node) || !root.contains(next)) {
-      catalogDropdownOpen = false;
-    }
-  }
-
-  /** Toggles the catalog search section, resetting it fresh every time it
-   * opens — same "clean slate on open" idiom as CreateModal's own reset
-   * effect, just scoped to this toggle instead of a whole-modal `open`. */
+  /** Toggles the picker, resetting it fresh every time it opens: the same
+   * "clean slate on open" idiom as CreateModal's own reset effect, just
+   * scoped to this toggle instead of a whole-modal `open`. */
   function toggleCatalog(): void {
     catalogOpen = !catalogOpen;
     if (catalogOpen) {
       catalogQ = "";
       catalogTeamFilter = "";
-      catalogForConnections = false;
+      vendorFilter = "";
       pickerError = null;
       catalogShowAll = false;
-      catalogDropdownOpen = false;
     }
+  }
+
+  /** The other lane: what is typed in the search box stays, the list starts
+   * from its top. */
+  function openLane(next: "company" | "vendor"): void {
+    lane = next;
+    catalogShowAll = false;
   }
 
   /** Carried already, or on its way: either way the row says Added. An
@@ -372,17 +388,57 @@
     return (skills.data?.skills.some((s) => s.name === skillId) ?? false) || skillId in carried;
   }
 
-  function togglePick(entry: CatalogEntry): void {
-    if (alreadyCarried(entry.id)) {
+  /** The agent carries this skill from this publisher at an older commit
+   * than the one the room read last: adding it again brings it up to date. */
+  function newerOut(skill: VendorSkill): boolean {
+    if (skill.id in carried) {
+      return false;
+    }
+    const mine = skills.data?.skills.find((s) => s.name === skill.id);
+    return (
+      mine !== undefined && mine.source === "vendor" && mine.repo === skill.repo && mine.path === skill.path &&
+      mine.sha !== skill.commit
+    );
+  }
+
+  function togglePick(pick: Pick): void {
+    const id = pick.lane === "vendor" ? pick.skill.id : pick.entry.id;
+    if (alreadyCarried(id) && !(pick.lane === "vendor" && newerOut(pick.skill))) {
       return;
     }
     const next = { ...picked };
-    if (entry.id in next) {
-      delete next[entry.id];
+    if (id in next) {
+      delete next[id];
     } else {
-      next[entry.id] = entry;
+      next[id] = pick;
     }
     picked = next;
+  }
+
+  // --- Preview: one offered skill's instructions, before it is added --------
+
+  let seen = $state<{ skill: VendorSkill; body: CommunitySkillPreview | null; error: string } | null>(null);
+
+  async function openPreview(skill: VendorSkill): Promise<void> {
+    const same = (): boolean => seen !== null && seen.skill.source === skill.source && seen.skill.path === skill.path;
+    seen = { skill, body: null, error: "" };
+    try {
+      const body = await fetchVendorSkillPreview(skill.source, skill.path);
+      if (same()) seen = { skill, body, error: "" };
+    } catch (err) {
+      if (same()) seen = { skill, body: null, error: errorMessage(err, "Could not read that skill.") };
+    }
+  }
+
+  /** From the preview: add the skill it shows to this agent now, as one
+   * change of its own, and close. Its row joins the table at once. */
+  function addSeen(): void {
+    if (seen === null) {
+      return;
+    }
+    const { skill } = seen;
+    seen = null;
+    addPicks([{ lane: "vendor", skill }]);
   }
 
   function clearPicks(): void {
@@ -410,22 +466,43 @@
    * then on. A refused pick leaves the table and is named in the lists; a
    * failed request takes every row back and keeps the ticks for a retry. */
   function handleSavePicked(): void {
-    const entries = Object.values(picked);
-    if (entries.length === 0 || addPicked.isPending) {
+    addPicks(Object.values(picked));
+  }
+
+  /** Send these picks as one change. The sticky bar sends everything that
+   * is ticked; the preview sends the one skill it shows. */
+  function addPicks(picks: Pick[]): void {
+    if (picks.length === 0 || addPicked.isPending) {
       return;
     }
     pickerError = null;
-    const names = entries.map((entry) => entry.id);
+    const names = picks.map((pick) => (pick.lane === "vendor" ? pick.skill.id : pick.entry.id));
     const next = { ...carried };
-    for (const entry of entries) {
-      next[entry.id] = {
-        sha: null,
-        row: { name: entry.id, team: entry.team, source: "catalog", sha: null, editable: false },
-      };
+    for (const pick of picks) {
+      if (pick.lane === "vendor") {
+        const { skill } = pick;
+        next[skill.id] = {
+          sha: null,
+          row: {
+            // The commit is the one the list showed, so the row says it at once.
+            name: skill.id, team: null, source: "vendor", sha: skill.commit, editable: false,
+            publisher: offeredNames[skill.publisher] ?? skill.publisher, repo: skill.repo, path: skill.path,
+          },
+        };
+      } else {
+        const { entry } = pick;
+        next[entry.id] = {
+          sha: null,
+          row: { name: entry.id, team: entry.team, source: "catalog", sha: null, editable: false },
+        };
+      }
     }
     carried = next;
     addPicked.mutate(
-      entries.map((entry) => ({ name: entry.id, team: entry.team })),
+      {
+        skills: picks.flatMap((pick) => (pick.lane === "company" ? [{ name: pick.entry.id, team: pick.entry.team }] : [])),
+        vendor: picks.flatMap((pick) => (pick.lane === "vendor" ? [{ source: pick.skill.source, path: pick.skill.path }] : [])),
+      },
       {
         onSuccess: (result) => {
           const kept = { ...carried };
@@ -444,7 +521,8 @@
               result.refused.map((r) => `${r.name} (${r.reason})`).join("; ") +
               ".";
           }
-          picked = {};
+          // What was sent is no longer ticked; anything else ticked stays.
+          picked = Object.fromEntries(Object.entries(picked).filter(([id]) => !names.includes(id)));
         },
         onError: (err: unknown) => {
           const kept = { ...carried };
@@ -505,10 +583,16 @@
   }
 
   /** The provenance line under a row's name: `team · sha12` for a catalog
-   * pick, `local · editable` for a guardrail file. */
+   * pick, `publisher · repository · sha12` for a skill from a publisher the
+   * room offers, `local · editable` for a guardrail file. */
   function provenanceLine(skill: AgentSkill): string {
     if (skill.source === "local") {
       return "local · editable";
+    }
+    if (skill.source === "vendor") {
+      // An admin's own repository is named once: it is its own publisher.
+      const from = [...new Set([skill.publisher, skill.repo].filter((part): part is string => Boolean(part)))];
+      return [...from, skill.sha !== null ? shortSha(skill.sha) : "no pin yet"].join(" · ");
     }
     const team = skill.team ?? "unknown team";
     const sha = skill.sha !== null ? shortSha(skill.sha) : "no pin yet";
@@ -773,10 +857,63 @@
           checked={already || entry.id in picked}
           disabled={frozen || already}
           aria-label={`Select ${entry.name}`}
-          onchange={() => togglePick(entry)}
+          onchange={() => togglePick({ lane: "company", entry })}
         />
         <span>{already ? "Added" : "Select"}</span>
       </label>
+    </li>
+  {/snippet}
+
+  <!-- A skill of a publisher the room offers: who publishes it, whether
+       that is verified, its licence and its files, Preview, and the tick.
+       One its publisher allows a link to only has the link and the reason. -->
+  {#snippet vendorRow(skill: VendorSkill)}
+    {@const update = newerOut(skill)}
+    {@const already = alreadyCarried(skill.id) && !update}
+    {@const publisher = offeredNames[skill.publisher] ?? vendorName(skill.vendor || skill.publisher)}
+    <li class="catalog-row">
+      <span class="catalog-row__body">
+        <span class="catalog-row__head">
+          <span class="catalog-row__name">{skill.name}</span>
+          <span class="skills-panel__badge skills-panel__badge--publisher">{publisher}</span>
+          {#if skill.verified}
+            <span class="skills-panel__badge skills-panel__badge--verified" title="Read from {publisher}'s own public repository">Verified</span>
+          {:else}
+            <span class="skills-panel__badge" title="From a repository an admin of this room added">Not verified</span>
+          {/if}
+          {#if skill.terms === "link"}<span class="skills-panel__badge">Link only</span>{/if}
+        </span>
+        <span class="catalog-row__description catalog-row__description--short">{skill.description}</span>
+        <span class="catalog-row__meta">
+          {skill.license || "No licence stated"} · {skill.files === 1 ? "1 file" : `${skill.files} files`}{#if skill.scripts > 0}, {skill.scripts === 1 ? "1 script" : `${skill.scripts} scripts`}{/if}
+          · {skill.repo}
+        </span>
+        {#if skill.terms === "link"}
+          <span class="catalog-row__meta catalog-row__meta--ink">
+            Its publisher's terms allow a link only, so it cannot be added.
+            <a href={skill.page} target="_blank" rel="noopener noreferrer">Read it at {publisher}</a>
+          </span>
+        {:else if update}
+          <span class="catalog-row__meta catalog-row__meta--ink">This agent carries an earlier version. Select it to bring it up to date.</span>
+        {/if}
+      </span>
+      <span class="catalog-row__actions">
+        <button type="button" class="btn btn--quiet" aria-label={`Preview ${skill.name}`} disabled={frozen} onclick={() => openPreview(skill)}>
+          Preview
+        </button>
+        {#if skill.terms !== "link"}
+          <label class="catalog-row__pick" class:catalog-row__pick--added={already}>
+            <input
+              type="checkbox"
+              checked={already || skill.id in picked}
+              disabled={frozen || already}
+              aria-label={`Select ${skill.name}`}
+              onchange={() => togglePick({ lane: "vendor", skill })}
+            />
+            <span>{already ? "Added" : update ? "Update" : "Select"}</span>
+          </label>
+        {/if}
+      </span>
     </li>
   {/snippet}
 
@@ -800,18 +937,22 @@
         </p>
       {:else if suggested.data.skills.length === 0}
         <p class="skills-panel__group-note">
-          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. The catalog has no
-          skill for {suggested.data.connections.length === 1 ? "it" : "them"} that this agent does not carry already.
-          A room admin adds publishers' skills to the catalog under Admin, Skills.
+          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. There is no skill
+          for {suggested.data.connections.length === 1 ? "it" : "them"} that this agent does not carry already.
+          A room admin offers a vendor's skills under Admin, Skills.
         </p>
       {:else}
         <p class="skills-panel__group-note">
-          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. A publisher's own
+          This agent is connected to {suggested.data.connections.map((c) => c.name).join(", ")}. A vendor's own
           skills come first, then skills named for it.
         </p>
         <ul class="skills-panel__catalog-list">
-          {#each suggested.data.skills as entry (entry.team + "/" + entry.id)}
-            {@render pickRow(entry)}
+          {#each suggested.data.skills as entry (entry.lane === "vendor" ? entry.source + ":" + entry.path : entry.team + "/" + entry.id)}
+            {#if entry.lane === "vendor"}
+              {@render vendorRow(entry)}
+            {:else}
+              {@render pickRow(entry)}
+            {/if}
           {/each}
         </ul>
       {/if}
@@ -839,83 +980,133 @@
         <p class="panel__note panel__note--fail" role="alert">{pickerError}</p>
       {/if}
 
-      <div
-        class="skills-panel__combobox"
-        onfocusin={() => (catalogDropdownOpen = true)}
-        onfocusout={closeCatalogDropdownOnFocusout}
-      >
+      <!-- Two lanes, one at a time. The search box below works in
+           whichever is open. Like the search box, the lanes and Preview
+           rest while the agent is being updated. -->
+      <div class="lanes" role="tablist" aria-label="Where to pick skills from">
+        <button type="button" role="tab" id="skills-lane-company" class="lanes__tab" aria-selected={lane === "company"}
+          aria-controls="skills-lane-panel" disabled={frozen} onclick={() => openLane("company")}>
+          Company skills
+          {#if catalogue.data}<span class="lanes__count">{catalogue.data.skills.length}</span>{/if}
+        </button>
+        <button type="button" role="tab" id="skills-lane-vendor" class="lanes__tab" aria-selected={lane === "vendor"}
+          aria-controls="skills-lane-panel" disabled={frozen} onclick={() => openLane("vendor")}>
+          Vendor skills
+          {#if vendor.data}<span class="lanes__count">{vendor.data.skills.length}</span>{/if}
+        </button>
+      </div>
+      <p class="lanes__about">
+        {#if lane === "company"}
+          Skills your organization keeps in this room's own catalog.
+        {:else if offered.some((o) => !o.verified)}
+          Skills from the publishers this room's admins offer. Each row says whether it is verified. A skill is copied
+          from its publisher's public repository at the version the room read, so it does not change under your agent later.
+        {:else}
+          Verified skills from the vendors this room's admins offer. Each is copied from the vendor's own public
+          repository at the version the room read, so it does not change under your agent later.
+        {/if}
+      </p>
+
+      <div class="skills-panel__picker" id="skills-lane-panel" role="tabpanel" aria-labelledby="skills-lane-{lane}">
         <div class="skills-panel__catalog-row">
-          <label class="skills-panel__sr-only" for="skills-catalog-search">
-            Search skills catalog
-          </label>
+          <label class="skills-panel__sr-only" for="skills-catalog-search">Search skills</label>
           <input
             id="skills-catalog-search"
             class="skills-panel__catalog-input"
-            type="text"
+            type="search"
             bind:value={catalogQ}
-            placeholder="Search skills"
+            placeholder={lane === "company" ? "Search company skills" : "Search vendor skills"}
             autocomplete="off"
             disabled={frozen}
           />
-          <label class="skills-panel__sr-only" for="skills-catalog-team">Filter by team</label>
-          <select
-            id="skills-catalog-team"
-            class="skills-panel__catalog-input"
-            value={catalogTeamFilter}
-            disabled={frozen}
-            onchange={(event) =>
-              (catalogTeamFilter = (event.currentTarget as HTMLSelectElement).value)}
-          >
-            <option value="">All teams</option>
-            {#each catalogTeams as t (t)}
-              <option value={t}>{t}</option>
-            {/each}
-          </select>
+          {#if lane === "company"}
+            <label class="skills-panel__sr-only" for="skills-catalog-team">Filter by team</label>
+            <select
+              id="skills-catalog-team"
+              class="skills-panel__catalog-input"
+              value={catalogTeamFilter}
+              disabled={frozen}
+              onchange={(event) =>
+                (catalogTeamFilter = (event.currentTarget as HTMLSelectElement).value)}
+            >
+              <option value="">All teams</option>
+              {#each catalogTeams as t (t)}
+                <option value={t}>{t}</option>
+              {/each}
+            </select>
+          {:else}
+            <label class="skills-panel__sr-only" for="skills-catalog-vendor">Filter by vendor</label>
+            <select
+              id="skills-catalog-vendor"
+              class="skills-panel__catalog-input"
+              value={vendorFilter}
+              disabled={frozen || offered.length === 0}
+              onchange={(event) =>
+                (vendorFilter = (event.currentTarget as HTMLSelectElement).value)}
+            >
+              <option value="">All vendors</option>
+              {#each offered as o (o.id)}
+                <option value={o.id}>{o.name} ({o.count})</option>
+              {/each}
+            </select>
+          {/if}
         </div>
-        {#if connected.length > 0}
-          <label class="skills-panel__connections">
-            <input type="checkbox" bind:checked={catalogForConnections} disabled={frozen} />
-            <span>For this room's connections</span>
-            <span class="skills-panel__connections-names">{namesOf(connected)}</span>
-          </label>
-        {/if}
 
-        {#if catalogDropdownOpen}
-          <div class="skills-panel__dropdown" aria-label="Skills catalog">
-            {#if catalogue.isPending}
-              <Skeleton rows={2} />
-            {:else if catalogue.isError}
-              <ErrorState
-                message={errorMessage(catalogue.error, "Couldn't load the skills catalog.")}
-                onretry={() => catalogue.refetch()}
-              />
-            {:else if catalogMatches.length === 0}
-              <p class="skills-panel__catalog-help">
-                {#if catalogForConnections && catalogQ.trim().length === 0 && catalogTeamFilter === ""}
-                  The catalog has no skill for this room's connections yet. A room admin adds publishers' skills under Admin, Skills.
-                {:else}
-                  {catalogQ.trim().length > 0 || catalogTeamFilter !== "" || catalogForConnections
-                    ? "Nothing matches your search."
-                    : "No skills in the catalog yet."}
-                {/if}
-              </p>
-            {:else}
-              <p class="skills-panel__catalog-help" role="status">
-                {catalogMatches.length === 1 ? "1 skill" : `${catalogMatches.length} skills`}{#if catalogForConnections}
-                  {" "}for this room's connections. A publisher's own skills come first, then skills named for it.{/if}
-              </p>
-              <ul class="skills-panel__catalog-list">
-                {#each catalogRows as entry (entry.team + "/" + entry.id)}
-                  {@render pickRow(entry)}
-                {/each}
-              </ul>
-              {#if catalogMatches.length > catalogRows.length}
-                <button type="button" class="btn btn--quiet" onclick={() => (catalogShowAll = true)}>
-                  Show all {catalogMatches.length} skills
-                </button>
-              {/if}
+        {#if lane === "company"}
+          {#if catalogue.isPending}
+            <Skeleton rows={2} />
+          {:else if catalogue.isError}
+            <ErrorState
+              message={errorMessage(catalogue.error, "Couldn't load the skills catalog.")}
+              onretry={() => catalogue.refetch()}
+            />
+          {:else if catalogMatches.length === 0}
+            <p class="skills-panel__catalog-help">
+              {searching || catalogTeamFilter !== "" ? "Nothing matches your search." : "No skills in the catalog yet."}
+            </p>
+          {:else}
+            <p class="skills-panel__catalog-help" role="status">
+              {catalogMatches.length === 1 ? "1 skill" : `${catalogMatches.length} skills`}
+            </p>
+            <ul class="skills-panel__catalog-list skills-panel__catalog-list--scroll">
+              {#each catalogRows as entry (entry.team + "/" + entry.id)}
+                {@render pickRow(entry)}
+              {/each}
+            </ul>
+            {#if catalogMatches.length > catalogRows.length}
+              <button type="button" class="btn btn--quiet" onclick={() => (catalogShowAll = true)}>
+                Show all {catalogMatches.length} skills
+              </button>
             {/if}
-          </div>
+          {/if}
+        {:else if vendor.isPending}
+          <Skeleton rows={2} />
+        {:else if vendor.isError}
+          <ErrorState
+            message={errorMessage(vendor.error, "Couldn't load the vendor skills.")}
+            onretry={() => vendor.refetch()}
+          />
+        {:else if offered.length === 0}
+          <p class="skills-panel__catalog-help skills-panel__catalog-help--ink">
+            No vendor is offered in this room yet. A room admin offers one under Admin, Skills.
+          </p>
+        {:else if vendorMatches.length === 0}
+          <p class="skills-panel__catalog-help">Nothing matches your search.</p>
+        {:else}
+          <p class="skills-panel__catalog-help" role="status">
+            {vendorMatches.length === 1 ? "1 skill" : `${vendorMatches.length} skills`}{#if heldOffered.length > 0 && vendorFilter === ""}.
+              Skills for this agent's connections ({heldOffered.map((o) => o.name).join(", ")}) are listed first.{/if}
+          </p>
+          <ul class="skills-panel__catalog-list skills-panel__catalog-list--scroll">
+            {#each vendorRows as skill (skill.source + ":" + skill.path)}
+              {@render vendorRow(skill)}
+            {/each}
+          </ul>
+          {#if vendorMatches.length > vendorRows.length}
+            <button type="button" class="btn btn--quiet" onclick={() => (catalogShowAll = true)}>
+              Show all {vendorMatches.length} skills
+            </button>
+          {/if}
         {/if}
       </div>
     </div>
@@ -1193,6 +1384,48 @@
   {/if}
 </Modal>
 
+<Modal open={seen !== null} title={seen?.skill.name ?? ""} size="wide" onclose={() => (seen = null)}>
+  {#if seen}
+    {@const s = seen.skill}
+    {@const publisher = offeredNames[s.publisher] ?? vendorName(s.vendor || s.publisher)}
+    <p class="skills-preview__about">
+      From <a href={s.page} target="_blank" rel="noopener noreferrer">{s.repo}</a>, at <code>{s.commit.slice(0, 7)}</code>.
+      {#if s.verified}Verified: this is {publisher}'s own public repository.{:else}Not verified: an admin of this room added this repository.{/if}
+      {s.license ? `Licence: ${s.license}.` : "No licence is stated."}
+      {#if s.terms === "link"}
+        Its publisher's terms allow a link only, so it cannot be added.
+      {:else}
+        The room copies it at this version, with the publisher's licence and notice files beside it.
+      {/if}
+      {#if s.scripts > 0}It carries {s.scripts === 1 ? "1 script" : `${s.scripts} scripts`}; an agent runs one only if it has a tool that can.{/if}
+    </p>
+    {#if seen.error}
+      <p class="panel__note panel__note--fail" role="alert">{seen.error}</p>
+    {:else if seen.body === null}
+      <Skeleton rows={4} />
+    {:else}
+      <p class="skills-preview__label">What your agent reads</p>
+      <pre class="skills-preview__body">{seen.body.text}</pre>
+      {#if seen.body.files.length > 1}
+        <p class="skills-preview__label">Files ({seen.body.files.length})</p>
+        <p class="skills-preview__files">{seen.body.files.join("  ")}</p>
+      {/if}
+    {/if}
+  {/if}
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (seen = null)}>Cancel</button>
+    {#if seen && seen.skill.terms === "link"}
+      <a class="btn btn--primary" href={seen.skill.page} target="_blank" rel="noopener noreferrer">Read it at the publisher</a>
+    {:else if seen}
+      {@const update = newerOut(seen.skill)}
+      {@const already = alreadyCarried(seen.skill.id) && !update}
+      <button type="button" class="btn btn--primary" disabled={frozen || already || addPicked.isPending} onclick={addSeen}>
+        {already ? "Added" : update ? `Update on ${agentName}` : `Add to ${agentName}`}
+      </button>
+    {/if}
+  {/snippet}
+</Modal>
+
 <style>
   .skills-panel__sr-only {
     position: absolute;
@@ -1264,30 +1497,146 @@
     font-size: 0.85rem;
   }
 
-  /* Combobox shape ported from CreateModal's old skill-search station
-     (deleted in the create-modal skills-station removal): the dropdown
-     floats over whatever sits below it rather than pushing it down, closing
-     on focusout via `closeCatalogDropdownOnFocusout` above. */
-  /* Wide enough for a publisher's skill: a long name, its team and who published it. */
-  .skills-panel__combobox {
-    position: relative;
-    width: min(100%, 44rem);
+  .skills-panel__catalog-help--ink {
+    color: var(--ink);
+    font-size: 0.9rem;
   }
 
-  .skills-panel__dropdown {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    z-index: 30;
-    margin-top: 0.25rem;
-    max-height: 20rem;
-    overflow-y: auto;
-    background: var(--panel);
+  /* The two lanes: one control, the open lane filled in. */
+  .lanes {
+    display: inline-flex;
+    align-self: flex-start;
+    padding: 3px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+    background: var(--bg);
+  }
+
+  .lanes__tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    padding: var(--space-2xs) var(--space-md);
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius-sm) - 2px);
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .lanes__tab[aria-selected="true"] {
+    border-color: var(--border);
+    background: var(--panel);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+  }
+
+  .lanes__tab:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+  }
+
+  .lanes__tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .lanes__count {
+    padding: 0 var(--space-2xs);
+    border-radius: var(--radius-pill);
+    background: var(--accent-soft);
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lanes__about {
+    max-width: 46rem;
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.9rem;
+  }
+
+  /* The search, the filter and the list of the lane that is open. */
+  .skills-panel__picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-xs);
+    width: min(100%, 52rem);
+  }
+
+  /* A long lane scrolls inside the picker, so the table under it stays near. */
+  .skills-panel__catalog-list--scroll {
+    max-height: 26rem;
     padding: var(--space-2xs);
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+  }
+
+  /* Two lines say what a vendor's skill is for; Preview has the rest. */
+  .catalog-row__description--short {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .catalog-row__meta {
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+
+  .catalog-row__meta--ink {
+    color: var(--ink);
+  }
+
+  .catalog-row__actions {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--space-2xs);
+  }
+
+  .skills-preview__about {
+    margin: 0;
+    color: var(--ink);
+    font-size: 0.9rem;
+  }
+
+  .skills-preview__label {
+    margin: var(--space-sm) 0 var(--space-xs);
+    color: var(--ink);
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  .skills-preview__body {
+    max-height: 26rem;
+    margin: 0;
+    padding: var(--space-md);
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-display-mono);
+    font-size: 0.8rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .skills-preview__files {
+    margin: 0;
+    color: var(--ink);
+    font-family: var(--font-display-mono);
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
   }
 
   .skills-panel__catalog-list {
@@ -1351,19 +1700,9 @@
     color: var(--ok);
   }
 
-  .skills-panel__connections {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-xs);
-    margin-top: var(--space-xs);
+  .skills-panel__badge--publisher {
     color: var(--ink);
-    font-size: 0.9rem;
-  }
-
-  .skills-panel__connections-names {
-    color: var(--ink);
-    font-size: 0.8rem;
+    font-weight: 600;
   }
 
   .skills-panel__group {

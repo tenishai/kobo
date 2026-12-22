@@ -133,6 +133,12 @@ def skill_descriptions_for_agent(engine, agent) -> list[str]:
     for entry in agent.skills:
         if entry.get("source") == "local":
             continue
+        if entry.get("source") == "vendor":
+            # A publisher's skill is not in the catalog; the room kept its
+            # description when the owner added it.
+            if entry.get("description"):
+                descriptions.append(entry["description"])
+            continue
         skill_id = entry.get("name")
         if not skill_id:
             continue

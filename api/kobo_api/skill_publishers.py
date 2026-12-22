@@ -71,9 +71,10 @@ class Seed:
     """One verified source: `repo` on GitHub, read at its default branch,
     and the folder (`path`) whose folders are the skills. `include` keeps
     the skills whose folder name starts with one of its prefixes. `cap`
-    keeps the first so many by name, 0 for all. `when_connected` lists the
-    source's skills only where a person asks for the room's connections.
-    `note` is a line a person reads beside the source."""
+    keeps the first so many by name, 0 for all. `apart` names a set large
+    enough to be offered by itself: the source is a row of its own on the
+    admin Skills page (`offer`), turned on by its own switch and by nothing
+    else. `note` is a line a person reads beside the source."""
 
     vendor: str
     repo: str
@@ -81,12 +82,23 @@ class Seed:
     terms: str = COPY
     include: tuple[str, ...] = ()
     cap: int = 0
-    when_connected: bool = False
+    apart: str = ""
     note: str = ""
 
     @property
     def spec(self) -> str:
         return f"{self.repo}:{self.path}" if self.path else self.repo
+
+    @property
+    def offer(self) -> str:
+        """What an admin offers this source under: its vendor, or the set
+        it is kept apart as."""
+        return f"{self.vendor}-{self.apart}" if self.apart else self.vendor
+
+    @property
+    def offer_name(self) -> str:
+        name = name_of(self.vendor)
+        return f"{name} {self.apart}" if self.apart else name
 
 
 def _listed(vendor_id: str, *words: str) -> Publisher:
@@ -143,7 +155,8 @@ SEED: tuple[Seed, ...] = (
     Seed("slack", "slackapi/slack-skills-plugin", "skills"),                                    # 9
     Seed("aws", "aws/agent-toolkit-for-aws", "skills/core-skills", NOTICE),                     # 28
     Seed("gcp", "google/skills", "plugins/cloud/google-cloud-developer/skills"),                # 5
-    Seed("gcp", "google/skills", "skills/cloud", when_connected=True),                          # 217
+    Seed("gcp", "google/skills", "skills/cloud", apart="products",                              # 217
+         note="One skill for each Google Cloud product. A large set, offered with its own switch."),
     Seed("azure", "microsoft/azure-skills", ".github/plugins/azure-skills/skills"),             # 28
     Seed("amplitude", "amplitude/mcp-marketplace", "plugins/amplitude/skills"),                 # 38
     Seed("airtable", "Airtable/skills", "plugins/airtable/skills"),                             # 8

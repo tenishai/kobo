@@ -241,26 +241,59 @@ def _write_catalog_skill(
         raise SkillsError(str(exc)) from exc
 
 
+def _write_held_skill(workdir: Path, skill_id: str, files: list[tuple[str, bytes]]) -> None:
+    """Write a skill whose files the caller already holds into the clone at
+    `workdir`, in place of whatever is there under its name. Each file
+    stays under the skill's own folder, the same rule a catalog skill's
+    download keeps (`kobo_api.steps._materialize_catalog_skill`)."""
+    _validate_skill_id(skill_id)
+    skill_dir = workdir / "bundle" / "skills" / skill_id
+    if skill_dir.exists():
+        shutil.rmtree(skill_dir)
+    skill_dir.mkdir(parents=True)
+    root = skill_dir.resolve()
+    try:
+        for name, data in files:
+            target = skill_dir / name
+            if not target.resolve().is_relative_to(root):
+                raise SkillsError(f"skill {skill_id!r} has a file that would be written outside its folder: {name!r}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    except SkillsError:
+        shutil.rmtree(skill_dir, ignore_errors=True)
+        raise
+
+
 def add_catalog_skills(
     github: GitHubClient,
     storage: StorageClient,
     config: Config,
     repo: str,
     picks: list[tuple[str, str]],
+    *,
+    held: dict[str, list[tuple[str, bytes]]] | None = None,
 ) -> tuple[str, dict[str, str], list[tuple[str, str]]]:
     """Materialize several catalog skills (`(skill_id, team)` pairs) into
     `repo` in ONE clone, one commit and one push (issue #266: one rebuild
     for the whole pick, not one per skill).
+
+    `held` is skills whose files the caller already holds, by skill id: a
+    publisher's skill at the commit the room read
+    (`kobo_api.community_skills.take`). Each goes into the same commit, in
+    place of whatever the agent has under that name, so the same call
+    brings a skill the agent already carries to a newer commit.
 
     Each skill is validated and downloaded on its own; one that fails (a
     bad id, or a skill the catalog no longer serves) is refused with its
     `SkillsError` message and the rest still land. Returns
     `(commit_sha, landed, refused)`: `landed` maps each skill id that was
     written to its catalog source-sha (same pin `add_catalog_skill`
-    returns), `refused` lists `(skill_id, reason)` pairs in request order.
+    returns; "" for a held skill, whose caller knows its commit),
+    `refused` lists `(skill_id, reason)` pairs in request order.
     Raises `SkillsError` (the first refusal's message) when nothing could
     land, so nothing is cloned or pushed for an all-bad request.
     """
+    held = held or {}
     refused: list[tuple[str, str]] = []
     valid: list[tuple[str, str]] = []
     for skill_id, team in picks:
@@ -270,18 +303,24 @@ def add_catalog_skills(
             refused.append((skill_id, str(exc)))
             continue
         valid.append((skill_id, team))
-    if not valid:
+    if not valid and not held:
         raise SkillsError(refused[0][1])
     with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
-        marketplace_catalog = read_marketplace_catalog(storage, config.skills_bucket)
+        marketplace_catalog = read_marketplace_catalog(storage, config.skills_bucket) if valid else None
         landed: dict[str, str] = {}
         for skill_id, team in valid:
             try:
                 landed[skill_id] = _write_catalog_skill(
                     workdir, storage, config, team, skill_id, marketplace_catalog, replace=False
                 )
+            except SkillsError as exc:
+                refused.append((skill_id, str(exc)))
+        for skill_id, files in held.items():
+            try:
+                _write_held_skill(workdir, skill_id, files)
+                landed[skill_id] = ""
             except SkillsError as exc:
                 refused.append((skill_id, str(exc)))
         if not landed:

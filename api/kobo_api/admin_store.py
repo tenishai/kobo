@@ -50,6 +50,9 @@ SETTING_KEYS: dict[str, int] = {
     # is the room's to write, so the Skills page asks storage for neither
     # (`kobo_api.community_skills`): never edited by a person.
     "skills.added": 1,
+    # Which publishers an admin offers to the room's agents
+    # (`kobo_api.community_skills`): `{"publishers": [row id, ...]}`.
+    "skills.offered": 1,
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
@@ -240,6 +243,12 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
             if (before or {}).get("hidden") != (after or {}).get("hidden"):
                 return f"{'Hid' if (after or {}).get('hidden') else 'Showed'} group {object_id} in the group menus"
             return f"Moved group {object_id} to the {(after or {}).get('kind')} section"
+    if object_type == "skill_publisher":
+        name = (body or {}).get("name") or object_id
+        if action == "skills.offer":
+            return f"Offered skills from {name} to this room's agents"
+        if action == "skills.withdraw":
+            return f"Stopped offering skills from {name} to this room's agents"
     if action == "setting.put":
         return "Saved panel preferences" if object_id == "panel.preferences" else f"Saved setting {object_id}"
     if action == "mcp.revoke":

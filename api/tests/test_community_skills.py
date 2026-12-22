@@ -1,10 +1,13 @@
-"""Contract: a community skill comes from a public repository into the room's
-own catalog at one exact commit, and from there is attached like any other
-catalog skill (`kobo_api.community_skills`). The room keeps its own copy of
-what each source holds, and the admin Skills page is served from that copy
-on every instance: nothing a page asks for reaches a source. A skill is
-verified when it comes from its publisher's own repository on the room's
-list (`kobo_api.skill_publishers`), and nothing else earns the word."""
+"""Contract: the room keeps its own copy of what each public skill source
+holds, and the admin Skills page is served from that copy on every
+instance: nothing a page asks for reaches a source
+(`kobo_api.community_skills`). An admin offers a publisher's skills to the
+room's agents with one switch, which copies nothing; an agent's owner then
+adds one, and it reaches the agent's repository from the publisher's at the
+commit the room read. A skill is verified when it comes from its publisher's
+own repository on the room's list (`kobo_api.skill_publishers`), and nothing
+else earns the word. `add` and `remove`, which copy one skill into a room's
+own catalog, are held here too."""
 
 from __future__ import annotations
 
@@ -24,7 +27,13 @@ from kobo_api import community_skills as cs
 from kobo_api.clients import Clients, DirectoryStorageClient
 from kobo_api.config import Config
 from kobo_api.main import create_app
-from kobo_api.models import Agent, AgentStatus, SkillSourceListing, SkillSourcePreview
+from kobo_api.models import (
+    Agent,
+    AgentStatus,
+    AuditLog,
+    SkillSourceListing,
+    SkillSourcePreview,
+)
 from kobo_api.search import ingest_indexes, search
 from kobo_api.steps import _materialize_catalog_skill
 from tests.fakes import (
@@ -128,10 +137,24 @@ def room(tmp_path, session_factory, host):
     return session_factory, storage, config, host
 
 
-def _instance(session_factory, storage, config, bab=None) -> TestClient:
+class _Repository(FakeGitHub):
+    """An agent's repository as far as its skills go: `files` is what
+    `bundle/skills/` held at the last push."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files: dict[str, bytes] = {}
+
+    def commit_push(self, workdir, message: str) -> bool:
+        skills = workdir / "bundle" / "skills"
+        self.files = {str(f.relative_to(skills)): f.read_bytes() for f in skills.rglob("*") if f.is_file()}
+        return super().commit_push(workdir, message)
+
+
+def _instance(session_factory, storage, config, bab=None, github=None) -> TestClient:
     """One instance of the room, signed in as the person who runs it."""
     config = config.model_copy(update={"allow_unauthenticated": True, "home_person": "me@home.lan", "admin_panel": True})
-    clients = Clients(github=FakeGitHub(), gojira=FakeGojira(), cloud=FakeCloud(), agent=FakeAgent(),
+    clients = Clients(github=github or FakeGitHub(), gojira=FakeGojira(), cloud=FakeCloud(), agent=FakeAgent(),
                       kubectl=FakeKubectl(), storage=storage)
     clients.bab = bab
     return TestClient(create_app(session_factory, config=config, clients=clients))
@@ -165,6 +188,13 @@ ANTHROPIC = {
     "skills-HEAD/skills/its-own-terms/LICENSE.txt": "All rights reserved. No copies.\n",
 }
 TWG = {"twg-cli-HEAD/LICENSE": APACHE, "twg-cli-HEAD/skills/twg-plan/SKILL.md": _skill("twg-plan")}
+# One publisher, two folders: a few skills for the vendor, and a large set with one skill for each product.
+GOOGLE = {
+    "skills-HEAD/LICENSE": APACHE,
+    "skills-HEAD/plugins/cloud/google-cloud-developer/skills/deploy-a-service/SKILL.md": _skill("deploy-a-service"),
+    "skills-HEAD/skills/cloud/bigquery-basics/SKILL.md": _skill("bigquery-basics"),
+    "skills-HEAD/skills/cloud/gke-basics/SKILL.md": _skill("gke-basics"),
+}
 # Somebody's repository an admin added by hand: the same skill once per assistant, and one in a tool's own folder.
 PACKED_TWICE = {
     "skills-HEAD/plugins/one/skills/release-notes/SKILL.md": SKILL,
@@ -602,3 +632,155 @@ def test_the_picker_knows_the_rooms_connections_and_an_agent_is_suggested_skills
     assert [(s["id"], s["for"], s["by"]) for s in suggested["skills"]] == [
         ("jira-sync", "stripe", "publisher"), ("github-review", "github", "name")]
     assert page.get("/api/agents/nobody/skills/suggested").status_code == 404
+
+
+def _agent(factory, name: str = "scout") -> None:
+    with factory() as session:
+        session.add(Agent(name=name, persona="helpful-generalist", model_id="vertex_ai/claude-sonnet-4-5",
+                          status=AgentStatus.READY, repo_full_name=f"example-org/agent-{name}", group_name="shared",
+                          created_by="me@home.lan", skills=[]))
+        session.commit()
+
+
+def test_an_offered_publishers_skill_reaches_an_agent_where_the_room_does_not_write_its_catalog(room):
+    """Contract: an admin offers a publisher with one switch, which copies
+    nothing. Its skills are then an agent's owner's to add, listed from the
+    room's own copy, and one reaches the agent's repository from its
+    publisher's at the commit the room read, with the licence and notice
+    beside it and the publisher on the agent's record. The room's catalog
+    is published from a repository here and is never written to. A skill
+    listed with a link only is refused, and adding one again after the room
+    has read a newer commit brings it to that commit."""
+    factory, storage, config, host = room
+    config = config.model_copy(update={"skill_sources": ["stripe/ai:skills", "atlassian/twg-cli:skills"]})
+    host.publish("stripe/ai", STRIPE)
+    host.publish("atlassian/twg-cli", TWG, commit="b" * 40)
+    storage.write_bytes("skills", "catalog/catalog.json", json.dumps({"skills": {}, "count": 0}).encode())
+    github = _Repository()
+    page = _instance(factory, storage, config, github=github)
+    _agent(factory)
+    page.app.state.skill_sources.read_now()
+    catalog = sorted(storage.list_keys("skills", ""))
+    batch = "/api/agents/scout/skills/catalog/batch"
+
+    admin = page.get("/api/admin/skills/sources").json()
+    assert (admin["writable"], admin["offered"], admin["total"]) == (False, [], 3)
+    assert [(o["id"], o["name"], o["verified"], o["offered"], o["count"], o["link_only"], o["licence"]) for o in admin["offers"]] == [
+        ("atlassian", "Atlassian", True, False, 1, 1, "Apache-2.0"), ("stripe", "Stripe", True, False, 2, 0, "MIT")]
+    (twg,), (stripe,) = (o["sources"] for o in admin["offers"])
+    pick = {"source": stripe, "path": "skills/upgrade-stripe"}
+
+    # Nothing is offered until an admin turns it on.
+    assert page.get("/api/skills/vendor").json() == {"publishers": [], "skills": []}
+    not_yet = page.post(batch, json={"vendor": [pick]})
+    assert not_yet.status_code == 409 and "not offered in this room" in not_yet.json()["error"]
+
+    for offer in ("stripe", "atlassian"):
+        assert page.put(f"/api/admin/skills/offered/{offer}", json={"offered": True}).json()["offered"][-1] == offer
+    assert page.put("/api/admin/skills/offered/nobody", json={"offered": True}).status_code == 404
+    lane = page.get("/api/skills/vendor").json()
+    assert lane["publishers"] == [
+        {"id": "atlassian", "name": "Atlassian", "vendor": "atlassian", "verified": True, "count": 1},
+        {"id": "stripe", "name": "Stripe", "vendor": "stripe", "verified": True, "count": 2}]
+    listed = {skill["id"]: skill for skill in lane["skills"]}
+    assert sorted(listed) == ["jira-sync", "twg-plan", "upgrade-stripe"]
+    assert listed["upgrade-stripe"] == {
+        "id": "upgrade-stripe", "name": "upgrade-stripe", "description": "Use it for what it is for.",
+        "source": stripe, "path": "skills/upgrade-stripe", "publisher": "stripe", "vendor": "stripe", "verified": True,
+        "repo": "stripe/ai", "license": "MIT (the repository's)", "terms": "copy", "files": 2, "scripts": 0,
+        "commit": COMMIT, "page": f"https://github.com/stripe/ai/tree/{COMMIT}/skills/upgrade-stripe", "about": []}
+    assert page.get("/api/skills/vendor/preview", params=pick).json()["files"] == ["SKILL.md", "steps/check/SKILL.md"]
+    with factory() as session:
+        assert [row.summary for row in session.query(AuditLog).filter_by(action="skills.offer").order_by(AuditLog.id)] == [
+            "Offered skills from Stripe to this room's agents", "Offered skills from Atlassian to this room's agents"]
+
+    # The publisher moves on. What the owner was shown is what arrives: the commit the room read.
+    asked = len(host.asked)
+    host.publish("stripe/ai", {**STRIPE, "ai-HEAD/skills/upgrade-stripe/SKILL.md": _skill("upgrade-stripe", "the new way")},
+                 commit=LATER)
+    added = page.post(batch, json={"vendor": [pick]})
+    assert added.status_code == 200 and (added.json()["added"], added.json()["refused"]) == (["upgrade-stripe"], [])
+    assert host.asked[asked:] == [(f"https://codeload.github.com/stripe/ai/tar.gz/{COMMIT}", "")]
+    assert sorted(github.files) == [
+        "upgrade-stripe/LICENSE", "upgrade-stripe/NOTICE", "upgrade-stripe/SKILL.md", "upgrade-stripe/SOURCE.json",
+        "upgrade-stripe/steps/check/SKILL.md"]
+    assert github.files["upgrade-stripe/SKILL.md"].decode() == _skill("upgrade-stripe")
+    origin = json.loads(github.files["upgrade-stripe/SOURCE.json"])
+    assert (origin["source"], origin["path"], origin["commit"], origin["vendor"], origin["verified"]) == (
+        "stripe/ai", "skills/upgrade-stripe", COMMIT, "stripe", True)
+    (carried,) = page.get("/api/agents/scout/skills").json()["skills"]
+    assert carried == {"name": "upgrade-stripe", "team": None, "source": "vendor", "sha": COMMIT, "editable": False,
+                       "publisher": "Stripe", "repo": "stripe/ai", "path": "skills/upgrade-stripe"}
+
+    # Listed with a link only: refused with where to read it, and nothing is fetched.
+    asked = len(host.asked)
+    link_only = page.post(batch, json={"vendor": [{"source": twg, "path": "skills/twg-plan"}]})
+    assert link_only.status_code == 409
+    assert "listed with a link only" in link_only.json()["error"] and f"atlassian/twg-cli/tree/{'b' * 40}" in link_only.json()["error"]
+    assert len(host.asked) == asked
+
+    # The room reads the newer commit; adding the skill again brings the agent's copy to it.
+    page.app.state.skill_sources.read_now()
+    assert page.post(batch, json={"vendor": [pick]}).json()["added"] == ["upgrade-stripe"]
+    assert github.files["upgrade-stripe/SKILL.md"].decode() == _skill("upgrade-stripe", "the new way")
+    assert page.get("/api/agents/scout/skills").json()["skills"][0]["sha"] == LATER
+    # No longer offered: off the list, and the agent keeps what it carries.
+    assert page.put("/api/admin/skills/offered/stripe", json={"offered": False}).json()["offered"] == ["atlassian"]
+    assert [p["id"] for p in page.get("/api/skills/vendor").json()["publishers"]] == ["atlassian"]
+    assert len(page.get("/api/agents/scout/skills").json()["skills"]) == 1
+    assert sorted(storage.list_keys("skills", "")) == catalog   # the room's catalog was never written to
+
+
+def test_one_press_offers_every_connected_vendor_and_the_pages_count_never_depends_on_a_tick(room):
+    """Wire shape: the admin page is one row per publisher with one count,
+    the same whatever is switched on. The vendors the room is connected to
+    come first, and one press offers them all. A large set its publisher's
+    row keeps apart is a row of its own, turned on by its own switch only,
+    and a repository an admin added is a row that is not verified. An agent
+    is suggested the offered skills for the connections it holds."""
+    factory, storage, config, host = room
+    config = config.model_copy(update={"skill_sources": [
+        "stripe/ai:skills", "anthropics/skills:skills", "google/skills:skills/cloud",
+        "google/skills:plugins/cloud/google-cloud-developer/skills", "acme/skills"]})
+    host.publish("stripe/ai", STRIPE)
+    host.publish("anthropics/skills", ANTHROPIC, commit="a" * 40)
+    host.publish("google/skills", GOOGLE, commit="c" * 40)
+    bab = FakeBab(integrations=[{"integration": "pay", "vendor": "mcp", "ceiling": []}])
+    bab._grants[1] = {"id": 1, "agent": "scout", "integration": "pay", "permission": "read", "state": "active"}
+    page = _instance(factory, storage, config, bab)
+    _agent(factory)
+    with factory() as session:
+        admin_store.put_integration(session, vendor="gcp", name="Google Cloud", base_access="read", spec={},
+                                    credential_ref=None, actor="ops@example.com")
+        admin_store.put_integration(session, vendor="mcp", name="Payments", base_access="read", spec={"catalog": "stripe"},
+                                    credential_ref=None, actor="ops@example.com", integration_id="pay")
+        session.commit()
+    page.app.state.skill_sources.read_now()
+
+    def rows() -> list[tuple]:
+        answer = page.get("/api/admin/skills/sources").json()
+        assert answer["total"] == sum(o["count"] for o in answer["offers"]) == 9
+        assert all("when_connected" not in source for source in answer["sources"])
+        return [(o["id"], o["name"], o["connected"], o["verified"], o["apart"], o["offered"], o["count"]) for o in answer["offers"]]
+
+    acme = f"repo:{ACME}"
+    assert rows() == [
+        ("gcp", "Google Cloud", True, True, False, False, 1), ("gcp-products", "Google Cloud products", True, True, True, False, 2),
+        ("stripe", "Stripe", True, True, False, False, 2), ("anthropic", "Anthropic", False, True, False, False, 3),
+        (acme, "acme/skills", False, False, False, False, 1)]
+
+    pressed = page.post("/api/admin/skills/offered/connected").json()
+    assert (sorted(pressed["turned_on"]), sorted(pressed["offered"])) == (["gcp", "stripe"], ["gcp", "stripe"])
+    assert page.post("/api/admin/skills/offered/connected").json()["turned_on"] == []   # nothing left to turn on
+    assert [row[0] for row in rows() if row[5]] == ["gcp", "stripe"]
+    for offer in ("gcp-products", acme):
+        assert page.put(f"/api/admin/skills/offered/{offer}", json={"offered": True}).status_code == 200
+    assert [row[0] for row in rows() if row[5]] == ["gcp", "gcp-products", "stripe", acme]
+    lane = page.get("/api/skills/vendor").json()
+    assert [(p["name"], p["verified"], p["count"]) for p in lane["publishers"]] == [
+        ("acme/skills", False, 1), ("Google Cloud", True, 1), ("Google Cloud products", True, 2), ("Stripe", True, 2)]
+
+    suggested = page.get("/api/agents/scout/skills/suggested").json()
+    assert suggested["connections"] == [{"id": "stripe", "name": "Stripe"}]
+    assert [(s["id"], s["lane"], s["for"], s["by"]) for s in suggested["skills"]] == [
+        ("jira-sync", "vendor", "stripe", "publisher"), ("upgrade-stripe", "vendor", "stripe", "publisher")]

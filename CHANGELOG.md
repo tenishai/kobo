@@ -41,6 +41,40 @@ All notable changes to kobo are documented here. The format follows
 
 ### Changed
 
+- **An admin offers a vendor's skills with one switch, and an agent's owner picks from two
+  lists.** Admin, Skills is one row per publisher: its name, Verified, Connected, how many
+  skills it holds, its licence in a word and when the room last read it, with one switch
+  that offers its skills to the room's agents. **Offer every connected vendor** turns on
+  the vendors the room holds a connection to in one press, and they are listed first. The
+  page shows one count, every skill the rows hold, and it is the same whatever is switched
+  on; the **For this room's connections** box is gone from this page and from the picker.
+  Google Cloud's set of one skill per product is a row of its own, **Google Cloud
+  products**, turned on by its own switch only. A repository an admin added is a row
+  marked Not verified. A row opens to its skills with a search and **Preview**; the page
+  adds nothing itself. Which publishers are offered is one setting (`skills.offered`,
+  `{"publishers": [...]}`), empty until an admin turns one on, and each switch is in the
+  audit log. Offering writes nothing to the room's catalog, so it works the same in a room
+  whose catalog is published from a repository.
+  On an agent's Skills section, **Browse the catalog** has two lists: **Company skills**,
+  the room's own catalog, and **Vendor skills**, the skills of the publishers an admin
+  offers, each with its publisher, Verified, licence and file count, **Preview**, and the
+  skills for the connections this agent holds first. One search box works in whichever
+  list is open. A vendor skill is copied into the agent's repository from its publisher's
+  own repository at the commit the room read, under the same file and size limits and the
+  same `SKILL.md` rules as before, with the licence and notice files and `SOURCE.json`
+  beside it, and **Where it came from** says the publisher, the repository and that
+  commit. One its publisher allows a link to only is listed with the link and cannot be
+  added. Adding one again after the room has read a newer commit brings it to that commit.
+  New routes: `PUT /api/admin/skills/offered/{offer_id}`,
+  `POST /api/admin/skills/offered/connected`, `GET /api/skills/vendor` and
+  `GET /api/skills/vendor/preview`. `POST /api/agents/{name}/skills/catalog/batch` takes
+  `vendor` picks beside `skills`, in the same commit. `GET /api/admin/skills/sources`
+  gains `offers`, `total` and `offered`, and each source says its `offer` where it said
+  `when_connected`. `GET /api/agents/{name}/skills/suggested` draws from the offered
+  publishers too and marks each skill's `lane`. The routes that copy one skill into a
+  room's own catalog and take it off again are unchanged and no page calls them; a skill
+  a room copied that way stays in its catalog under Company skills. No assistant tool
+  lists or adds a vendor skill yet.
 - **An operation declared on a route runs the work the route leaves for after its answer.**
   A route that takes `BackgroundTasks` can carry `@offered(...)` now; the work runs once the
   route has answered, as it does for a page.
