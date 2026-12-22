@@ -288,6 +288,60 @@ describe("HarnessPanel auto compact", () => {
   });
 });
 
+describe("HarnessPanel tools on demand", () => {
+  const ROW = { on: true, off: null, min_runtime: "0.19.1", in_force: true };
+
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    // Listed before the catch-all: the stub matches by substring, first wins.
+    stubFetch({ "/api/agents/warden/tools-on-demand": { ...ROW, on: false, restarting: true }, ...BASE_ROUTES });
+  });
+
+  function puts(): unknown[] {
+    return vi
+      .mocked(fetch)
+      .mock.calls.filter(([url, init]) => String(url).endsWith("/api/agents/warden/tools-on-demand") && init?.method === "PUT")
+      .map(([, init]) => JSON.parse(String((init as RequestInit).body)));
+  }
+
+  it("is one switch under its common name, and a press sends the other state", async () => {
+    renderWithClient(HarnessPanel, { ...BASE_PROPS, canUpdateRuntime: true, toolsOnDemand: ROW });
+
+    const runtime = body("runtime");
+    expect(within(runtime).getByText("Tools on demand")).not.toBeNull();
+    expect(within(runtime).getByText(/only when a task needs them/)).not.toBeNull();
+    const toggle = within(runtime).getByRole("switch", { name: "Tools on demand" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    await fireEvent.click(toggle);
+
+    await vi.waitFor(() => expect(puts()).toEqual([{ on: false }]));
+  });
+
+  it("is held at off on a runtime too old for it, with the words that say what to do", async () => {
+    renderWithClient(HarnessPanel, {
+      ...BASE_PROPS, canUpdateRuntime: true, toolsOnDemand: { ...ROW, off: "runtime", in_force: null },
+    });
+
+    const runtime = body("runtime");
+    const toggle = within(runtime).getByRole("switch", { name: "Tools on demand" }) as HTMLButtonElement;
+    expect([toggle.getAttribute("aria-checked"), toggle.disabled]).toEqual(["false", true]);
+    expect(within(runtime).getByText("Off for now. Update the runtime to 0.19.1 or later first.")).not.toBeNull();
+  });
+
+  it("reads the word, with no switch, to someone who may not change it, and is not shown for an agent on its own code", async () => {
+    const first = renderWithClient(HarnessPanel, { ...BASE_PROPS, toolsOnDemand: ROW });
+    expect(within(body("runtime")).queryByRole("switch", { name: "Tools on demand" })).toBeNull();
+    expect(within(body("runtime")).getByText("Tools on demand")).not.toBeNull();
+    first.unmount();
+
+    renderWithClient(HarnessPanel, {
+      ...BASE_PROPS, kind: "connected", toolsOnDemand: { ...ROW, off: "own_code", in_force: null },
+    });
+    expect(within(body("runtime")).queryByText("Tools on demand")).toBeNull();
+  });
+});
+
 describe("HarnessPanel colleague mode (issue #131)", () => {
   beforeEach(() => {
     vi.unstubAllGlobals();

@@ -260,6 +260,9 @@ export type AgentDetail = AgentSummary & {
    * people tell it in chat, whether its runtime can, and the first runtime
    * that does. Absent on an older server. */
   memory?: AgentMemory;
+  /** Tools on demand: whether the agent is sent a service's tools only
+   * when a task needs them. Absent on an older server. */
+  tools_on_demand?: AgentToolsOnDemand;
   /** The identity the agent runs as: its Kubernetes service account and
    * the Google service account bound to it, plus the room's project. What
    * an access request to another project names. Absent on an older server. */
@@ -273,6 +276,18 @@ export type AgentMemory = {
   /** Moving the agent to the room's runtime turns memory on by itself.
    * Absent on an older server. */
   with_update?: boolean;
+};
+
+/** The Harness tab's Tools on demand row. `on` is the switch. `off` says
+ * why it is held whatever the switch says: the agent runs its own code, its
+ * runtime is older than `min_runtime`, or its owner runs it on another
+ * engine. `in_force` false means the agent has not restarted with what the
+ * switch says yet (null while it is held). */
+export type AgentToolsOnDemand = {
+  on: boolean;
+  off: "own_code" | "runtime" | "engine" | null;
+  min_runtime: string;
+  in_force: boolean | null;
 };
 
 export type AgentIdentity = {
@@ -3933,6 +3948,19 @@ export async function setAgentMemory(name: string, on: boolean): Promise<AgentMe
     body: JSON.stringify({ on }),
   });
   return parse<AgentMemoryResult>(res);
+}
+
+/** `PUT /api/agents/{name}/tools-on-demand`: the row as it stands after
+ * the change, and whether the agent restarts once to take it. */
+export type ToolsOnDemandResult = AgentToolsOnDemand & { restarting: boolean };
+
+export async function setAgentToolsOnDemand(name: string, on: boolean): Promise<ToolsOnDemandResult> {
+  const res = await fetch(`/api/agents/${encodeURIComponent(name)}/tools-on-demand`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  });
+  return parse<ToolsOnDemandResult>(res);
 }
 
 /** The same route with `emoji` alone: the emoji whose reaction also wakes
