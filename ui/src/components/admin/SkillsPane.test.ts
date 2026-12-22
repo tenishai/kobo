@@ -278,14 +278,14 @@ describe("the admin Skills page", () => {
     renderWithClient(SkillsPane);
 
     expect(await screen.findByText("Reading for the first time")).not.toBeNull();
-    expect(screen.getByText("0 skills")).not.toBeNull();
+    expect(screen.getAllByText("0 skills").length).toBeGreaterThan(0);
 
     // The room's first read lands; the page, still asking, shows it.
     state.sources = [source({ count: 1, revision: 7 })];
     state.offers = [{ ...ACME, count: 1 }];
     await vi.advanceTimersByTimeAsync(2_100);
 
-    expect(await screen.findByText("1 skill")).not.toBeNull();
+    expect((await screen.findAllByText("1 skill")).length).toBeGreaterThan(0);
     expect(screen.queryByText("Reading for the first time")).toBeNull();
   });
 
@@ -325,7 +325,7 @@ describe("the admin Skills page", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(why);
     expect(alert.textContent).toContain("The page shows what the room read");
-    expect(screen.getByText("2 skills")).not.toBeNull();
+    expect(screen.getAllByText("2 skills").length).toBeGreaterThan(0);
     expect(screen.getByText(/the last read failed/)).not.toBeNull();
   });
 });

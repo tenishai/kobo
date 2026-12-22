@@ -361,15 +361,12 @@
     {#if offers.length > 0 && shownOffers.length === 0}
       <p class="panel__empty">No publisher matches that.</p>
     {:else if offers.length > 0}
-      <div class="table-card">
+      <div class="table-card offers-card">
         <table class="panel__table offers">
           <thead>
             <tr>
               <th scope="col" class="offers__col-switch">Offered</th>
               <th scope="col" class="offers__col-publisher">Publisher</th>
-              <th scope="col">Skills</th>
-              <th scope="col">Licence</th>
-              <th scope="col">Last read</th>
               <th scope="col"><span class="panel__sr">Its skills</span></th>
             </tr>
           </thead>
@@ -402,15 +399,14 @@
                     {/if}
                     {#if o.connected}<span class="chip" title="This room has a connection to {vendorName(o.vendor)}">Connected</span>{/if}
                   </div>
+                  <p class="offers__facts">
+                    <span class="offers__num">{o.count === 1 ? "1 skill" : `${o.count} skills`}</span>
+                    {#if terms.word || terms.links}<span class="offers__licence">{[terms.word, terms.links].filter(Boolean).join(", ")}</span>{/if}
+                    <span class="offers__read" class:fail={o.error !== null}>{readAt(o)}</span>
+                  </p>
                   {#if o.note}<p class="offers__note">{o.note}</p>{/if}
                 </td>
-                <td class="offers__num">{o.count}</td>
-                <td class="offers__licence">
-                  {terms.word}
-                  {#if terms.links}<span class="offers__links">{terms.links}</span>{/if}
-                </td>
-                <td class="offers__read" class:fail={o.error !== null}>{readAt(o)}</td>
-                <td class="panel__cell--right">
+                <td class="panel__cell--right offers__show">
                   <button type="button" class="btn btn--quiet" aria-expanded={isOpen} disabled={o.count === 0} onclick={() => toggleOpen(o)}>
                     {isOpen ? "Hide skills" : "Show skills"}
                   </button>
@@ -418,7 +414,7 @@
               </tr>
               {#if isOpen}
                 <tr class="offers__open">
-                  <td colspan="6">
+                  <td colspan="3">
                     <div class="offers__inside">
                       <input class="offers__search" type="search" bind:value={search}
                         placeholder="Search {o.name} skills" aria-label="Search {o.name} skills" autocomplete="off" />
@@ -632,8 +628,20 @@
     width: 10.5rem;
   }
 
+  /* The publisher takes the room the other columns leave, so the last
+     column, which opens a row, is never pushed past the card's edge. On a
+     window too narrow for every column the card scrolls sideways. */
   .offers__col-publisher {
-    width: 42%;
+    width: auto;
+  }
+
+  .offers-card {
+    overflow-x: auto;
+  }
+
+  .offers__show {
+    width: 1%;
+    white-space: nowrap;
   }
 
   .offers__switch {
@@ -644,12 +652,29 @@
     vertical-align: middle;
   }
 
-  /* The name and what is said of it stay on one line. */
+  /* The name and what is said of it, then one line of facts under it: how
+     many skills, the licence in a word, when the room last read it. Three
+     columns in all, so the table fits a window of any ordinary width. */
   .offers__who {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2xs);
-    white-space: nowrap;
+  }
+
+  .offers__facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-sm);
+    margin: 0.3rem 0 0;
+    color: var(--ink);
+    font-size: 0.85rem;
+  }
+
+  .offers__facts > span + span::before {
+    content: "·";
+    margin-right: var(--space-sm);
+    color: var(--muted);
   }
 
   .offers__name {
@@ -679,18 +704,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .offers__licence {
-    white-space: nowrap;
-  }
-
-  .offers__links {
-    display: block;
-    color: var(--muted);
-    font-size: 0.8rem;
-  }
-
+  .offers__licence,
   .offers__read {
-    color: var(--muted);
     white-space: nowrap;
   }
 
