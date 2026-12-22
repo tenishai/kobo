@@ -24,11 +24,25 @@ Who decides what:
   value until its owner puts it back on the room's (`set_agent`).
 
 A value is written into the agent's bundle and the agent restarts once with
-it. In a room with the model gateway the helper is added to what the
-agent's key may call first (`allow_on_key`), so the bundle never names a
-model the key is refused on; where that cannot be done nothing is written.
-Only an agent whose bundle the room writes, built on a runtime at or past
-`MIN_RUNTIME`, has one.
+it. Only an agent whose bundle the room writes, built on a runtime at or
+past `MIN_RUNTIME`, has one.
+
+The runtime calls the helper the way it calls the agent's own model, so how
+the room writes one goes by the agent and not by the room (`_calls_directly`,
+which is `model_providers.calls_directly`):
+
+- **An agent that calls through the room's model gateway** has the helper
+  named as the gateway names it (`openai/<name>`), and the helper is added
+  to what the agent's key may call first (`allow_on_key`), so the bundle
+  never names a model the key is refused on; where that cannot be done
+  nothing is written.
+- **An agent that calls its model directly** (every agent of a room with no
+  gateway, and in a room with one, an agent made before it that has not had
+  its model changed since) has the helper named by its catalogue id, and
+  there is no key to widen. The helper has to be served where the agent's
+  own model is (`_same_place`); one that is not cannot be its helper, and
+  the row and the pass say so. Change model moves such an agent onto the
+  gateway, and the same commit names its helper again as the gateway does.
 
 `sync` is the pass that keeps the agents that follow the room in step: one
 commit and one restart for each agent whose bundle does not carry the
@@ -37,9 +51,11 @@ nightly pass (which also runs when the room starts), and the room's default
 rides the commit that moves an agent onto a runtime new enough
 (`rides_a_move`). So an agent made before the room had a default, and one
 whose runtime was too old when it was set, catch up by themselves. An agent
-the room cannot write the default for just now (no key yet, a model gateway
-that does not answer, a default that is not available) is left as it is
-and tried again on the next pass.
+the room cannot write the default for just now (a model gateway that does
+not answer, a default that is not available) is left as it is and tried
+again on the next pass. One that calls its model directly, where the
+default is not served, waits until its owner picks another helper or its
+model is changed (`waiting`), and the pass says so each time.
 
 An admin who takes a model off the helper list changes nothing for an agent
 that has it as its own value: it keeps it until its owner picks another,
@@ -56,6 +72,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import yaml
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -65,7 +82,15 @@ from kobo_api.agent_memory import known_at_least
 from kobo_api.clients import ClientError, GitHubClient
 from kobo_api.composer import update_agent_yaml_helper
 from kobo_api.config import Config, vertex_location_for
-from kobo_api.model_providers import catalogue, gateway_model_for, gateway_on, key_alias
+from kobo_api.model_providers import (
+    calls_directly,
+    catalogue,
+    gateway_model_for,
+    gateway_on,
+    key_alias,
+    keyed_agents,
+    provider_of,
+)
 from kobo_api.models import Agent, AgentStatus
 from kobo_api.repo_lock import repo_write_lock
 
@@ -87,7 +112,25 @@ SMALL_WORDS = frozenset({"haiku", "flash", "lite", "mini", "nano", "small"})
 RECOMMENDATION = "Choose a fast, lower-cost model."
 
 NO_GATEWAY = "The room cannot reach its model gateway just now, so the helper model was not changed."
-NO_KEY = "This agent has no key for the room's models yet. Change its model once, then choose a helper model."
+NO_KEY = "The room could not find this agent's key for its models just now, so nothing was changed. Try again."
+# A helper that is not served where an agent that calls its model directly
+# calls it. `ELSEWHERE` is the owner's refusal, `ELSEWHERE_THEN` what follows
+# it in a room with the model gateway (a change of model moves the agent onto
+# it), `ELSEWHERE_ROW` the few words on the helper's row of the list, and
+# `ROOM_ELSEWHERE` what an agent that follows the room is told, and the pass
+# logs, while the room's default is such a helper.
+ELSEWHERE = "{label} is not served where this agent's own model is, so it cannot be its helper model."
+ELSEWHERE_THEN = "Once this agent's model is changed, it can take any helper model the room offers."
+ELSEWHERE_ROW = "Not served where this agent's model is"
+ROOM_ELSEWHERE = (
+    "The room's helper model, {label}, is not served where this agent's own model is, so this agent has not "
+    "taken it. Choose another helper model for it, or change its model."
+)
+# The agent's files and the model gateway disagree on how it calls its model.
+UNSURE = (
+    "The room could not tell how this agent calls its model, so its helper model was not changed. "
+    "Change this agent's model to put that right."
+)
 KEY_REFUSED = "The model gateway did not add the helper model to this agent's key, so nothing was changed. Try again."
 RUNTIME_TOO_OLD = f"Update this agent's runtime to {MIN_RUNTIME_LABEL} or later first."
 OWN_CODE = "This agent runs its own code, so the room does not set its helper model."
@@ -269,58 +312,113 @@ def agent_view(session: Session, config: Config, clients: Any, agent: Agent) -> 
     the room's, what its owner picks from (`options`, the pickers' own
     shape), the room's `default`, and why it has none to choose (`off`).
     `in_force` false is an agent that follows the room and does not carry
-    the room's default yet: it restarts with it on the next pass. A helper
-    an admin has since taken off the list stays among the options, marked
-    `withdrawn`, for as long as the agent has it as its own value."""
+    the room's default yet: it restarts with it on the next pass, unless
+    `waiting` says why it cannot take it and what to do. A helper an admin
+    has since taken off the list stays among the options, marked
+    `withdrawn`, for as long as the agent has it as its own value. A helper
+    this agent cannot take (it calls its model directly, and the helper is
+    not served there) stays among the options too, `available` false with
+    the `reason`."""
     models = choices(session, config, clients)
     options = [dict(model) for model in models]
     default = room_default(session, models)
     current, custom = agent.helper_model, bool(agent.helper_model_custom)
+    off = off_for(agent)
+    waiting = None
+    if off is None and options and _calls_directly(config, clients, agent):
+        known = _room_entries(session, config)
+        for option in options:
+            if option.get("available") is not False and not _same_place(config, agent.model_id, option["id"], known):
+                option["available"], option["reason"] = False, ELSEWHERE_ROW
+                if not custom and option["id"] == default and current != default:
+                    waiting = ROOM_ELSEWHERE.format(label=option["label"])
     if current and custom and current not in {model["id"] for model in options}:
         options.append({"id": current, "label": _label(session, config, current), "withdrawn": True})
-    off = off_for(agent)
     return {
         "helper": current, "helper_label": _label(session, config, current) if current else None,
         "custom": custom, "options": options, "default": default,
         "default_label": next((m["label"] for m in models if m["id"] == default), None),
         "in_force": None if off is not None else custom or current == default,
-        "off": off, "min_runtime": MIN_RUNTIME_LABEL,
+        "waiting": waiting, "off": off, "min_runtime": MIN_RUNTIME_LABEL,
     }
 
 
-def bundle_id(config: Config, known: list, model_id: str) -> str:
+def _calls_directly(config: Config, clients: Any, agent: Agent) -> bool | None:
+    """How `agent` calls its model, which is how the runtime calls its
+    helper: True is straight to a provider, False is through the room's
+    model gateway, None is a room with the gateway where it could not say
+    (`model_providers.calls_directly`, one read of the gateway's keys). A
+    pass over many agents reads the keys once itself (`_sorted`)."""
+    return calls_directly(config, agent.name, keyed_agents(clients) if gateway_on(config) else None)
+
+
+def _room_entries(session: Session, config: Config) -> list:
+    """The models a room with the model gateway knows, for `_same_place`:
+    none in a room with no gateway, where the org list says it all."""
+    return room_models.all_entries(session) if gateway_on(config) else []
+
+
+def bundle_id(config: Config, known: list, model_id: str, *, direct: bool = False) -> str:
     """`model_id` as the runtime calls it, in the form the agent's own model
     is written: through the model gateway, `openai/<the gateway's name for
-    it>`; straight to a provider, the catalogue id itself."""
-    if gateway_on(config):
+    it>`; straight to a provider (`direct`, and every agent of a room with
+    no gateway), the catalogue id itself."""
+    if gateway_on(config) and not direct:
         return f"openai/{gateway_model_for(known, model_id)}"
     return model_id
 
 
-def _same_place(config: Config, agent_model: str, helper: str) -> bool:
+def _same_place(config: Config, agent_model: str, helper: str, known: list | tuple = ()) -> bool:
     """Straight to a provider, a helper is called where the agent's own
-    model is called, so the two must be served from the same place."""
-    return vertex_location_for(config, agent_model) == vertex_location_for(config, helper)
+    model is called, so the two must be served from the same place. `known`
+    is the room's own models where it has the model gateway
+    (`_room_entries`): there the list spans clouds, so the two must be the
+    same provider's as well, and a location the room's table holds for a
+    model counts before the org list's."""
+    if known and provider_of(agent_model) != provider_of(helper):
+        return False
+    held = {entry.id: entry.location for entry in known if entry.location}
+
+    def place(model: str) -> str:
+        return held.get(model) or vertex_location_for(config, model)
+
+    return place(agent_model) == place(helper)
+
+
+def _elsewhere(config: Config, label: str) -> str:
+    """The owner's sentence for a helper served somewhere else than the
+    model of an agent that calls it directly."""
+    said = ELSEWHERE.format(label=label)
+    return f"{said} {ELSEWHERE_THEN}" if gateway_on(config) else said
 
 
 def checked(
-    session: Session, config: Config, clients: Any, agent: Agent, model_id: str, *, agent_model: str | None = None,
+    session: Session, config: Config, clients: Any, agent: Agent, model_id: str, *,
+    direct: bool | None, agent_model: str | None = None,
 ) -> dict[str, Any]:
     """`model_id` as one of the helpers `agent` may take right now, in the
-    pickers' own shape. Raises `BadChoice` for a model that is not on the
+    pickers' own shape. `direct` is how the agent calls its model
+    (`_calls_directly`). Raises `BadChoice` for a model that is not on the
     helper list and `Refused` for one that cannot serve this agent."""
     choice = next((m for m in choices(session, config, clients) if m["id"] == model_id), None)
     if choice is None:
         raise BadChoice(f"{model_id!r} is not a helper model this room offers")
     if choice.get("available") is False:
         raise Refused(f"{choice['label']} is not available right now: {choice.get('reason')}")
-    if not gateway_on(config) and not _same_place(config, agent_model or agent.model_id, model_id):
-        raise Refused(f"{choice['label']} is not served where this agent's own model is, so it cannot be its helper model.")
+    if direct is None:
+        raise Refused(NO_GATEWAY)
+    known = _room_entries(session, config)
+    if direct and not _same_place(config, agent_model or agent.model_id, model_id, known):
+        raise Refused(_elsewhere(config, choice["label"]))
     return choice
 
 
 def keeps_after_model_change(config: Config, agent: Agent, model_id: str) -> bool:
-    """Whether `agent`'s helper still works once its own model is `model_id`."""
+    """Whether `agent`'s helper still works once its own model is `model_id`.
+    In a room with the model gateway it always does: a change of model puts
+    the agent on the gateway, whichever way it called its model before, and
+    the same commit names its helper as the gateway does. Straight to a
+    provider, the helper has to be served where the new model is."""
     return not agent.helper_model or gateway_on(config) or _same_place(config, model_id, agent.helper_model)
 
 
@@ -340,14 +438,35 @@ def allow_on_key(clients: Any, agent: Agent, gateway_name: str) -> None:
         raise Refused(NO_KEY)
 
 
-def commit_helper(github: GitHubClient, repo: str, model: str | None, *, label: str | None = None) -> bool:
+def _through_gateway(bundle_dir: Path) -> bool | None:
+    """Whether the bundle's own model is called at an address the bundle
+    names, which is how the room writes an agent onto its model gateway.
+    None for a bundle the room cannot read."""
+    try:
+        data = yaml.safe_load((bundle_dir / "agent.yaml").read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    block = data.get("model") if isinstance(data, dict) else None
+    return bool(block.get("api_base")) if isinstance(block, dict) else None
+
+
+def commit_helper(
+    github: GitHubClient, repo: str, model: str | None, *, label: str | None = None, direct: bool | None = None,
+) -> bool:
     """Clone `repo`, name the helper model in its bundle or take it out,
     commit and push. Returns whether anything was pushed (the agent restarts
-    with it); a bundle that already says so pushes nothing. Raises
-    `ClientError` on any GitHub, agent.yaml or delivery failure."""
+    with it); a bundle that already says so pushes nothing. `direct`, in a
+    room with the model gateway, is how the room took the agent to call its
+    model when it chose the form of `model` (`_calls_directly`): the bundle
+    is in hand here, so a bundle that says otherwise raises `Refused` and
+    nothing is written, where the helper would have been named in a form the
+    agent cannot call. Raises `ClientError` on any GitHub, agent.yaml or
+    delivery failure."""
     with repo_write_lock(repo), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         github.clone(repo, workdir)
+        if model is not None and direct is not None and _through_gateway(workdir / "bundle") is direct:
+            raise Refused(UNSURE)
         update_agent_yaml_helper(workdir / "bundle", model=model)
         return delivery.push(
             github, workdir,
@@ -355,8 +474,28 @@ def commit_helper(github: GitHubClient, repo: str, model: str | None, *, label: 
         )
 
 
-def _written_form(config: Config, known: list, model_id: str | None) -> str | None:
-    return bundle_id(config, known, model_id) if model_id else None
+def _write(
+    session: Session, config: Config, clients: Any, agent: Agent, model_id: str | None, *,
+    direct: bool | None, label: str | None,
+) -> tuple[bool, str | None]:
+    """Name `model_id` as `agent`'s helper in its bundle, or take the helper
+    out (None), in the form this agent calls a model (`direct`,
+    `_calls_directly`): through the room's model gateway the key first, then
+    the bundle; straight to a provider the catalogue id, and no key.
+    Answers whether anything was pushed and what was written. Raises
+    `Refused` or `ClientError` with nothing written."""
+    if model_id is None:
+        return commit_helper(clients.github, agent.repo_full_name, None), None
+    if direct is None:
+        raise Refused(NO_GATEWAY)
+    known = room_models.all_entries(session)
+    written = bundle_id(config, known, model_id, direct=direct)
+    if not direct:
+        allow_on_key(clients, agent, gateway_model_for(known, model_id))
+    pushed = commit_helper(
+        clients.github, agent.repo_full_name, written, label=label, direct=direct if gateway_on(config) else None,
+    )
+    return pushed, written
 
 
 def set_agent(
@@ -365,8 +504,9 @@ def set_agent(
 ) -> bool:
     """Give `agent` a helper of its own: `model_id`, or no helper at all
     (None). `custom` false puts it back on the room's default instead
-    (`follow_room`). The key first where the room has a model gateway, then
-    the bundle, then the row and its audit event, uncommitted. Answers
+    (`follow_room`). The key first for an agent that calls through the
+    room's model gateway, then the bundle (`_write`), then the row and its
+    audit event, uncommitted. Answers
     whether the agent restarts with it; a choice the row and the bundle
     already carry pushes nothing and records nothing. Raises `BadChoice`,
     `Refused`, or `ClientError` when the agent's files could not be written
@@ -382,14 +522,11 @@ def set_agent(
         raise Refused(OWN_CODE if off == OFF_OWN_CODE else RUNTIME_TOO_OLD)
     before = {"helper": agent.helper_model, "custom": bool(agent.helper_model_custom)}
     label = None
-    written = None
+    direct = None
     if model_id is not None:
-        label = checked(session, config, clients, agent, model_id)["label"]
-        known = room_models.all_entries(session)
-        written = bundle_id(config, known, model_id)
-        if gateway_on(config):
-            allow_on_key(clients, agent, gateway_model_for(known, model_id))
-    pushed = commit_helper(clients.github, agent.repo_full_name, written, label=label)
+        direct = _calls_directly(config, clients, agent)
+        label = checked(session, config, clients, agent, model_id, direct=direct)["label"]
+    pushed, written = _write(session, config, clients, agent, model_id, direct=direct, label=label)
     if not pushed and before == {"helper": model_id, "custom": True}:
         return False
     agent.helper_model, agent.helper_model_custom = model_id, True
@@ -412,32 +549,34 @@ def _room_value(session: Session, config: Config, clients: Any) -> tuple[str | N
     return default, next((m for m in models if m["id"] == default), None)
 
 
-def _can_take(config: Config, agent: Agent, choice: dict[str, Any] | None, *, agent_model: str | None = None) -> bool:
+def _can_take(
+    config: Config, agent: Agent, choice: dict[str, Any] | None, *, direct: bool | None,
+    known: list | tuple = (), agent_model: str | None = None,
+) -> bool:
     """Whether the room can write its default for `agent` as things stand:
     no default is always writable (the helper comes out), a default that is
-    not available just now is not, and straight to a provider the default
-    has to be served where the agent's own model is."""
+    not available just now is not, nor is any while the room cannot say how
+    the agent calls its model (`direct` None), and for an agent that calls
+    its model directly the default has to be served where its own model is
+    (`known` is `_room_entries`)."""
     if choice is None:
         return True
-    if choice.get("available") is False:
+    if choice.get("available") is False or direct is None:
         return False
-    return gateway_on(config) or _same_place(config, agent_model or agent.model_id, choice["id"])
+    return not direct or _same_place(config, agent_model or agent.model_id, choice["id"], known)
 
 
 def _write_room_value(
-    session: Session, config: Config, clients: Any, agent: Agent, choice: dict[str, Any] | None,
+    session: Session, config: Config, clients: Any, agent: Agent, choice: dict[str, Any] | None, *,
+    direct: bool | None,
 ) -> bool:
-    """Write the room's default into `agent`'s bundle (the key first), or
-    take the helper out where the room has none, and keep it on the row.
-    Answers whether anything was pushed. Raises `Refused` or `ClientError`
-    with nothing kept."""
+    """Write the room's default into `agent`'s bundle in the form this agent
+    calls a model (`_write`), or take the helper out where the room has
+    none, and keep it on the row. Answers whether anything was pushed.
+    Raises `Refused` or `ClientError` with nothing kept."""
     model_id = choice["id"] if choice else None
-    known = room_models.all_entries(session)
-    if model_id is not None and gateway_on(config):
-        allow_on_key(clients, agent, gateway_model_for(known, model_id))
-    pushed = commit_helper(
-        clients.github, agent.repo_full_name, _written_form(config, known, model_id),
-        label=choice["label"] if choice else None,
+    pushed, _ = _write(
+        session, config, clients, agent, model_id, direct=direct, label=choice["label"] if choice else None,
     )
     agent.helper_model = model_id
     return pushed
@@ -448,18 +587,22 @@ def follow_room(
 ) -> bool:
     """Put `agent` back on the room's default helper, uncommitted, with its
     audit event, and write the default into its bundle now where the room
-    can. Answers whether the agent restarts with it. Raises `Refused` for an
-    agent that runs its own code or whose key could not take the default,
-    and `ClientError` when its files could not be written; nothing is kept
-    then."""
+    can. An agent that cannot take the default as things stand follows the
+    room all the same and keeps what it has; the pass writes the default
+    when it can. Answers whether the agent restarts with it. Raises
+    `Refused` for an agent that runs its own code or whose key could not
+    take the default, and `ClientError` when its files could not be written;
+    nothing is kept then."""
     off = off_for(agent)
     if off == OFF_OWN_CODE:
         raise Refused(OWN_CODE)
     before = {"helper": agent.helper_model, "custom": bool(agent.helper_model_custom)}
     default, choice = _room_value(session, config, clients)
     pushed = False
-    if off is None and agent.helper_model != default and _can_take(config, agent, choice):
-        pushed = _write_room_value(session, config, clients, agent, choice)
+    if off is None and agent.helper_model != default:
+        direct = _calls_directly(config, clients, agent) if choice is not None else None
+        if _can_take(config, agent, choice, direct=direct, known=_room_entries(session, config)):
+            pushed = _write_room_value(session, config, clients, agent, choice, direct=direct)
     agent.helper_model_custom = False
     after = {"helper": agent.helper_model, "custom": False}
     if before == after:
@@ -474,37 +617,67 @@ def follow_room(
     return pushed
 
 
-def out_of_step(
+def _sorted(
     session: Session, config: Config, clients: Any, *, only: str | None = None,
-) -> list[tuple[Agent, dict[str, Any] | None]]:
+) -> tuple[dict[str, Any] | None, list[tuple[Agent, bool | None]], list[tuple[Agent, str]]]:
     """The ready agents that follow the room and do not carry its default,
-    each with the default's row (None where the room has none: the helper
-    comes out). An agent that has no helper to choose (`off_for`), and one
-    the room cannot write the default for as things stand (`_can_take`), is
-    left as it is."""
+    sorted: the default's row (None where the room has none: the helper
+    comes out); the agents the room can write it for as things stand
+    (`_can_take`), each with how it calls its model; and the agents that
+    wait, each with the sentence that says why and what to do: an agent
+    that calls its model directly, where the default is not served. An agent
+    that has no helper to choose (`off_for`), and one the room cannot write
+    the default for just now for another reason, is in neither and left as
+    it is. The gateway's keys are read once for the pass, and only when
+    some agent is out of step with a default to write."""
     default, choice = _room_value(session, config, clients)
     query = session.query(Agent).filter(
         Agent.status == AgentStatus.READY, Agent.repo_full_name.isnot(None), Agent.helper_model_custom.is_(False),
     )
     if only is not None:
         query = query.filter(Agent.name == only)
-    return [
-        (agent, choice) for agent in query.order_by(Agent.name).all()
-        if agent.helper_model != default and off_for(agent) is None and _can_take(config, agent, choice)
-    ]
+    agents = [a for a in query.order_by(Agent.name).all() if a.helper_model != default and off_for(a) is None]
+    keyed = keyed_agents(clients) if agents and choice is not None and gateway_on(config) else None
+    known = _room_entries(session, config)
+    take: list[tuple[Agent, bool | None]] = []
+    wait: list[tuple[Agent, str]] = []
+    for agent in agents:
+        direct = calls_directly(config, agent.name, keyed) if choice is not None else None
+        if _can_take(config, agent, choice, direct=direct, known=known):
+            take.append((agent, direct))
+        elif direct and choice.get("available") is not False:
+            wait.append((agent, ROOM_ELSEWHERE.format(label=choice["label"])))
+    return choice, take, wait
+
+
+def out_of_step(
+    session: Session, config: Config, clients: Any, *, only: str | None = None,
+) -> list[tuple[Agent, dict[str, Any] | None]]:
+    """The ready agents that follow the room, do not carry its default and
+    can take it as things stand, each with the default's row (None where the
+    room has none: the helper comes out). These are the agents the next pass
+    restarts (`_sorted`)."""
+    choice, take, _ = _sorted(session, config, clients, only=only)
+    return [(agent, choice) for agent, _ in take]
 
 
 def sync(session: Session, config: Config, clients: Any, *, only: str | None = None) -> dict:
     """Bring every ready agent that follows the room in step with the room's
     default helper: one commit and one restart for each agent that is out
-    of step, none for the rest. An agent whose key cannot take the default
-    just now is left for the next pass (`waiting`). Each agent is its own
-    commit to the database, and nothing is raised past a single agent."""
+    of step, none for the rest. An agent that cannot take the default is
+    left for the next pass (`waiting`) and the log says why: one that calls
+    its model directly, where the default is not served, or one whose key
+    could not take it just now. Each agent is its own commit to the
+    database, and nothing is raised past a single agent."""
     out = {"written": 0, "waiting": 0, "failed": 0}
-    for agent, choice in out_of_step(session, config, clients, only=only):
+    choice, take, wait = _sorted(session, config, clients, only=only)
+    for agent, why in wait:
+        out["waiting"] += 1
+        log.warning("agent %s does not take the room's helper model yet: %s", agent.name, why)
+    for agent, direct in take:
         name, before = agent.name, agent.helper_model
         try:
-            _write_room_value(session, config, clients, agent, choice)
+            _write_room_value(session, config, clients, agent, choice, direct=direct)
             audit.record(
                 session, action="agent.helper_model", target_kind="agent", target_id=name, agent_name=name,
                 actor=audit.ROOM_ACTOR, actor_kind=audit.ACTOR_ROOM, source=audit.SOURCE_ROOM,
@@ -539,18 +712,22 @@ def rides_a_move(
     names)`, so the commit that moves the runtime carries it and the agent
     restarts once. None where there is nothing to write: its own value, a
     runtime still too old, the default already there, or one the room
-    cannot write for it just now (the pass writes it later). The key is
-    widened here, before the commit names the helper."""
+    cannot write for it just now (the pass writes it later). For an agent
+    that calls through the room's model gateway the key is widened here,
+    before the commit names the helper."""
     if agent.helper_model_custom or off_for(agent, runtime_image=runtime_image) is not None:
         return None
     try:
         default, choice = _room_value(session, config, clients)
-        if choice is None or agent.helper_model == default or not _can_take(config, agent, choice):
+        if choice is None or agent.helper_model == default:
+            return None
+        direct = _calls_directly(config, clients, agent)
+        if not _can_take(config, agent, choice, direct=direct, known=_room_entries(session, config)):
             return None
         known = room_models.all_entries(session)
-        if gateway_on(config):
+        if not direct:
             allow_on_key(clients, agent, gateway_model_for(known, default))
-        return default, bundle_id(config, known, default)
+        return default, bundle_id(config, known, default, direct=bool(direct))
     except (Refused, ClientError) as exc:
         log.warning("agent %s moves without the room's helper model for now: %s", agent.name, exc)
         return None
@@ -593,9 +770,13 @@ def for_a_new_agent(session: Session, config: Config, clients: Any, asked: str |
 def born_with(session: Session, config: Config, agent: Agent, runtime_image: str | None) -> str | None:
     """What a new agent's first bundle names as its helper, in the runtime's
     own form, or None: no helper on its row, a runtime that is too old, or
-    (straight to a provider) a helper served somewhere else than its model."""
+    (straight to a provider) a helper served somewhere else than its model.
+    A new agent calls its model the way the room does: in a room with the
+    model gateway it is born on it, with its key, so there is no key list
+    to ask."""
     if not agent.helper_model or off_for(agent, runtime_image=runtime_image) is not None:
         return None
-    if not gateway_on(config) and not _same_place(config, agent.model_id, agent.helper_model):
+    direct = not gateway_on(config)
+    if direct and not _same_place(config, agent.model_id, agent.helper_model):
         return None
-    return bundle_id(config, room_models.all_entries(session), agent.helper_model)
+    return bundle_id(config, room_models.all_entries(session), agent.helper_model, direct=direct)

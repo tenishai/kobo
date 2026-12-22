@@ -4,7 +4,10 @@
   // An agent follows the room's default until its owner picks another, the
   // way Auto compact below it follows the room's value. The list is the
   // helpers an admin allows, the room's default marked, and last a row for
-  // no helper at all. Under it the row says whose value this is, with the
+  // no helper at all. A helper this agent cannot take stays in the list,
+  // not to be picked, with the reason on its row; when that is the room's
+  // default, the line under the list says what to do. Under the list the
+  // row says whose value this is, with the
   // way back to the room's, and one Save that is live only when the choice
   // differs, because a save restarts the agent (the room writes the choice
   // into the agent's files). Anyone else who can see the agent reads the name.
@@ -100,7 +103,9 @@
       </span>
     </form>
     <!-- One line under the row, the most pressing one. -->
-    {#if line.in_force === false && !changed}
+    {#if line.waiting && !changed}
+      <p class="helper__help">This agent cannot take the room's helper model. Pick another, or change its model.</p>
+    {:else if line.in_force === false && !changed}
       <p class="helper__help">Not in force yet. The agent restarts with it.</p>
     {:else}
       <p class="helper__help">Used for small side tasks such as deciding what to remember.</p>

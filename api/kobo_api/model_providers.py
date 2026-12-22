@@ -124,6 +124,42 @@ def gateway_on(config: Config) -> bool:
     return bool(config.models_gateway_url)
 
 
+def keyed_agents(clients: Clients | None) -> set[str] | None:
+    """The agents that hold a key for the model gateway, so call their
+    models through it. An agent made before the room had the gateway calls
+    its model directly until its model is changed, and holds none. None when
+    the gateway could not say; nothing is decided on a guess."""
+    gateway = getattr(clients, "models_gateway", None) if clients is not None else None
+    if gateway is None:
+        return None
+    try:
+        aliases = gateway.key_aliases()
+    except ClientError as exc:
+        log.warning("could not list the model gateway's keys: %s", exc)
+        return None
+    prefix = key_alias("")
+    return {alias[len(prefix):] for alias in aliases if alias.startswith(prefix)}
+
+
+def calls_directly(config: Config, agent_name: str, keyed: set[str] | None) -> bool | None:
+    """How an agent calls its model: True is straight to a provider, False
+    is through the room's model gateway with its own key, None is a room
+    with the gateway where the gateway could not say. `keyed` is
+    `keyed_agents`, read once by the caller.
+
+    The room keeps nothing on an agent's row that says which, and reading
+    it off the agent's files is a clone for every read. The gateway's key
+    list answers it: the room mints an agent's key in the same step that
+    writes its files to call through the gateway (at birth, and with Change
+    model), so in a room with the gateway an agent that holds no key calls
+    its model directly. A room with no gateway has only such agents."""
+    if not gateway_on(config):
+        return True
+    if keyed is None:
+        return None
+    return agent_name not in keyed
+
+
 @dataclass(frozen=True)
 class Provider:
     """One connected provider: the integration row that carries it. A Google

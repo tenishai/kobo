@@ -5046,13 +5046,7 @@ def create_app(
         calls its model directly until its model is changed, and nothing it
         does is metered: its zero is "not counted", not "no calls". None when
         the gateway could not say; nobody is called uncounted on a guess."""
-        try:
-            aliases = app.state.clients.models_gateway.key_aliases()
-        except ClientError as exc:
-            log.warning("could not list the model gateway's keys: %s", exc)
-            return None
-        prefix = model_providers.key_alias("")
-        return {a[len(prefix):] for a in aliases if a.startswith(prefix)}
+        return model_providers.keyed_agents(app.state.clients)
 
     @app.get("/api/agents/{name}/spend")
     @offered(
@@ -14434,7 +14428,10 @@ def create_app(
                     bounds = (plan.limits,)
                 # The key is made again here, so it has to name the agent's
                 # helper model too, and the bundle names the helper as this
-                # room's gateway calls it (`kobo_api.helper_model`).
+                # room's gateway calls it (`kobo_api.helper_model`). An agent
+                # that called its model directly until now had its helper
+                # named by its catalogue id: this commit names it again in
+                # the gateway's form, with the model it moves onto.
                 issued = model_providers.deliver_models_key(
                     clients, cfg, agent,
                     models=model_providers.key_models(entries, rows, known, model_id, agent.helper_model),
@@ -14529,10 +14526,13 @@ def create_app(
         (false): an agent follows the room's default, and moves with it when
         an admin changes it, until its owner picks. `options` are the ones
         its owner can pick. `in_force` false means the agent follows the
-        room and has not restarted with the room's default yet. `off` says
-        why the agent has none to choose: `runtime` (it must be updated to
-        `min_runtime` first) or `own_code`. An option marked `withdrawn` is
-        one the agent still uses that the room no longer offers as a helper.
+        room and has not restarted with the room's default yet; `waiting`,
+        when set, is the sentence that says why it cannot take the room's
+        default and what to do. `off` says why the agent has none to choose:
+        `runtime` (it must be updated to `min_runtime` first) or `own_code`.
+        An option marked `withdrawn` is one the agent still uses that the
+        room no longer offers as a helper. An option with `available` false
+        cannot be this agent's helper as things stand, and `reason` says why.
         """,
     )
     def agent_helper_model(name: str, request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008
@@ -14572,9 +14572,11 @@ def create_app(
         """Give this agent a helper model of its own, or no helper, or put
         it back on the room's default (`custom` false). Same gates as Change
         model: owner or operator, READY, an agent whose files the room
-        writes. In a room with the model gateway the helper is added to the
-        agent's key before its files name it; where that cannot be done the
-        change is refused and nothing is written."""
+        writes. For an agent that calls through the room's model gateway
+        the helper is added to its key before its files name it; where that
+        cannot be done the change is refused and nothing is written. One
+        that calls its model directly takes a helper served where its own
+        model is, and any other is refused with the sentence that says so."""
         agent = _ready_agent_or_error(
             session, request, name, not_ready_message="agent is not ready for this change yet"
         )

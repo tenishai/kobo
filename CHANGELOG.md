@@ -6,6 +6,31 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **An agent made before the room had its model gateway takes a helper model too.** Such
+  an agent calls its model directly until its model is changed. The room now goes by
+  how each agent calls its model, and not by the room alone.
+  - An agent that calls its model directly takes a helper that is served where its own
+    model is: the room's default, in the pass and after an admin's save, or the one its
+    owner picks. It restarts once with it.
+  - A helper that is not served there stays in the Harness tab's **Helper model** list
+    and cannot be picked; its row reads **Not served where this agent's model is**. A
+    save that names it is refused with the sentence that says so. The same holds in a
+    room with no model gateway, where such a helper could be picked before and the save
+    was refused.
+  - When the room's default is such a helper, the agent keeps what it has, and the line
+    under the list reads **This agent cannot take the room's helper model. Pick another,
+    or change its model.** The room's log says the same once in each pass. The save on
+    Admin, Models no longer names that agent among the ones that restart.
+  - **Change model** on such an agent puts it on the model gateway, and its helper
+    model moves with it in the same restart. After that it can take any helper the
+    room offers.
+  - `GET /api/agents/{name}/helper-model` answers `waiting`, the sentence for an agent
+    that follows the room and cannot take its default, and marks an option the agent
+    cannot take `available` false with a `reason`.
+  - In the model lists, the reason a row cannot be picked is printed in ink.
+
 ## [0.3.130] - 2026-12-22
 
 ### Changed

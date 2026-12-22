@@ -104,6 +104,28 @@ describe("HelperModelSetting", () => {
     expect(radios()[0]).toEqual([HAIKU.id, true]);
   });
 
+  it("lists a helper the agent cannot take with the reason, not to be picked, and says what to do when it is the room's", async () => {
+    const reason = "Not served where this agent's model is";
+    stub({
+      ...ROW, helper: null, helper_label: null, in_force: false, options: [{ ...HAIKU, available: false, reason }, FLASH],
+      waiting: "The room's helper model, Claude Haiku 4.5, is not served where this agent's own model is.",
+    });
+    renderWithClient(HelperModelSetting, { agentName: "clio", canEdit: true });
+
+    expect(await screen.findByText("This agent cannot take the room's helper model. Pick another, or change its model.")).not.toBeNull();
+    expect(screen.queryByText("Not in force yet. The agent restarts with it.")).toBeNull();
+    const rows = screen.getAllByRole("radio") as HTMLInputElement[];
+    expect([rows[0].disabled, rows[1].disabled]).toEqual([true, false]);
+    expect((rows[0].closest("label") as HTMLElement).textContent).toContain(reason);
+    expect(save().disabled).toBe(true);
+
+    // Another helper is its own value, and can be saved.
+    await fireEvent.click(rows[1]);
+    expect(save().disabled).toBe(false);
+    await fireEvent.click(save());
+    await waitFor(() => expect(sent()).toEqual([{ model: FLASH.id }]));
+  });
+
   it("says the runtime must be updated first, with no list", async () => {
     stub({ ...ROW, helper: null, helper_label: null, in_force: null, off: "runtime" });
     renderWithClient(HelperModelSetting, { agentName: "clio", canEdit: true });

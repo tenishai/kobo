@@ -2537,15 +2537,17 @@ export async function putAgentContextUse(
 
 /** A helper model an owner can pick: the model list's own shape, and
  * `withdrawn` for one the agent still uses that the room no longer offers
- * as a helper. */
+ * as a helper. `available` false is one this agent cannot take as things
+ * stand, with the `reason`. */
 export type HelperOption = CatalogModel & { withdrawn?: boolean };
 
 /** `GET /api/agents/{name}/helper-model`: the agent page's Helper model row.
  * `helper` null means the agent uses its own model for its small side tasks.
  * `custom` false is an agent that follows the room's `default`; true is its
  * owner's own choice. `in_force` false is an agent that follows the room and
- * has not restarted with the default yet. `off` says why it has none to
- * choose. */
+ * has not restarted with the default yet; `waiting` is set when it cannot
+ * take the default at all, and says why and what to do. `off` says why it
+ * has none to choose. */
 export type AgentHelperModel = {
   helper: string | null;
   helper_label: string | null;
@@ -2554,6 +2556,7 @@ export type AgentHelperModel = {
   default: string | null;
   default_label: string | null;
   in_force: boolean | null;
+  waiting?: string | null;
   off: "own_code" | "runtime" | null;
   min_runtime: string;
 };
