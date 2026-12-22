@@ -6,6 +6,12 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+Needs the permission service at 0.4.55 or later for a change asked by its scope beyond
+Google Sheets, for taking a request back and for the custom change. In front of an older
+one the room works as before and keeps those out of sight. Tools on demand needs an
+agent on runtime 0.19.1 or later; on an older one its switch is held off. The worker's
+first pass after the upgrade restarts each agent already on that runtime once.
+
 ### Added
 
 - **A waiting request can be taken back.** With the permission service's release after
