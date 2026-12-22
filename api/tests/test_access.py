@@ -6808,7 +6808,7 @@ def test_a_room_with_only_the_second_gateway_takes_no_connection_that_nothing_th
     assert not any(admin_integrations.gateway_holds("azure", kind)
                    for kind in ("azure_parent", "azure_subscription", "azure_federated"))
     page = client.get("/api/admin/integrations", headers=headers).json()
-    assert page == {"integrations": [], "gateway_credentials": False}
+    assert page == {"integrations": [], "gateway_credentials": False, "write_by_request": []}
     assert sero.puts == [] and bab.integrations("x") == []
     key = {"vendor": "atlassian", "name": "Atlassian", "base_access": "read", "auth": "token",
            "secrets": {"TOKEN": "key-1"}, "address": "https://mcp.atlassian.com/v2/mcp"}
@@ -7151,6 +7151,18 @@ def test_google_workspace_connects_with_nothing_typed_and_an_agents_page_shows_i
     assert row["state"] == "applied" and "as Editor" in row["state_detail"]
     (integ,) = bab.integrations("x")
     assert sorted(integ["ceiling"]) == ["gworkspace_files_read", "gworkspace_files_write"]
+    listing = lambda: client.get("/api/admin/integrations", headers=headers).json()
+    assert listing()["write_by_request"] == []
+    # Once the service takes Workspace's write as scoped changes alone, the sheet has no "read and
+    # write" to ask, so every save says read. Such a save still sends every permission: what was
+    # approved whole before stays under the ceiling until it ends. (The vendor's changes are the
+    # permission service's to put in a ceiling, not the room's.)
+    bab._catalogue["gworkspace"] = GWORKSPACE_SCOPED_CATALOGUE
+    assert listing()["write_by_request"] == ["gworkspace"]
+    client.post("/api/admin/integrations", json=body, headers=headers)
+    (integ,) = bab.integrations("x")
+    assert sorted(integ["ceiling"]) == ["gworkspace_files_read", "gworkspace_files_write", SHEET_WRITE]
+    bab._catalogue["gworkspace"] = GWORKSPACE_CATALOGUE["gworkspace"]
     # What each level opens on the gateway comes from the handler's card.
     lanes = _lanes()
     read = lanes.lane_for("gworkspace", "gworkspace_files_read")
@@ -8730,6 +8742,11 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     page = c.get("/api/agents/ledger/access", headers=h).json()
     gh = next(v for v in page["vendors"] if v["id"] == "github")
     assert gh["connected"] is True  # a parentless connection exists (kobo#371)
+    # With no set picked the Read access switch cannot be turned on, and says what comes first.
+    switch = gh["accounts"][0].pop("read_access")
+    assert (switch["state"], switch["asks"], switch["why_not"]) == ("off", [], "Pick this agent's repositories first.")
+    assert [r["name"] for r in gh["accounts"][0].pop("write")] == ["github_pulls_review", "github_pulls_write"]
+    assert gh["accounts"][0].pop("other") == []  # GitHub has no read level: its one read permission is the switch
     assert gh["accounts"] == [{"id": "github", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS, "organization": None,
                                "account_id": None, "repositories": [], "has_repo_set": False, "all_repositories": False,
                                # Every connection says the changes it carries, here none.
@@ -8754,6 +8771,10 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     assert c.get("/api/agents/ledger/github/repositories", headers=h).json()["selected"] == ["acme/infra", "acme/web"]
     page = c.get("/api/agents/ledger/access", headers=h).json()
     gh = next(v for v in page["vendors"] if v["id"] == "github")
+    # With the set saved, the switch asks for Read on it.
+    switch = gh["accounts"][0].pop("read_access")
+    assert (switch["state"], switch["asks"], switch["why_not"]) == ("off", ["github_repos_read"], None)
+    assert len(gh["accounts"][0].pop("write")) == 2 and gh["accounts"][0].pop("other") == []
     assert gh["accounts"] == [{"id": "github-ledger", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS,
                                "organization": None, "account_id": None, "repositories": ["acme/infra", "acme/web"],
                                "has_repo_set": True, "all_repositories": False,
@@ -10184,6 +10205,151 @@ def test_an_agents_access_lists_its_approved_and_pending_changes_and_offers_no_t
     assert left["approved_changes"] == [] and len(left["pending_changes"]) == 1
 
 
+# --- read access, one switch for each connection ---
+
+_DATADOG_LEVELS = {"vendor": "datadog", "groups": [
+    {"name": "Read access", "permissions": [
+        {"name": "datadog_all_read", "tier": "read", "level": "all", "label": "Everything",
+         "description": "Monitors and dashboards. Nothing is changed in Datadog.",
+         "covers": ["datadog_monitors_read", "datadog_dashboards_read"]},
+        {"name": "datadog_area_monitors_read", "tier": "read", "level": "area", "label": "Monitors",
+         "description": "Monitors and their status", "covers": ["datadog_monitors_read"]},
+        {"name": "datadog_monitors_read", "tier": "read", "description": "Monitors", "hidden": True},
+        {"name": "datadog_dashboards_read", "tier": "read", "description": "Dashboards", "hidden": True},
+        # Read-tier and no part of read access: the level does not cover it. And read no tool uses.
+        {"name": "datadog_logs_read", "tier": "read", "label": "Logs", "description": "Log search"},
+        {"name": "datadog_slos_read", "tier": "read", "label": "SLOs", "description": "Service level objectives"}]},
+    {"name": "Monitors", "permissions": [
+        {"name": "datadog_monitors_mute", "tier": "mutate", "label": "Mute monitors", "description": "Mute and unmute"}]}],
+    "tiers": [{"name": "read", "lease_seconds": 3600, "validity_days": None},
+              {"name": "mutate", "lease_seconds": 3600, "validity_days": 30}]}
+
+
+def test_read_access_is_one_switch_for_each_connection(tmp_path, fake_storage):
+    """Gate (authorization) and wire shape (`PUT` and `DELETE /api/agents/{name}/access/read`, and
+    `read_access` on each connection of `GET /api/agents/{name}/access`): read means read. On
+    asks, in one request for a reviewer, for the vendor's `all` read level and nothing else; off
+    revokes every read permission the switch stands for in one call and leaves the rest alone:
+    write, and a read-tier permission the level does not cover, which is a row of `other` asked
+    for by itself. Read held for one part shows as part, and on asks for the rest. Each press is one
+    audit row that names what changed. The agent's owner, a person who manages it or a room
+    operator may; a person who only sees the agent may not."""
+    from kobo_api.models import AuditLog
+
+    c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
+    owner, ops, manager = as_("owner@example.com"), as_("ops@example.com"), as_("manager@example.com")
+    bab._catalogue["datadog"] = _DATADOG_LEVELS
+    every = [p["name"] for g in _DATADOG_LEVELS["groups"] for p in g["permissions"]]
+    bab.put_integration("datadog", "datadog", {"name": "Datadog"}, every, "ops@example.com")
+
+    def account():
+        page = c.get("/api/agents/ledger/access", headers=owner).json()
+        return next(a for v in page["vendors"] for a in v["accounts"] if a["id"] == "datadog")
+
+    def approve():
+        ids = [r["id"] for r in bab.requests("pending", "ledger", "ops@example.com")]
+        assert c.post("/api/admin/access/decide", headers=ops, json={"ids": ids, "verdict": "approve"}).status_code == 200
+
+    on = lambda who: c.put("/api/agents/ledger/access/read", headers=who, json={"connection": "datadog"})
+    off = lambda who: c.delete("/api/agents/ledger/access/read", headers=who, params={"connection": "datadog"})
+    whole = ["datadog_all_read"]
+
+    # Off: what on would ask for, and what read is here in the catalogue's own words.
+    switch = account()["read_access"]
+    assert (switch["state"], switch["asks"], switch["waiting"], switch["held"]) == ("off", whole, False, [])
+    assert switch["covers"] == "Monitors and dashboards. Nothing is changed in Datadog."
+    assert [(r["name"], r["status"]) for r in account()["other"]] == [
+        ("datadog_logs_read", "available"), ("datadog_slos_read", "no_tool")]
+    assert [r["name"] for r in account()["write"]] == ["datadog_monitors_mute"]
+
+    # A person who only sees the agent turns nothing on or off.
+    assert on(as_("stranger@example.com")).status_code == 403 and off(as_("stranger@example.com")).status_code == 403
+    assert bab.requests("pending", "ledger", "ops@example.com") == []
+
+    # On is one request, decided in Review like one a person ticked; a second press asks nothing.
+    pressed = on(owner)
+    assert pressed.status_code == 200, pressed.text
+    assert (pressed.json()["changed"], pressed.json()["requested"], pressed.json()["status"]) == (True, whole, "pending")
+    (asked,) = bab.requests("pending", "ledger", "ops@example.com")
+    assert (asked["integration"], asked["permissions"], asked["requested_by"]) == ("datadog", whole, "owner@example.com")
+    switch = account()["read_access"]
+    assert (switch["state"], switch["asks"], switch["waiting"], switch["requested_by"]) == (
+        "waiting", [], True, "owner@example.com")
+    assert on(owner).json()["changed"] is False and len(bab.requests("pending", "ledger", "ops@example.com")) == 1
+    approve()
+    assert (account()["read_access"]["state"], account()["read_access"]["asks"]) == ("on", [])
+
+    # A read-tier permission outside the level is asked for by name, and does not move the switch.
+    c.post("/api/agents/ledger/access/requests", headers=owner,
+           json={"integration": "datadog", "permissions": ["datadog_logs_read"], "note": None})
+    assert (account()["read_access"]["state"], account()["read_access"]["waiting"]) == ("on", False)
+    approve()
+    assert account()["other"][0]["status"] == "granted" and len(account()["read_access"]["held"]) == 1
+
+    # Off takes back the level in one call, as the manager, and leaves write and the rest alone.
+    bab._grants[40] = {"id": 40, "agent": "ledger", "integration": "datadog", "permission": "datadog_monitors_mute",
+                       "tier": "mutate", "gated": False, "expires_at": None, "granted_by": "ops@example.com",
+                       "created_at": "2026-12-11T09:00:00", "request_id": None, "state": "active"}
+    released = off(manager)
+    assert released.status_code == 200, released.text
+    assert (released.json()["changed"], released.json()["revoked"]) == (True, whole)
+    assert bab.revoked_for[-1:] == ["manager@example.com"]
+    assert [g["permission"] for g in bab.grants("ledger", "ops@example.com") if g["integration"] == "datadog"] == [
+        "datadog_logs_read", "datadog_monitors_mute"]
+    assert account()["read_access"]["state"] == "off" and off(manager).json() == {
+        "agent": "ledger", "connection": "datadog", "changed": False, "revoked": []}
+
+    # Read for one part, asked for by name as before, shows as part; on asks for all of it.
+    c.post("/api/agents/ledger/access/requests", headers=owner,
+           json={"integration": "datadog", "permissions": ["datadog_area_monitors_read"], "note": None})
+    approve()
+    switch = account()["read_access"]
+    assert (switch["state"], switch["part"], switch["asks"]) == ("part", ["Monitors"], whole)
+    assert on(owner).json()["requested"] == whole
+    approve()
+    assert account()["read_access"]["state"] == "on"
+
+    # A ceiling with no read permission: nothing to turn on, said in a sentence.
+    bab.put_integration("datadog", "datadog", {"name": "Datadog"}, ["datadog_monitors_mute"], "ops@example.com")
+    assert off(owner).json()["changed"] is True
+    switch = account()["read_access"]
+    assert (switch["state"], switch["asks"], switch["why_not"]) == ("off", [], "This connection allows no read access.")
+    refused = on(owner)
+    assert (refused.status_code, refused.json()["error"]) == (409, "This connection allows no read access.")
+
+    with session_factory() as s:
+        rows = [r for r in s.query(AuditLog).order_by(AuditLog.id).all() if (r.detail or {}).get("read_access")]
+    assert [(r.action, r.detail["read_access"], r.detail["permissions"]) for r in rows] == [
+        ("access.request", "on", whole),
+        ("access.revoke", "off", whole),
+        ("access.request", "on", whole),
+        ("access.revoke", "off", ["datadog_area_monitors_read", *whole]),
+    ]
+    assert rows[0].summary == ("owner turned read access on for agent ledger on datadog: asked for "
+                               "datadog_all_read; pending review")
+    assert rows[1].summary == "manager turned read access off for agent ledger on datadog: revoked datadog_all_read"
+
+
+def test_a_custom_change_is_marked_from_its_option_to_its_review(tmp_path, fake_storage):
+    """Wire shape: an option the permission service marks `custom` (a change no described option
+    covers, asked for by naming exactly what it opens) says so in `kobo_list_write_options` and
+    `kobo_get_write_option`, and a request filed through it reaches Admin, Review marked `custom`.
+    An option and a request that are not say false."""
+    c, as_, bab, _ = _write_room(tmp_path, fake_storage)
+    owner, ops = as_("owner@example.com"), as_("ops@example.com")
+    base, where = "/api/agents/ledger/access/write", {"connection": "gworkspace"}
+    review = lambda: c.get("/api/admin/access/requests", headers=ops).json()["requests"]
+
+    assert c.get(f"{base}/options", params=where, headers=owner).json()["options"][0]["custom"] is False
+    assert c.post(f"{base}/requests", headers=owner, json=_SHEET_ASK).status_code == 201
+    assert [r["custom"] for r in review()] == [False]
+
+    bab.shape_book[SHEET_WRITE]["custom"] = True
+    assert c.get(f"{base}/options", params=where, headers=owner).json()["options"][0]["custom"] is True
+    assert c.get(f"{base}/options/{SHEET_WRITE}", params=where, headers=owner).json()["custom"] is True
+    assert [r["custom"] for r in review()] == [True]
+
+
 REVIEW_IN = "github_pulls_review_in"
 # GitHub's review change as a permission service with carried changes describes it. `rules`
 # is the fake's own: the tools of GitHub's server a scope opens.
@@ -10256,6 +10422,13 @@ def test_an_approved_change_reaches_its_tools_only_where_the_service_holds_it_an
         admin_integrations.CHANGE_NOT_HELD.format(name="GitHub")]}
     (change,) = here["approved_changes"]
     assert change["said"] == "Comment on and review pull requests in acme/infra" and change["reach"]["held"] is False
+    # A reviewer is told the same before approving: a waiting request says what it would reach here.
+    waiting = c.post("/api/agents/ledger/access/write/requests", headers=h, json={
+        "connection": "github-ledger", "shape": REVIEW_IN, "reason": "Reviews.", "scope": {"repo": ["acme/infra"]}}).json()["id"]
+    review = {r["id"]: r for r in c.get("/api/admin/access/requests", headers=h).json()["requests"]}
+    assert review[waiting]["reach"] == {"held": False, "closed": [], "notes": [
+        admin_integrations.CHANGE_NOT_HELD.format(name="GitHub")]}
+    c.post("/api/admin/access/decide", headers=h, json={"ids": [waiting], "verdict": "deny", "reason": "asked twice"})
 
     # The service carries the target and does not sign yet: both tools of the change stay closed.
     _signs(monkeypatch, session_factory=c.app.state.session_factory)

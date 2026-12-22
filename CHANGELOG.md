@@ -8,6 +8,53 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **Read access is one switch for each connection.** On an agent's Access tab every
+  connected account has one switch, **Read access**, on or off, with one line that says
+  what read covers there in the catalogue's own words. Nothing is ticked.
+  - Read means read. On asks, in one request, for the connection's read access: at a
+    vendor with full read access, exactly that level and nothing else. It is decided in
+    Admin, Review like any request: nothing new approves it, and until then the switch
+    reads **Waiting for review** and is held.
+  - Off takes back the read access the agent holds on that connection, at once and
+    with no review. Write access it holds there is not touched.
+  - A read-tier permission that full read access does not cover, such as using a
+    project's models on Google Cloud, is no part of the switch: on never asks for it
+    and off never takes it back. It is listed under **Other permissions**, below the
+    switch, and requested by itself. `other` on a connected account carries those rows.
+  - Read held for one part of a vendor shows as **Part**, with a line such as "Read
+    access to part: Compute and Storage". **Turn on fully** asks for the rest and the
+    switch turns it off.
+  - A switch that cannot be turned on says why: the connection allows no read access,
+    no tool uses it yet, or on GitHub the agent's repositories are not picked yet.
+  - A cloud vendor shows one switch for each connected account, by name, with no
+    account to open first. A vendor's closed row says where it stands in one line:
+    "Read access on, 1 approved change", "Read access on in 1 of 3 accounts", "No
+    access".
+  - Each press is one call and one audit row that names what was asked for or taken
+    back: `PUT` and `DELETE /api/agents/{name}/access/read`, which are also the
+    operations `kobo_turn_on_read_access` and `kobo_turn_off_read_access`. The agent's
+    owner, a person who manages it or a room operator may.
+  - `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it, carries
+    `read_access` on every connected account: `state` (`on`, `off`, `part`, `waiting`),
+    what turning it on would ask for, what is held, and what read covers there.
+- **What a change opens is said in words, whatever the vendor.** On Admin, Review and
+  under an approved change on the Access tab (**What it opens**), each entry reads as a
+  sentence with the exact thing under it: a REST rule; for AWS the account, the actions,
+  the resources and each condition as a line ("aws:ResourceTag/team is payments"); for
+  a tool of a connected MCP server, the tool and how each argument is held. A form the
+  room does not know is listed key by key, never as raw data and never left out.
+- **A change that opens less in this room than it names says so.** Under Approved
+  changes on the Access tab, a change the room keeps part of closed reads "Not open in
+  this room yet: create_pull_request", with **Why** behind a click, and a vendor where
+  the room cannot hold any change to what was approved says so once. A change that
+  opens whole adds no line. On Admin, Review the opened row says it in one line above
+  **Opens**, before anything is approved: `GET /api/admin/access/requests` carries
+  `reach` on a waiting change, the same answer the agent's access gives.
+- **A custom change.** Where the permission service offers a change that no described
+  one covers, `kobo_list_write_options` and `kobo_get_write_option` mark it `custom`
+  and tell an assistant to use it only when nothing else fits, and to say so. On
+  Admin, Review such a request carries the label **Custom change**, and its flags read
+  as any wider request's do.
 - **Tools on demand.** An agent with access to several services is allowed dozens of
   tools, and it sent its model the description of every one with every request. With
   agent runtime 0.19.1 the room turns on the runtime's tools opened on demand: the agent
@@ -37,7 +84,7 @@ All notable changes to kobo are documented here. The format follows
     `in_force`.
   - An agent whose owner set another engine for it (`DAEDALUS_ENGINE`) gets none of the
     keys: only the runtime's own engine reads them.
-  - `tools/list` is 19,022 characters, from 18,863.
+  - `tools/list` is 19,617 characters, from 19,458.
   - Database: a migration adds `agents.tools_on_demand` and
     `agents.tools_on_demand_written`.
 - **An approved change on GitHub, Jira or a connected MCP server reaches its tools.** With
@@ -96,6 +143,31 @@ All notable changes to kobo are documented here. The format follows
   - The room opens one more database connection for each agent being changed at that
     moment, outside its connection pool, and closes it when the change is written.
     A room on SQLite is one process and works as before.
+- **Read permissions are no longer ticked on the Access tab.** The choice of None, Full
+  read access and Selected areas is gone, and so is the searchable list of permissions.
+  An agent that needs one part of a vendor is asked for by name through an assistant
+  (`kobo_request_access`, unchanged), and nothing an agent holds is added to or taken
+  away by this release.
+- **A vendor's write permissions sit apart from the switch, under Write permissions.**
+  They are requested as before, at every vendor that still offers them. A vendor whose
+  write access is requested one change at a time lists only **Approved changes**: the
+  room draws no write permission the permission service marks as no longer offered,
+  and a grant made under one stays listed as approved, with **Revoke now**, until it
+  ends.
+- **A connect form asks "read, or read and write" only where that still chooses
+  something.** At a vendor whose write access is requested one change at a time (today
+  Google Workspace) the form no longer asks. A save of such a connection keeps under it
+  any write permission granted before, so a grant made the old way keeps working until
+  it ends. Which changes a connection takes is the permission service's to say, as
+  before. An MCP server's form still asks, since there the choice also says which tools
+  are behind which permission.
+- **One wording for a request that waits.** The Access tab says **Waiting for review**
+  everywhere: on the switch, on a write permission, on a repository added to a set and
+  in a vendor's one line ("1 waiting for review"). It said "Pending review" in places.
+- What an agent is told about its own access says how access is asked for now, and a
+  press of the switch off reads there as "read access was taken back".
+- `tools/list` is 19,458 characters, from 18,863: the two access tools say what the
+  Read access switch is. The two new operations are run by name and add nothing to it.
 
 ## [0.3.132] - 2026-12-22
 

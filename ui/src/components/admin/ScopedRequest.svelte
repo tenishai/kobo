@@ -6,14 +6,20 @@
   // `scope.widened_because`, why it is wide), and is drawn as plain text.
   //
   // Closed: the change with the agent and the connection, then who asked,
-  // when, how long it was asked for and what is wider than suggested.
-  // Open: what it opens, what it never does, why, and the decision. A
+  // when, how long it was asked for and what is wider than suggested. A
+  // change no described option covers is marked Custom change, from the
+  // room's own word for it (`custom`), never from the text of a flag.
+  // Open: what it opens (OpensList, every form the service sends), with one
+  // line first when this room would open nothing or only part of it
+  // (ReachLine), what it never does, why, and the decision. A
   // reviewer approves it as filed, or narrows it first: unticks values the
   // request named, names values for a dimension it left open, sets or
   // clears how long it lasts. Narrowing never adds to what was asked for;
   // the permission service refuses that, and its sentence is shown.
-  import type { AccessNarrowing, AccessOpens, AccessRequest } from "../../lib/api";
+  import type { AccessNarrowing, AccessRequest } from "../../lib/api";
   import { when } from "../../lib/time";
+  import OpensList from "../OpensList.svelte";
+  import ReachLine from "../ReachLine.svelte";
 
   let {
     request: r,
@@ -90,32 +96,16 @@
   /** A flag in a few words: what is in front of its sentence's colon. */
   const wide = $derived((r.flags ?? []).map((f) => f.sentence.split(":")[0].trim()).filter(Boolean));
   const termAsked = $derived(asked === null ? "No end date" : `${asked} day${asked === 1 ? "" : "s"}`);
-  /** The first sentence of what a rule is for; the rest is for the agent. */
-  function about(o: AccessOpens): string {
-    return (o.about ?? "").split(/(?<=\.)\s/)[0] ?? "";
-  }
-  /** The names of the things a path points at, where the scope has them. */
-  function pointsAt(o: AccessOpens): string {
-    const names = Object.values(r.scope?.labels ?? {}).flatMap((byValue) =>
-      Object.entries(byValue).filter(([value]) => (o.path ?? "").split("/").includes(value)).map(([, name]) => name),
-    );
-    return names.join(", ");
-  }
-  /** What a rule's path and its `{text}` stand for, in the names a person knows. */
-  function where_(o: AccessOpens): string {
-    const names = pointsAt(o);
-    const text = o.text && o.text.length > 0 ? `{text} is ${o.text.join(" or ")}` : "";
-    if (names && text) return `In ${names}, where ${text}`;
-    if (names) return `In ${names}`;
-    return text ? `Where ${text}` : "";
-  }
   const tone = $derived(r.status === "pending" ? "warn" : r.status === "approved" ? "on" : r.status === "withdrawn" ? "off" : "fail");
 </script>
 
 <details class="change" bind:open>
   <summary class="change__summary">
     <span class="change__lines">
-      <span class="change__said"><strong>{r.said || r.shape}</strong> for {r.agent} on {connection}</span>
+      <span class="change__head">
+        <span class="change__said"><strong>{r.said || r.shape}</strong> for {r.agent} on {connection}</span>
+        {#if r.custom}<span class="change__custom">Custom change</span>{/if}
+      </span>
       <span class="change__meta">
         Asked by {r.requested_by}, {when(r.created_at)}. {termAsked}.{#if wide.length > 0}{" "}<span class="change__wide">Wider than suggested: {wide.join("; ")}.</span>{/if}
       </span>
@@ -126,15 +116,12 @@
   <div class="change__body">
     <section class="change__part" aria-labelledby="{uid}-opens">
       <h4 class="change__label" id="{uid}-opens">Opens</h4>
-      <ul class="change__list">
-        {#each r.opens ?? [] as o, i (i)}
-          <li>
-            {#if about(o)}<span>{about(o)}</span>{/if}
-            <code class="change__rule">{o.method} {o.service}/{o.path}</code>
-            {#if where_(o)}<span class="change__where">{where_(o)}</span>{/if}
-          </li>
-        {/each}
-      </ul>
+      {#if r.custom}
+        <p class="change__note">Not one of the room's described changes. It opens exactly what is listed here.</p>
+      {/if}
+      <!-- Said before approving: what this room would open of it is less than what it names. -->
+      <ReachLine reach={r.reach} review />
+      <OpensList opens={r.opens ?? []} scope={r.scope} />
     </section>
 
     {#if (r.does_not_open ?? []).length > 0}
@@ -225,8 +212,9 @@
   .change__part { display: flex; min-width: 0; flex-direction: column; gap: var(--space-2xs); }
   .change__label { margin: 0; padding: 0; color: var(--ink); font-size: 0.85rem; font-weight: 600; }
   .change__list { display: flex; flex-direction: column; gap: 0.3rem; margin: 0; padding-left: 1.1rem; color: var(--ink); font-size: 0.9rem; line-height: 1.45; }
-  .change__rule { display: block; font-family: var(--font-mono); font-size: 0.8rem; overflow-wrap: anywhere; }
-  .change__where { display: block; }
+  .change__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem var(--space-sm); }
+  .change__custom { padding: 0.05rem 0.5rem; border: 1px solid var(--warn); border-radius: var(--radius-pill); color: var(--ink); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+  .change__note { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.45; }
   /* A person's assistant wrote this: plain text, line breaks kept, nothing drawn from it. */
   .change__words { margin: 0; max-width: 60rem; color: var(--ink); font-size: 0.9rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
   .change__decide { display: flex; min-width: 0; flex-direction: column; gap: var(--space-sm); margin: 0; padding: var(--space-sm) var(--space-md); border: 1px solid var(--border); border-radius: var(--radius-sm); }
