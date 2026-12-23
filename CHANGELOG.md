@@ -6,6 +6,27 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Read access is a choice of two, not a switch.** On an agent's Access tab each connection
+  shows **Off** and **Full read**, and the one marked is what the agent holds. Picking Full
+  read requests read-only access for a reviewer to approve, and the row reads **In review**
+  until then; Off takes it back at once. Read held for one part reads **Part** with neither
+  option marked. No route or answer changed.
+- **GitHub is one choice with one button.** The read switch, the repository picker with its
+  own Save, and the box for every repository are now **Off**, **Selected repositories** or
+  **Every repository**, with the repository list under the second and one button that says
+  what it does: **Request read-only access** saves the repositories and asks for read access
+  on them in one press, **Save repositories** changes the set once read is held, and **Turn
+  read-only access off** takes it back. Write permissions say they apply to the selected
+  repositories.
+- **Other permissions is gone from the Access tab.** A read permission that full read does
+  not include, such as using a project's models, is no longer listed to tick. It is requested
+  through an assistant, like write access: the vendor's section is now **Write and other
+  access**, its sentence to copy asks for what the agent needs to read or change, and what
+  the agent holds or has asked for of these is listed there with **Revoke now**. An
+  assistant connected to the room is told the same.
+
 ## [0.3.136] - 2026-12-23
 
 ### Fixed

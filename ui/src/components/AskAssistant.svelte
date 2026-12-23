@@ -1,6 +1,7 @@
 <script lang="ts">
-  // How write access is asked for through a person's own assistant, as three
-  // short steps and one sentence to paste. Nothing is asked for from here:
+  // How access beyond read only is asked for through a person's own
+  // assistant (write access, or a read the Access tab's choice does not
+  // cover), as three short steps and one sentence to paste. Nothing is asked for from here:
   // the assistant, connected to this room, lists what the connection can be
   // asked to allow, narrows it with the person, and files the request, which
   // a reviewer decides. The sentence names the agent and the vendor so the
@@ -20,8 +21,8 @@
   const ASSISTANT_SECTION = "from-your-own-assistant";
 
   const ask = $derived(
-    `Use the kobo tools to request write access for the agent ${agentName} on ${vendor}. ` +
-      "Ask me what it needs to change and where, then file the narrowest request for review.",
+    `Use the kobo tools to request access for the agent ${agentName} on ${vendor}, beyond its read-only access. ` +
+      "Ask me what it needs to read or change and where, then file the narrowest request for review.",
   );
 
   let copied = $state(false);

@@ -738,8 +738,10 @@ def register(offers: Registry, app: Any) -> None:
         no level includes, and `read.individual` are permissions no longer
         offered that the agent still holds. `write`, on every connected
         account, is one row per write permission still asked for by name,
-        and `other` one per read-tier permission the Read access switch
-        does not cover (using a project's models). Each row has the `name` to ask for, a `label`, a
+        and `other` one per read-tier permission full read does not cover
+        (using a project's models). The Access tab lists none of `other` to
+        tick: `kobo_request_access` with the row's `name` is how one is
+        asked for. Each row has the `name` to ask for, a `label`, a
         `description` and a `status`: `granted` (with `expires_at`),
         `pending` (waiting for a reviewer), `included` (reached through the
         held level named in `included_in`), `not_permitted` (the connection
@@ -747,8 +749,8 @@ def register(offers: Registry, app: Any) -> None:
         `repositories_required` (GitHub: needs picked repositories) or
         `available`. Ask only for rows that are `available` or `included`.
 
-        Each connected account carries `read_access`, the Access tab's Read
-        access switch: `state` (`on`, `off`, `part`: read held for one part,
+        Each connected account carries `read_access`, the Access tab's
+        choice of Off or Full read: `state` (`on`, `off`, `part`: read held for one part,
         `waiting`: a request waits, listed under `requests`), `asks` (what
         turning it on would request) and `covers`.
         `kobo_turn_on_read_access` asks for all of it in one request;

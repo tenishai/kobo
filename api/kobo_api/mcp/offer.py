@@ -171,7 +171,12 @@ INSTRUCTIONS = (
     "person which exact thing the agent must change and pick it from the listed values, never "
     "from memory. File the narrowest request that does the job; when the check suggests something "
     "narrower, ask the person before filing the wider one, and say why in widened_because if they "
-    "need it wide. A reviewer in the room approves it. You cannot."
+    "need it wide. A reviewer in the room approves it. You cannot.\n\n"
+    "Read access is apart from write. kobo_turn_on_read_access asks for a connection's full "
+    "read-only access in one request, the same as Full read on the agent's Access tab. For read "
+    "access narrower than that (one area), or a read permission full read does not include (the "
+    "account's other rows, such as using a project's models), ask by name with "
+    "kobo_request_access: the Access tab lists neither to tick, so you are how a person asks."
 )
 
 # More matches than this are answered in brief, so an answer stays small.

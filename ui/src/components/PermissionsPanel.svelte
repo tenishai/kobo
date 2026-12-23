@@ -8,18 +8,19 @@
   // per agent) is always last. The row last opened stays open for the
   // session, and `?vendor=<id>` on the hash opens a row from a link.
   //
-  // Read is a switch; write is asked for. Open, a vendor shows:
+  // Read is a choice of two; write is asked for. Open, a vendor shows:
   //
-  // Read-only access. One switch for each connected account (ReadSwitch),
-  // with the words Read only beside it, one short line that says a press
-  // asks and a reviewer approves, and what read only includes behind a
-  // click. The room works out where the agent stands and what a press would
-  // ask for (`read_access` on the account). Nothing is ticked: a narrower
-  // read is asked for through an assistant and shows on the switch as part.
+  // Read-only access. For each connected account, Off or Full read
+  // (ReadChoice), with one short line that says a pick asks and a reviewer
+  // approves, and what read only includes behind a click. The room works out
+  // where the agent stands and what a pick would ask for (`read_access` on
+  // the account). Nothing is ticked: a narrower read is asked for through an
+  // assistant and shows on the row as part.
   //
-  // Other permissions. Read means read: a read-tier permission the switch
-  // does not stand for (using a project's models) is asked for by itself,
-  // in a small block of its own under the switch (`other` on the account).
+  // Read means read: a read-tier permission the choice does not stand for
+  // (using a project's models; `other` on the account) is not listed to
+  // tick. It is asked for through an assistant, by name, and what the agent
+  // holds or waits for of those is listed with the vendor's changes.
   //
   // Write permissions. How write is asked for is each connection's own
   // setting (`write_by` on the account; a room admin sets it under
@@ -31,42 +32,42 @@
   // One choice of three. A connection whose whole offer is one read and one
   // write permission (a connected MCP server) is drawn as No access, Read
   // only, Read and write (AccessChoice, `read_write` on the account), in
-  // place of the switch and a one-row list.
+  // place of the read choice and a one-row list.
   //
-  // Write access, through an assistant. At a vendor that takes a change
-  // asked for one scope at a time: how to ask, as three steps and one
+  // Write and other access, through an assistant. At a vendor that takes a
+  // change asked for one scope at a time: how to ask, as three steps and one
   // sentence to copy (AskAssistant), then what the agent holds that way,
   // one line each in the permission service's own words, with who approved
   // it, when, how long it lasts and Revoke; a request still with the
   // reviewers reads "Waiting for review". Where no account lists write
-  // permissions to tick, the section is the vendor's Write access; where
-  // they are listed above, it is Approved changes and the steps are the
-  // narrower way. A write permission granted whole on a connection that no
-  // longer lists it is there too, until it ends. Each line opens to say
+  // permissions to tick, the section is the vendor's Write and other access;
+  // where they are listed above, it is Approved changes and the steps are
+  // the narrower way. A write permission granted whole on a connection that
+  // no longer lists it is there too, until it ends. Each line opens to say
   // exactly what it opens (OpensList), and says so when this room opens
   // less than was approved (ReachLine): nothing, where the room cannot hold
   // a change to its scope yet, which the vendor says once; or all but the
   // tools the room keeps closed. Nothing is asked for from this page.
   //
-  // GitHub has a step of its own. An agent reaches GitHub through its own
-  // repository set (one set per agent, written here and replaced here), so
-  // its Read switch waits for a saved set, and the list of repositories sits
-  // under it. The list never draws every repository the room can see: the
-  // ones already picked come first, then the best matches for what was
-  // typed, the way the connect-a-repo field works.
+  // GitHub is one choice of its own. An agent reaches GitHub through its own
+  // repository set (one set per agent), so what it reads and where are asked
+  // together: Off, Selected repositories or Every repository, the list of
+  // repositories under the second, and one button (GithubAccess). Someone
+  // who may not ask sees the plain choice, held, and what waits.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import { listed, permissionName } from "../lib/accessLevels";
-  import { errorMessage, type AccessAccount, type AccessFailure, type AccessFlag, type AccessGrant, type AccessOpens, type AccessRequest, type AccessScope, type AccessVendor, type ApprovedChange, type GithubRepository, type PendingChange } from "../lib/api";
-  import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, revokeAgentAccessMutation, whoamiQuery, withdrawAccessRequestMutation } from "../lib/queries";
+  import { errorMessage, type AccessAccount, type AccessFailure, type AccessFlag, type AccessGrant, type AccessOpens, type AccessRequest, type AccessScope, type AccessVendor, type ApprovedChange, type PendingChange } from "../lib/api";
+  import { agentAccessQuery, revokeAgentAccessMutation, whoamiQuery, withdrawAccessRequestMutation } from "../lib/queries";
   import { clearHashQuery, formatHash, hashQuery } from "../lib/router.svelte";
   import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import AccessChoice from "./AccessChoice.svelte";
   import AskAssistant from "./AskAssistant.svelte";
+  import GithubAccess from "./GithubAccess.svelte";
   import OpensList from "./OpensList.svelte";
   import PermissionRows from "./PermissionRows.svelte";
   import ReachLine from "./ReachLine.svelte";
-  import ReadSwitch from "./ReadSwitch.svelte";
+  import ReadChoice from "./ReadChoice.svelte";
   import SlackVendor from "./SlackVendor.svelte";
   import VendorRow, { type Tone } from "./VendorRow.svelte";
 
@@ -83,14 +84,12 @@
   /** A request of this kind is for write access, for exactly what it is for.
    * It is listed under Approved changes, never in the table of permissions. */
   const SCOPED = "scoped";
-  /** How many repository matches the picker draws at once. */
-  const REPO_SHOWN = 40;
   /** The two rows that are not permission vendors. */
   const SLACK = "slack";
   const ELSEWHERE = "elsewhere";
   /** How long a failure's reason may run on the row; the full text is on hover. */
   const REASON_MAX = 140;
-  /** The read tier: what the Read switch stands for. Anything else is write. */
+  /** The read tier: what the read choice stands for. Anything else is write. */
   const READ = "read";
   /** Up to this many accounts are radio buttons; more are a list to pick from. */
   const RADIO_MAX = 6;
@@ -175,7 +174,6 @@
   // Who may remove a permission the agent holds: whoever may ask, on a
   // room that says so; a room admin on an older one.
   const canRevoke = $derived(Boolean(access.data?.can_revoke ?? access.data?.can_decide));
-  const isGithub = $derived(vendor?.id === GITHUB);
 
   /** Every permission's label, across vendors, for the tables. */
   const labels = $derived.by(() => {
@@ -222,7 +220,7 @@
     return v.accounts.filter((a) => a.connected);
   }
   /** The waiting rows a vendor's table draws: requests that ask for a write
-   * permission by name. A read request is the Read switch's to show, a
+   * permission by name. A read request is the read choice's to show, a
    * scoped one is listed under Approved changes, and a repository pick sits
    * with the repositories. */
   function tablePending(v: AccessVendor): AccessRequest[] {
@@ -238,14 +236,14 @@
     return new Set(choiceAccounts(v).map((a) => a.id));
   }
   /** The held rows a vendor's table draws: write permissions held whole. Read
-   * permissions are the Read switch's, and what Approved changes lists is
+   * permissions are the read choice's, and what Approved changes lists is
    * never a row here. */
   function tableGrants(v: AccessVendor): AccessGrant[] {
     const elsewhere = new Set(changesAt(v).approved.map((c) => c.grant_id));
     const drawn = choiceIds(v);
     return grantsAt(v).filter((g) => g.tier !== READ && !elsewhere.has(g.id) && !drawn.has(g.integration));
   }
-  /** The read-tier permissions of a vendor its Read switch does not stand for, by name. */
+  /** The read-tier permissions of a vendor its read choice does not stand for, by name. */
   function otherNames(v: AccessVendor): Set<string> {
     return new Set(connectedAt(v).flatMap((a) => (a.other ?? []).map((r) => r.name)));
   }
@@ -257,10 +255,6 @@
   function otherPending(v: AccessVendor): AccessRequest[] {
     const names = otherNames(v);
     return pendingAt(v).filter((r) => r.kind !== SCOPED && r.kind !== REPOSITORIES && (r.permissions ?? []).some((p) => names.has(p)));
-  }
-  /** The accounts of a vendor that offer such a permission. */
-  function otherAccounts(v: AccessVendor): AccessAccount[] {
-    return connectedAt(v).filter((a) => (a.other ?? []).length > 0);
   }
   /** The account a block of rows is drawn for: the one picked, else the first. */
   function picked(offered: AccessAccount[]): AccessAccount | null {
@@ -291,7 +285,7 @@
     const all = connectedAt(v);
     const without = all.filter((a) => (a.write ?? []).length === 0 && !a.read_write);
     const ticked = all.length - without.length;
-    if (ticked === 0) return { only: true, line: "Requested through your assistant, one change at a time, so the agent gets exactly what it needs." };
+    if (ticked === 0) return { only: true, line: "Requested through your assistant, one request at a time, so the agent gets exactly what it needs. Use it for write access, and for any read access the choice above does not cover." };
     if (without.length === 0) return { only: false, line: "Request one exact change through your assistant" };
     return { only: false, line: `On ${listed(without.map((a) => a.name))}, request write access through your assistant` };
   }
@@ -362,10 +356,6 @@
   function openVendor(v: AccessVendor): void {
     openId = v.id;
     accountId = null;
-    repoDraft = null;
-    everyDraft = null;
-    repoError = null;
-    repoSaved = false;
   }
   function toggleVendor(v: AccessVendor): void {
     if (openId === v.id) {
@@ -399,7 +389,6 @@
   function closePicker(): void {
     accountId = null;
     openId = null;
-    repoSaved = false;
   }
 
   function handleRevoke(g: AccessGrant): void {
@@ -409,113 +398,14 @@
     });
   }
 
-  // --- GitHub: the repository step ------------------------------------------
-  // The list is read only while the picker is on GitHub. `repoDraft` is what
-  // the person has ticked; null means "whatever the room says is selected",
-  // so a refetch after Save shows the saved set and an untouched list follows
-  // the server.
-  const repos = createQuery(() => ({ ...githubRepositoriesQuery(agentName), enabled: isGithub }));
-  const saveRepos = createMutation(() => (putGithubRepositoriesMutation(queryClient, agentName)));
-  let repoDraft = $state<string[] | null>(null);
-  let repoError = $state<string | null>(null);
-  let repoQuery = $state("");
-  /** True right after a save landed, until the picker moves on or shuts:
-   * the level step says the set is saved. */
-  let repoSaved = $state(false);
-
-  /** A pick on a set the agent already holds a level on, waiting for a
-   * reviewer. The ticks show what was asked for: the set in force with the
-   * pick applied, so unticking a waiting repository and saving takes it back. */
-  const repoWaiting = $derived(repos.data?.waiting ?? null);
-  /** Every repository the room's GitHub app can see, for Read alone: one box
-   * instead of a list. Ticked when the set is that or a reviewer is asked for
-   * it; `everyDraft` is the box as the person left it, null following the room. */
-  const everyAsked = $derived(Boolean(repos.data?.all || repoWaiting?.all));
-  let everyDraft = $state<boolean | null>(null);
-  const repoEvery = $derived(everyDraft ?? everyAsked);
   /** The agent holds or has asked for more than Read on GitHub. Every
-   * repository is for Read alone, so the box waits until that is taken back. */
+   * repository is for Read alone, so that option waits until it is taken back. */
   const githubBeyondRead = $derived(
     grants.some((g) => vendorOf.get(g.integration) === GITHUB && g.state !== "expired" && g.tier !== "read") ||
       pending.some(
         (r) => vendorOf.get(r.integration) === GITHUB && r.kind !== REPOSITORIES && Object.keys(r.tiers ?? {}).some((t) => t !== "read"),
       ),
   );
-  const repoSelected = $derived.by(() => {
-    const now = repos.data?.selected ?? [];
-    if (!repoWaiting) return now;
-    return [...now.filter((r) => !repoWaiting.removed.includes(r)), ...repoWaiting.added.filter((r) => !now.includes(r))];
-  });
-  const repoChecked = $derived(repoDraft ?? repoSelected);
-  const repoChanged = $derived(
-    repoEvery !== everyAsked ||
-      (!repoEvery && (repoChecked.length !== repoSelected.length || repoChecked.some((r) => !repoSelected.includes(r)))),
-  );
-  const repoTotal = $derived(repos.data?.total ?? repos.data?.repositories.length ?? 0);
-  /** The rows the picker draws: what is picked first (every one of them,
-   * so each can be unticked), then the best matches for the typed query,
-   * capped. A name that starts with the query ranks above one that merely
-   * contains it. */
-  const repoRows = $derived.by(() => {
-    const all = repos.data?.repositories ?? [];
-    const byName = new Map(all.map((r) => [r.full_name, r]));
-    const q = repoQuery.trim().toLowerCase();
-    const pickedRows: GithubRepository[] = repoChecked.map(
-      (name) => byName.get(name) ?? { full_name: name, private: true, default_branch: null },
-    );
-    const rest = all.filter((r) => !repoChecked.includes(r.full_name) && (!q || r.full_name.toLowerCase().includes(q)));
-    if (q) {
-      rest.sort((a, b) => {
-        const ai = a.full_name.toLowerCase().indexOf(q);
-        const bi = b.full_name.toLowerCase().indexOf(q);
-        return ai - bi || a.full_name.localeCompare(b.full_name);
-      });
-    }
-    return { picked: pickedRows, matches: rest.slice(0, REPO_SHOWN), more: Math.max(0, rest.length - REPO_SHOWN) };
-  });
-
-  function toggleRepo(fullName: string): void {
-    repoError = null;
-    repoDraft = repoChecked.includes(fullName) ? repoChecked.filter((r) => r !== fullName) : [...repoChecked, fullName];
-  }
-  function toggleEvery(): void {
-    repoError = null;
-    everyDraft = !repoEvery;
-  }
-  function saveRepositories(): void {
-    if (!repoChanged || (!repoEvery && repoChecked.length === 0)) return;
-    repoError = null;
-    saveRepos.mutate(repoEvery ? "every" : [...repoChecked], {
-      onSuccess: (res) => {
-        repoDraft = null;
-        everyDraft = null;
-        if (res.waiting?.all) {
-          toast.success("Sent for review", `Every repository waits for a reviewer. ${agentName} keeps its picked repositories until then.`);
-          return;
-        }
-        if (res.waiting) {
-          // The agent holds a level on its set, so what was added is a
-          // reviewer's to allow: stay on the list, where it shows as waiting.
-          const n = res.waiting.added.length;
-          toast.success(
-            "Sent for review",
-            `${count(n, "repository waits", "repositories wait")} for a reviewer.${res.changed ? " What you removed is gone now." : ""} ${agentName} keeps the rest until then.`,
-          );
-          return;
-        }
-        repoSaved = true;
-        toast.success(
-          "Repositories saved",
-          res.all
-            ? `Every repository for ${agentName}, Read only.`
-            : `${res.repositories.length} repositor${res.repositories.length === 1 ? "y" : "ies"} for ${agentName}.`,
-        );
-      },
-      onError: (err: unknown) => {
-        repoError = errorMessage(err, "The repositories could not be saved. Try again.");
-      },
-    });
-  }
   function expires(g: AccessGrant): string {
     if (!g.expires_at) return "standing";
     const ms = serverDate(g.expires_at).getTime() - Date.now();
@@ -755,7 +645,7 @@
     <div class="vendors__head">
       <h3 class="panel__subheading">What this agent can reach</h3>
       <p class="vendors__lead">
-        A switch gives read-only access. Write access is requested separately. A reviewer approves both.
+        Read-only access is chosen here. Write access is requested separately. A reviewer approves both.
       </p>
       {#if access.data.wiring?.state === "waiting"}
         <p class="vendors__lead" role="status">
@@ -804,8 +694,6 @@
         {@const target = picked(offered)}
         {@const otherHeld = otherGrants(v)}
         {@const otherAsked = otherPending(v)}
-        {@const otherOffered = otherAccounts(v)}
-        {@const otherTarget = picked(otherOffered)}
         {@const unheld = notHeld(v)}
         {#if v.address && grantsAt(v).length}
           <!-- Google Workspace: what the agent opens is what people share with its own address. -->
@@ -824,7 +712,13 @@
           {:else}
             {@const covers = accounts.find((a) => a.read_access?.covers)?.read_access?.covers}
             <h4 class="block__title" id="read-{v.id}">Read-only access</h4>
-            {#if canAsk}<p class="block__lead">Turn a switch on to request read-only access. A reviewer approves it.</p>{/if}
+            {#if canAsk}
+              <p class="block__lead">
+                {v.id === GITHUB
+                  ? "Choose what the agent can read, then press the button. A reviewer approves it."
+                  : "Choose Full read to request read-only access. A reviewer approves it."}
+              </p>
+            {/if}
             {#if covers}
               <details class="block__more">
                 <summary>What read only includes</summary>
@@ -832,138 +726,39 @@
               </details>
             {/if}
           {/if}
-          <div class="reads">
-            {#each accounts as a (a.id)}
-              {#if a.read_write}
-                <!-- One read and one write permission: no access, read only, or read and write. -->
-                <AccessChoice {agentName} account={a} {canAsk} canRevoke={canRevoke && !frozen} {frozen} />
-              {:else}
-                <ReadSwitch
-                  {agentName}
-                  account={a}
-                  label={several ? a.name : null}
-                  {canAsk}
-                  canRevoke={canRevoke && !frozen}
-                  {frozen}
-                />
-              {/if}
-            {/each}
-          </div>
-          {#if v.id === GITHUB && !canAsk}
-            {#each pendingAt(v).filter((r) => r.kind === REPOSITORIES) as r (r.id)}
-              <p class="vendor__copy" role="status">{pickLine(r)}</p>
-            {/each}
-          {/if}
-          {#if open && isGithub && canAsk}
-            <!-- GitHub: the agent's repositories, which its Read switch waits for. -->
-            <div class="vendor__repos">
-              <h5 class="block__subtitle">Repositories</h5>
-              {#if repoSaved}
-                <p class="vendor__saved" role="status">Repositories saved.{#if accounts[0]?.read_access?.state === "off"}{" "}Turn on Read access next.{/if}</p>
-              {/if}
-              {#if repos.isPending}
-                <p class="panel__note">Reading the repositories…</p>
-              {:else if repos.isError}
-                <p class="panel__note panel__note--fail">{errorMessage(repos.error, "The repositories could not be read.")}</p>
-              {:else if repos.data && !repos.data.available}
-                <p class="panel__note">{repos.data.note ?? "The room cannot list repositories right now."}</p>
-              {:else if repos.data}
-                <p class="vendor__copy">
-                  Which repositories this agent may reach. One set per agent: what it holds here
-                  applies to every repository in it. Removing a repository takes effect when you save.
-                  Once the agent holds anything here, or has asked, a repository you add waits for a reviewer.
-                </p>
-                {#if repoWaiting}
-                  <p class="vendor__copy" role="status">
-                    Waiting for review: {repoWaiting.all ? "every repository" : repoWaiting.added.join(", ")}. The agent
-                    keeps its current repositories until a reviewer allows the change.
-                  </p>
-                {/if}
-                <label class="svc svc--repo">
-                  <input type="checkbox" checked={repoEvery} disabled={frozen || saveRepos.isPending || (githubBeyondRead && !repoEvery)} onchange={toggleEvery} />
-                  <span class="svc__name">Every repository, Read only</span>
-                  <span class="svc__desc quiet">
-                    {githubBeyondRead && !repoEvery
-                      ? "Not while the agent holds or has asked for Review or Open pull requests: those need picked repositories."
-                      : `All ${repoTotal} the room's GitHub app can see, and any added later. Review and Open pull requests need picked repositories.`}
-                  </span>
-                </label>
-                {#if repoEvery}
-                  <!-- No list: the set is every repository. -->
+          {#if v.id === GITHUB && canAsk && accounts[0]}
+            <!-- GitHub: what the agent reads and in which repositories, as one choice with one button. -->
+            <GithubAccess {agentName} account={accounts[0]} canRevoke={canRevoke && !frozen} beyondRead={githubBeyondRead} {frozen} />
+          {:else}
+            <div class="reads">
+              {#each accounts as a (a.id)}
+                {#if a.read_write}
+                  <!-- One read and one write permission: no access, read only, or read and write. -->
+                  <AccessChoice {agentName} account={a} {canAsk} canRevoke={canRevoke && !frozen} {frozen} />
                 {:else}
-                <div class="search">
-                  <input class="field__input" type="search" placeholder={`Find a repository (${repoTotal} the room can see)`} bind:value={repoQuery} aria-label="Find a repository" disabled={frozen} />
-                </div>
-                {#if repoRows.picked.length === 0 && repoRows.matches.length === 0}
-                  <p class="panel__empty">{repoQuery.trim() ? `Nothing matches “${repoQuery}”.` : "Type part of a repository's name to find it."}</p>
-                {:else}
-                  <div class="services">
-                    {#if repoRows.picked.length > 0}
-                      <p class="group">Picked</p>
-                      {#each repoRows.picked as r (r.full_name)}
-                        <label class="svc svc--repo">
-                          <input type="checkbox" checked={true} disabled={frozen || saveRepos.isPending} onchange={() => toggleRepo(r.full_name)} />
-                          <span class="svc__name">{r.full_name}</span>
-                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}{#if repoWaiting?.added.includes(r.full_name)} · waiting for review{/if}</span>
-                        </label>
-                      {/each}
-                    {/if}
-                    {#if repoRows.matches.length > 0}
-                      {#if repoRows.picked.length > 0}<p class="group">{repoQuery.trim() ? "Matches" : "More"}</p>{/if}
-                      {#each repoRows.matches as r (r.full_name)}
-                        <label class="svc svc--repo">
-                          <input type="checkbox" checked={false} disabled={frozen || saveRepos.isPending} onchange={() => toggleRepo(r.full_name)} />
-                          <span class="svc__name">{r.full_name}</span>
-                          <span class="svc__desc quiet">{r.private ? "private" : "public"}{#if r.default_branch} · {r.default_branch}{/if}</span>
-                        </label>
-                      {/each}
-                    {/if}
-                    {#if repoRows.more > 0}
-                      <p class="panel__note services__more">{repoRows.more} more match{repoRows.more === 1 ? "es" : ""}. Keep typing to narrow the list.</p>
-                    {/if}
-                  </div>
+                  <ReadChoice
+                    {agentName}
+                    account={a}
+                    label={several ? a.name : null}
+                    {canAsk}
+                    canRevoke={canRevoke && !frozen}
+                    {frozen}
+                  />
                 {/if}
-                {/if}
-                <div class="confirm" class:confirm--live={repoChanged}>
-                  <span class="confirm__count">{repoEvery ? "Every repository" : `${repoChecked.length} picked`}</span>
-                  {#if repoError}
-                    <span class="panel__note panel__note--fail confirm__error" role="alert">{repoError}</span>
-                  {:else if saveRepos.isPending}
-                    <span class="panel__note confirm__error" role="status">Saving the set…</span>
-                  {:else if !repoEvery && repoChecked.length === 0}
-                    <span class="panel__note confirm__error">Pick at least one repository.</span>
-                  {:else}
-                    <span class="confirm__spacer"></span>
-                  {/if}
-                  <button type="button" class="btn btn--primary" disabled={frozen || !repoChanged || (!repoEvery && repoChecked.length === 0) || saveRepos.isPending} onclick={saveRepositories}>
-                    {saveRepos.isPending ? "Saving…" : "Save repositories"}
-                  </button>
-                </div>
-              {/if}
+              {/each}
             </div>
+            {#if v.id === GITHUB}
+              {#each pendingAt(v).filter((r) => r.kind === REPOSITORIES) as r (r.id)}
+                <p class="vendor__copy" role="status">{pickLine(r)}</p>
+              {/each}
+            {/if}
           {/if}
         </section>
-
-        {#if otherHeld.length > 0 || otherAsked.length > 0 || (canAsk && otherTarget)}
-          <section class="block" aria-labelledby="other-{v.id}">
-            <h4 class="block__title" id="other-{v.id}">Other permissions</h4>
-            <p class="block__lead">Not part of read access. Each is requested by itself and reviewed.</p>
-            {#if otherHeld.length > 0 || otherAsked.length > 0}
-              {@render heldTable(otherHeld, otherAsked, canRevoke)}
-            {/if}
-            {#if canAsk && otherTarget}
-              {@render accountPick(v, otherOffered, otherTarget, "other")}
-              {#key otherTarget.id}
-                <PermissionRows {agentName} account={otherTarget} rows={otherTarget.other ?? []} {frozen} />
-              {/key}
-            {/if}
-          </section>
-        {/if}
 
         {#if held.length > 0 || asked.length > 0 || (canAsk && target)}
           <section class="block" aria-labelledby="write-{v.id}">
             <h4 class="block__title" id="write-{v.id}">Write permissions</h4>
-            <p class="block__lead">Tick what the agent needs and send the request. A reviewer approves it.</p>
+            <p class="block__lead">{v.id === GITHUB ? "On the selected repositories. " : ""}Tick what the agent needs and send the request. A reviewer approves it.</p>
             {#if held.length > 0 || asked.length > 0}
               {@render heldTable(held, asked, canRevoke)}
             {/if}
@@ -976,10 +771,11 @@
           </section>
         {/if}
 
-        {#if takesChanges(v)}
+        {#if takesChanges(v) || otherNames(v).size > 0}
           {@const how = howWrite(v)}
+          {@const nothing = changes.approved.length + changes.pending.length + otherHeld.length + otherAsked.length === 0}
           <section class="changes" aria-labelledby="changes-{v.id}">
-            <h4 class="changes__title" id="changes-{v.id}">{how.only ? "Write access" : "Approved changes"}</h4>
+            <h4 class="changes__title" id="changes-{v.id}">{how.only ? "Write and other access" : "Approved changes"}</h4>
             {#if canAsk && how.only}
               <p class="changes__how">{how.line}</p>
               <AskAssistant {agentName} vendor={v.label} />
@@ -988,9 +784,9 @@
             {/if}
             {#if how.only}<h5 class="changes__sub">Approved and waiting</h5>{/if}
             {#if unheld}<p class="changes__note" role="note">{unheld}</p>{/if}
-            {#if changes.approved.length + changes.pending.length === 0}
+            {#if nothing}
               <p class="changes__none">{how.only ? "None yet." : "None."}</p>
-            {:else}
+            {:else if changes.approved.length + changes.pending.length > 0}
               <ul class="changes__list">
                 {#each changes.approved as c (c.grant_id)}
                   <li class="changes__row">
@@ -1025,6 +821,10 @@
                   </li>
                 {/each}
               </ul>
+            {/if}
+            {#if otherHeld.length > 0 || otherAsked.length > 0}
+              <!-- A read permission Full read does not include, held or waiting: asked for through an assistant, by name. -->
+              {@render heldTable(otherHeld, otherAsked, canRevoke)}
             {/if}
             {#if canAsk && !how.only}
               <details class="changes__narrow">
@@ -1074,7 +874,6 @@
   .block { display: flex; min-width: 0; flex-direction: column; gap: var(--space-xs); padding: var(--space-sm) var(--space-md) var(--space-md); border-top: 1px solid var(--border); }
   .block:first-child { border-top: 0; }
   .block__title { margin: var(--space-2xs) 0 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; }
-  .block__subtitle { margin: 0; color: var(--ink); font-size: 0.9rem; font-weight: 600; }
   .block__lead { margin: 0; max-width: 60rem; color: var(--ink); font-size: 0.875rem; line-height: 1.45; }
   .block__more { color: var(--ink); font-size: 0.875rem; }
   .block__more > summary { width: fit-content; cursor: pointer; text-decoration: underline; text-underline-offset: 0.2em; }
@@ -1090,7 +889,6 @@
   .vendor__table tbody tr:last-child td { border-bottom: none; }
   .vendor__waiting td { color: var(--ink); }
   .vendor__by { color: var(--ink); font-size: 0.85rem; }
-  .vendor__repos { display: flex; flex-direction: column; gap: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--border); }
   .changes { display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-md); border-top: 1px solid var(--border); }
   .changes__title { margin: 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; }
   .changes__none { margin: 0; color: var(--ink); font-size: 0.9rem; }
@@ -1115,7 +913,6 @@
   .changes__sub { margin: var(--space-xs) 0 0; color: var(--ink); font-size: 0.9rem; font-weight: 600; }
   .vendor__copy { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.5; }
   .vendor__share { padding: var(--space-sm) var(--space-md); }
-  .vendor__saved { margin: 0; color: var(--ok); font-size: 0.85rem; font-weight: 500; }
   .perm { font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; }
   .perm--named { font-family: inherit; font-size: 0.9rem; }
   .quiet { color: var(--muted); font-size: 0.85rem; }
@@ -1126,21 +923,5 @@
   .repos__summary { cursor: pointer; }
   .repos__list { margin: var(--space-2xs) 0 0; padding-left: 1.1rem; }
   .repos__list code { font-size: 0.8rem; }
-  .search { margin: 0; }
-  .search .field__input { width: 100%; }
-  .services { max-height: 26rem; overflow: auto; padding: 0 var(--space-xs); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-  .services__more { padding: var(--space-xs) 0; }
-  .group { margin: var(--space-sm) 0 var(--space-2xs); color: var(--muted); font-size: 0.72rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
-  .svc { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-sm); align-items: baseline; padding: var(--space-2xs) 0; cursor: pointer; }
-  .svc__name { font-family: var(--font-mono); font-size: 0.85rem; font-weight: 600; }
-  .svc__desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .confirm { position: sticky; bottom: 0; display: flex; align-items: center; gap: var(--space-sm); margin: 0; padding: var(--space-sm); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel, var(--bg)); }
-  .confirm--live { border-color: var(--accent, var(--border)); }
-  .confirm__count { min-width: 6rem; color: var(--muted); font-size: 0.9rem; }
-  .confirm__error, .confirm__spacer { flex: 1; font-size: 0.85rem; }
   .btn--danger { color: var(--danger, inherit); }
-  @media (max-width: 48rem) {
-    .svc { grid-template-columns: auto minmax(0, 1fr); }
-    .svc__desc { grid-column: 2; }
-  }
 </style>
