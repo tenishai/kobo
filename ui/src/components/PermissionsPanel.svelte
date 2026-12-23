@@ -10,11 +10,12 @@
   //
   // Read is a switch; write is asked for. Open, a vendor shows:
   //
-  // Read access. One switch for each connected account (ReadSwitch), on or
-  // off, with one line that says what read covers there. The room works out
-  // where the agent stands and what a press would ask for (`read_access` on
-  // the account). Nothing is ticked: a narrower read is asked for through an
-  // assistant and shows on the switch as part.
+  // Read-only access. One switch for each connected account (ReadSwitch),
+  // with the words Read only beside it, one short line that says a press
+  // asks and a reviewer approves, and what read only includes behind a
+  // click. The room works out where the agent stands and what a press would
+  // ask for (`read_access` on the account). Nothing is ticked: a narrower
+  // read is asked for through an assistant and shows on the switch as part.
   //
   // Other permissions. Read means read: a read-tier permission the switch
   // does not stand for (using a project's models) is asked for by itself,
@@ -32,19 +33,20 @@
   // only, Read and write (AccessChoice, `read_write` on the account), in
   // place of the switch and a one-row list.
   //
-  // Approved changes. At a vendor that takes a change asked for one scope at
-  // a time: what the agent holds that way, one line each in the
-  // permission service's own words, with who approved it, when, how long it
-  // lasts and Revoke; a request still with the reviewers reads "Waiting for
-  // review". A write permission granted whole on a connection that no
-  // longer lists it is there too, until it ends. One line says how write is
-  // asked for: through an assistant, or, where write permissions are listed
-  // above, that a narrower change can be asked for that way. Each line opens to say
+  // Write access, through an assistant. At a vendor that takes a change
+  // asked for one scope at a time: how to ask, as three steps and one
+  // sentence to copy (AskAssistant), then what the agent holds that way,
+  // one line each in the permission service's own words, with who approved
+  // it, when, how long it lasts and Revoke; a request still with the
+  // reviewers reads "Waiting for review". Where no account lists write
+  // permissions to tick, the section is the vendor's Write access; where
+  // they are listed above, it is Approved changes and the steps are the
+  // narrower way. A write permission granted whole on a connection that no
+  // longer lists it is there too, until it ends. Each line opens to say
   // exactly what it opens (OpensList), and says so when this room opens
   // less than was approved (ReachLine): nothing, where the room cannot hold
   // a change to its scope yet, which the vendor says once; or all but the
-  // tools the room keeps closed. Nothing is asked for from this page, and
-  // one sentence says where it is.
+  // tools the room keeps closed. Nothing is asked for from this page.
   //
   // GitHub has a step of its own. An agent reaches GitHub through its own
   // repository set (one set per agent, written here and replaced here), so
@@ -60,6 +62,7 @@
   import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
   import AccessChoice from "./AccessChoice.svelte";
+  import AskAssistant from "./AskAssistant.svelte";
   import OpensList from "./OpensList.svelte";
   import PermissionRows from "./PermissionRows.svelte";
   import ReachLine from "./ReachLine.svelte";
@@ -80,8 +83,6 @@
   /** A request of this kind is for write access, for exactly what it is for.
    * It is listed under Approved changes, never in the table of permissions. */
   const SCOPED = "scoped";
-  /** The guide section that says how a person's assistant connects. */
-  const ASSISTANT_SECTION = "from-your-own-assistant";
   /** How many repository matches the picker draws at once. */
   const REPO_SHOWN = 40;
   /** The two rows that are not permission vendors. */
@@ -280,16 +281,19 @@
     // GitHub before a set is saved: the one account is the room's connection, never asked on.
     return connectedAt(v).filter((a) => (a.write ?? []).length > 0 && !a.read_write && (v.id !== GITHUB || a.has_repo_set));
   }
-  /** The one line under Approved changes that says how write is asked for.
-   * Where every account lists write permissions (or is one choice of
-   * three), a change is the narrower way. Where none does, it is the only
-   * way. A vendor with both names the accounts that go through an assistant. */
-  function howLine(v: AccessVendor): string {
+  /** How write is asked for through an assistant at a vendor, in one short
+   * line, over the steps (AskAssistant). `only`: no account here lists write
+   * permissions to tick, so an assistant is the way and the section is the
+   * vendor's Write access. Otherwise a change is the narrower way, beside the
+   * permissions listed above; a vendor with both names the accounts that go
+   * through an assistant. */
+  function howWrite(v: AccessVendor): { only: boolean; line: string } {
     const all = connectedAt(v);
-    const without = all.filter((a) => (a.write ?? []).length === 0);
-    if (without.length === 0) return "A narrower change can be requested through an assistant connected to this room.";
-    if (without.length === all.length) return "Write access here is requested through an assistant connected to this room, one change at a time.";
-    return `Write access on ${listed(without.map((a) => a.name))} is requested through an assistant connected to this room, one change at a time. A narrower change can be requested that way on any ${v.account_noun ?? "account"}.`;
+    const without = all.filter((a) => (a.write ?? []).length === 0 && !a.read_write);
+    const ticked = all.length - without.length;
+    if (ticked === 0) return { only: true, line: "Requested through your assistant, one change at a time, so the agent gets exactly what it needs." };
+    if (without.length === 0) return { only: false, line: "Request one exact change through your assistant" };
+    return { only: false, line: `On ${listed(without.map((a) => a.name))}, request write access through your assistant` };
   }
   /** A repository pick that waits for a reviewer, in words, for someone who
    * cannot see the repositories step. */
@@ -751,9 +755,7 @@
     <div class="vendors__head">
       <h3 class="panel__subheading">What this agent can reach</h3>
       <p class="vendors__lead">
-        Read access is on or off for each connection. Write access is requested separately and
-        reviewed. The agent holds no standing credential: it borrows an hour of access when a
-        task needs one.
+        A switch gives read-only access. Write access is requested separately. A reviewer approves both.
       </p>
       {#if access.data.wiring?.state === "waiting"}
         <p class="vendors__lead" role="status">
@@ -817,11 +819,18 @@
         {/if}
 
         <section class="block" aria-labelledby="read-{v.id}">
-          {#if several}
-            <h4 class="block__title" id="read-{v.id}">Read access</h4>
-            {#if accounts[0]?.read_access?.covers}<p class="block__lead">{accounts[0].read_access.covers}</p>{/if}
+          {#if accounts.every((a) => a.read_write)}
+            <h4 class="panel__sr" id="read-{v.id}">Access</h4>
           {:else}
-            <h4 class="panel__sr" id="read-{v.id}">{accounts[0]?.read_write ? "Access" : "Read access"}</h4>
+            {@const covers = accounts.find((a) => a.read_access?.covers)?.read_access?.covers}
+            <h4 class="block__title" id="read-{v.id}">Read-only access</h4>
+            {#if canAsk}<p class="block__lead">Turn a switch on to request read-only access. A reviewer approves it.</p>{/if}
+            {#if covers}
+              <details class="block__more">
+                <summary>What read only includes</summary>
+                <p class="block__lead">{covers}</p>
+              </details>
+            {/if}
           {/if}
           <div class="reads">
             {#each accounts as a (a.id)}
@@ -833,7 +842,6 @@
                   {agentName}
                   account={a}
                   label={several ? a.name : null}
-                  covers={!several}
                   {canAsk}
                   canRevoke={canRevoke && !frozen}
                   {frozen}
@@ -955,7 +963,7 @@
         {#if held.length > 0 || asked.length > 0 || (canAsk && target)}
           <section class="block" aria-labelledby="write-{v.id}">
             <h4 class="block__title" id="write-{v.id}">Write permissions</h4>
-            <p class="block__lead">Separate from read access. Each is requested by itself, reviewed, and expires.</p>
+            <p class="block__lead">Tick what the agent needs and send the request. A reviewer approves it.</p>
             {#if held.length > 0 || asked.length > 0}
               {@render heldTable(held, asked, canRevoke)}
             {/if}
@@ -964,17 +972,24 @@
               {#key target.id}
                 <PermissionRows {agentName} account={target} rows={target.write ?? []} {frozen} />
               {/key}
-              <p class="block__foot">Requests go to the room's reviewers (Admin › Review).</p>
             {/if}
           </section>
         {/if}
 
         {#if takesChanges(v)}
+          {@const how = howWrite(v)}
           <section class="changes" aria-labelledby="changes-{v.id}">
-            <h4 class="changes__title" id="changes-{v.id}">Approved changes</h4>
+            <h4 class="changes__title" id="changes-{v.id}">{how.only ? "Write access" : "Approved changes"}</h4>
+            {#if canAsk && how.only}
+              <p class="changes__how">{how.line}</p>
+              <AskAssistant {agentName} vendor={v.label} />
+            {:else if how.only}
+              <p class="changes__how">Requested by the agent's owner, through an assistant connected to this room.</p>
+            {/if}
+            {#if how.only}<h5 class="changes__sub">Approved and waiting</h5>{/if}
             {#if unheld}<p class="changes__note" role="note">{unheld}</p>{/if}
             {#if changes.approved.length + changes.pending.length === 0}
-              <p class="changes__none">None.</p>
+              <p class="changes__none">{how.only ? "None yet." : "None."}</p>
             {:else}
               <ul class="changes__list">
                 {#each changes.approved as c (c.grant_id)}
@@ -1011,10 +1026,12 @@
                 {/each}
               </ul>
             {/if}
-            <p class="changes__how">
-              {howLine(v)}
-              <a href={formatHash({ page: "getting-started", section: ASSISTANT_SECTION })}>Connect your assistant</a>
-            </p>
+            {#if canAsk && !how.only}
+              <details class="changes__narrow">
+                <summary>{how.line}</summary>
+                <AskAssistant {agentName} vendor={v.label} />
+              </details>
+            {/if}
           </section>
         {/if}
       </VendorRow>
@@ -1059,7 +1076,9 @@
   .block__title { margin: var(--space-2xs) 0 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; }
   .block__subtitle { margin: 0; color: var(--ink); font-size: 0.9rem; font-weight: 600; }
   .block__lead { margin: 0; max-width: 60rem; color: var(--ink); font-size: 0.875rem; line-height: 1.45; }
-  .block__foot { margin: 0; color: var(--ink); font-size: 0.85rem; }
+  .block__more { color: var(--ink); font-size: 0.875rem; }
+  .block__more > summary { width: fit-content; cursor: pointer; text-decoration: underline; text-underline-offset: 0.2em; }
+  .block__more[open] > summary { margin-bottom: var(--space-2xs); }
   .reads { display: flex; flex-direction: column; }
   .accounts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); min-width: 0; margin: 0; padding: 0; border: 0; color: var(--ink); font-size: 0.9rem; }
   .accounts__title { padding: 0; font-weight: 600; }
@@ -1089,7 +1108,11 @@
   .changes__opens { color: var(--ink); font-size: 0.85rem; }
   .changes__opens > summary { width: fit-content; cursor: pointer; }
   .changes__opens[open] > summary { margin-bottom: var(--space-2xs); }
-  .changes__how { margin: 0; color: var(--ink); font-size: 0.85rem; line-height: 1.5; }
+  .changes__how { margin: 0; max-width: 52rem; color: var(--ink); font-size: 0.9rem; line-height: 1.5; }
+  .changes__narrow { color: var(--ink); font-size: 0.9rem; }
+  .changes__narrow > summary { width: fit-content; cursor: pointer; text-decoration: underline; text-underline-offset: 0.2em; }
+  .changes__narrow[open] > summary { margin-bottom: var(--space-xs); }
+  .changes__sub { margin: var(--space-xs) 0 0; color: var(--ink); font-size: 0.9rem; font-weight: 600; }
   .vendor__copy { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.5; }
   .vendor__share { padding: var(--space-sm) var(--space-md); }
   .vendor__saved { margin: 0; color: var(--ok); font-size: 0.85rem; font-weight: 500; }

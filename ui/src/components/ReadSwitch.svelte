@@ -16,6 +16,10 @@
   // and one button asks for the rest. Green is all of it and red is none, so
   // a switch that is part, or waiting, is neither colour.
   //
+  // The words Read only sit beside every switch, where the eye lands: the
+  // switch gives read-only access and nothing else. What that includes is
+  // the vendor's to say once, above the switches (PermissionsPanel).
+  //
   // The switch shows what the room holds, never a guess: it moves when the
   // next read of the agent's access says so.
   import { createMutation, useQueryClient } from "@tanstack/svelte-query";
@@ -30,7 +34,6 @@
     agentName,
     account,
     label = null,
-    covers = true,
     canAsk,
     canRevoke,
     frozen = false,
@@ -38,10 +41,8 @@
     agentName: string;
     /** The connection, with its `read_access`. */
     account: AccessAccount;
-    /** The connection's name, where a vendor has several. Null: "Read access". */
+    /** The connection's name, where a vendor has several. Null: the account's own name. */
     label?: string | null;
-    /** Whether to say what read access covers here, under the switch. */
-    covers?: boolean;
     /** Whether this person may ask on the agent's behalf, and may take back. */
     canAsk: boolean;
     canRevoke: boolean;
@@ -59,7 +60,8 @@
   const canTurnOn = $derived(canAsk && (read?.asks.length ?? 0) > 0);
   /** What a press of the switch would do, and whether this person may. */
   const disabled = $derived(frozen || !read || state === "waiting" || (held ? !canRevoke : !canTurnOn));
-  const word = $derived(state === "part" ? "Part" : state === "waiting" ? "Waiting for review" : null);
+  // Short words, one width, so a list of switches lines up; the line under says the rest.
+  const word = $derived(state === "part" ? "Part" : state === "waiting" ? "In review" : null);
   /** The read requests that wait, when this person may take them back. */
   const waitingIds = $derived(read?.can_take_back ? (read.requests ?? []).map((r) => r.id) : []);
 
@@ -73,12 +75,11 @@
   const status = $derived.by(() => {
     if (!read) return "";
     if (state === "part") {
-      return `Read access to part${partWords ? `: ${partWords}` : ""}.${read.waiting ? " The rest is waiting for review." : ""}`;
+      return `Read only for part${partWords ? `: ${partWords}` : ""}.${read.waiting ? " The rest is waiting for review." : ""}`;
     }
     if (state === "waiting") {
-      // The word beside the switch says Waiting for review; this says who asked.
-      if (read.requested_by) return `Asked by ${read.requested_by}${read.requested_at ? `, ${whenDate(read.requested_at)}` : ""}.`;
-      return waitingIds.length > 0 ? "A request is waiting." : "";
+      if (read.requested_by) return `Waiting for review. Asked by ${read.requested_by}${read.requested_at ? `, ${whenDate(read.requested_at)}` : ""}.`;
+      return "Waiting for review.";
     }
     if (state === "on") return read.expires_at ? `Ends ${whenDate(read.expires_at)}.` : "";
     return read.why_not ?? "";
@@ -115,18 +116,20 @@
 
 <div class="read">
   <div class="read__head">
-    <span class="read__name" id="{uid}-name">{label ?? "Read access"}</span>
-    <OnOffSwitch
-      checked={held}
-      label={label ? `Read access on ${label}` : `Read access on ${account.name}`}
-      {disabled}
-      pending={press.isPending || takeBack.isPending}
-      {word}
-      neutral={state === "waiting" || state === "part"}
-      onchange={(on) => set(on)}
-    />
+    <span class="read__name" id="{uid}-name">{label ?? account.name}</span>
+    <span class="read__set">
+      <span class="read__kind" aria-hidden="true">Read only</span>
+      <OnOffSwitch
+        checked={held}
+        label={label ? `Read access on ${label}` : `Read access on ${account.name}`}
+        {disabled}
+        pending={press.isPending || takeBack.isPending}
+        {word}
+        neutral={state === "waiting" || state === "part"}
+        onchange={(on) => set(on)}
+      />
+    </span>
   </div>
-  {#if covers && read?.covers}<p class="read__line">{read.covers}</p>{/if}
   {#if status}
     <p class="read__line read__status" role="status">
       {status}
@@ -144,7 +147,10 @@
   .read { display: flex; min-width: 0; flex-direction: column; gap: 0.2rem; padding: var(--space-sm) 0; border-bottom: 1px solid var(--border); }
   .read:last-child { border-bottom: 0; }
   .read__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); }
-  .read__name { min-width: 0; color: var(--ink); font-size: 0.95rem; font-weight: 600; overflow-wrap: anywhere; }
+  .read__name { min-width: 0; flex: 1; color: var(--ink); font-size: 0.95rem; font-weight: 600; overflow-wrap: anywhere; }
+  /* What the switch gives, right beside it. */
+  .read__set { --onoff-word: 4.4rem; display: inline-flex; flex: none; align-items: center; gap: var(--space-sm); }
+  .read__kind { color: var(--ink); font-size: 0.875rem; white-space: nowrap; }
   .read__line { margin: 0; max-width: 60rem; color: var(--ink); font-size: 0.875rem; line-height: 1.45; }
   .read__status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
   .read__all { font-size: 0.8rem; }
