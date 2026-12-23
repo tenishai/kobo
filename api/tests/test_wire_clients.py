@@ -1325,7 +1325,9 @@ def test_a_connections_rules_go_to_the_permission_service_alone():
     """Wire shape: the room writes a connection's tool rules and signing to the permission
     service on a route of their own, as the room itself. The body carries the two keys and
     nothing else, a key with nothing to say as null, so the service changes those two and keeps
-    the rest of what it holds for the connection."""
+    the rest of what it holds for the connection. How write is asked for rides the same route
+    only when it is said: `choice` or `assistant` replaces it, null clears it back to the
+    vendor's default, and a call that does not say sends no such key."""
     import json
 
     from kobo_api.bab import ROOM_ACTOR, HttpxBabClient
@@ -1340,6 +1342,10 @@ def test_a_connections_rules_go_to_the_permission_service_alone():
     sign = {"add_issue_comment": {"body": {"before": "**{agent}**\n\n"}}}
     bab.put_rules("github", None, sign, ROOM_ACTOR)
     assert seen == [("PUT", "/integrations/github/rules", {"tool_rules": None, "sign": sign}, "room@kobo")]
+    bab.put_rules("github", None, sign, "ops@example.com", write="assistant")
+    bab.put_rules("github", None, sign, "ops@example.com", write=None)
+    assert [body for _, _, body, _ in seen[1:]] == [{"tool_rules": None, "sign": sign, "write": "assistant"},
+                                                    {"tool_rules": None, "sign": sign, "write": None}]
 
 
 def test_the_tools_the_permission_service_serves_are_read_as_cards_and_no_route_is_none():

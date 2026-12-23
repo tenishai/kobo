@@ -168,6 +168,7 @@ BY_DESIGN: dict[Route, Reason] = {
     ("POST", "/api/admin/integrations/{integration_id}/accounts/connect"): Reason.ADMIN,
     ("PUT", "/api/admin/integrations/{integration_id}/change-account"): Reason.ADMIN,
     ("POST", "/api/admin/integrations/{integration_id}/models/check"): Reason.ADMIN,
+    ("PUT", "/api/admin/integrations/{integration_id}/write-access"): Reason.ADMIN,
     ("GET", "/api/admin/mcp/revocations"): Reason.ADMIN,
     ("POST", "/api/admin/mcp/revocations"): Reason.ADMIN,
     ("GET", "/api/admin/models"): Reason.ADMIN,

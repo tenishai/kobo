@@ -754,6 +754,13 @@ def register(offers: Registry, app: Any) -> None:
         `kobo_turn_on_read_access` asks for all of it in one request;
         `kobo_turn_off_read_access` takes it all back.
 
+        `write_by` on an account is how write is asked for there.
+        `choice`: request a row of `write` with `kobo_request_access`, or
+        a narrower change with `kobo_list_write_options`. `assistant`:
+        `write` is empty, only a change. `read_write`, where present, is
+        the account as one choice: `held` (`none`, `read`, `read_write`)
+        and `waiting`.
+
         Each connected account also carries `approved_changes`, the write
         access it holds for exactly what it is for (`said`, `approved_by`,
         `approved_at`, `term`, `flags`, and the `grant_id` that

@@ -144,6 +144,8 @@ from kobo_api.bab import KEEP as BAB_KEEP
 from kobo_api.bab import ROOM_ACTOR as BAB_ROOM_ACTOR
 from kobo_api.bab import SCOPED_KIND as BAB_SCOPED_KIND
 from kobo_api.bab import TOOL_CALLED as BAB_TOOL_CALLED
+from kobo_api.bab import WRITE_ASSISTANT as BAB_WRITE_ASSISTANT
+from kobo_api.bab import WRITE_WAYS as BAB_WRITE_WAYS
 from kobo_api.bab import ServiceRefused as BabRefused
 from kobo_api.bab import active_leases as bab_active_leases
 from kobo_api.bab import actor_for as bab_actor_for
@@ -162,8 +164,8 @@ from kobo_api.bab import push_topology as bab_push_topology
 from kobo_api.bab import read_switch as bab_read_switch
 from kobo_api.bab import since_days as bab_since_days
 from kobo_api.bab import with_access_blocks as bab_with_access_blocks
+from kobo_api.bab import write_asked as bab_write_asked
 from kobo_api.bab import write_by_request as bab_write_by_request
-from kobo_api.bab import write_shapes as bab_write_shapes
 from kobo_api.bundle_publish import RegistryPublisher
 from kobo_api.catalog import RESERVED_NAMES, validate_name
 from kobo_api.clients import (
@@ -1133,6 +1135,16 @@ class AdminGcpChangeAccount(BaseModel):
     Google Cloud project's approved changes run as. Empty clears it."""
 
     service_account: str = Field(default="", max_length=320)
+
+
+class AdminWriteAccess(BaseModel):
+    """PUT .../integrations/{id}/write-access: how write access is asked for on one
+    connection. `choice` (on the agent's Access tab) or `assistant` (through an
+    assistant, one change at a time); null follows what the connection sits under,
+    its organization or else its vendor. The key is always given: a body without
+    it changes nothing and is refused."""
+
+    write: Literal["choice", "assistant"] | None
 
 
 class SlackWakeRequest(BaseModel):
@@ -5647,9 +5659,11 @@ def create_app(
     ) -> JSONResponse:
         """The Access section: what the agent holds, what is waiting, and the
         picker to ask for more. Visible to whoever may see the agent; the
-        decisions are bab's and the reviewer's. A waiting change and a Read
-        switch that waits say `can_take_back`: whether this person may take
-        the request back, in a room whose permission service can."""
+        decisions are bab's and the reviewer's. A waiting change, a Read
+        switch that waits and a `read_write` choice that waits say
+        `can_take_back`: whether this person may take the request back, in a
+        room whose permission service can. Each connected account says how
+        write is asked for there (`write_by`, `bab.write_way`)."""
         bab, blocked = _bab_or_404()
         if blocked is not None:
             return blocked
@@ -5707,6 +5721,11 @@ def create_app(
                 if switch is not None:
                     rows = [waiting.get(r.get("id")) for r in switch.get("requests") or []]
                     switch["can_take_back"] = bool(takes_back and rows and all(
+                        row is not None and _may_take_back(agent, request, session, row) is None for row in rows))
+                level = account.get("read_write")
+                if level is not None:
+                    rows = [waiting.get(r.get("id")) for r in level.get("requests") or []]
+                    level["can_take_back"] = bool(takes_back and rows and all(
                         row is not None and _may_take_back(agent, request, session, row) is None for row in rows))
         # An agent that runs its team's own code reaches what it is granted
         # only once its repository carries the room's wiring; say where
@@ -5773,16 +5792,27 @@ def create_app(
         else:
             # A change that is asked for with a scope is never asked for whole, and never
             # from this route: the permission service refuses it too, in its own words.
+            # A whole write permission is asked for here where the connection's write is
+            # chosen on the Access tab, and refused where the permission service says it
+            # is asked for through an assistant. A service that does not say is left to
+            # refuse what it no longer offers itself, as before.
             try:
-                shapes = bab_write_shapes(bab, payload.integration, actor)
+                way, above = bab_write_asked(bab, payload.integration, actor)
             except ClientError:
-                shapes = {}
-            scoped = next((shapes[p] for p in permissions if p in shapes), None)
+                way, above = None, {}
+            scoped = next((above[p] for p in permissions if (above.get(p) or {}).get("shape")), None)
             if scoped is not None:
                 return JSONResponse({"error": (
                     f"{scoped.get('label') or scoped['name']} is a change that is requested for exactly what it is "
                     "for, through an assistant connected to this room: start with kobo_list_write_options for this "
                     "agent and connection, then kobo_request_write_access.")}, status_code=422)
+            whole = next((above[p] for p in permissions if p in above), None)
+            if whole is not None and way == BAB_WRITE_ASSISTANT:
+                return JSONResponse({"error": (
+                    f"{whole.get('label') or whole['name']} is not requested whole on {payload.integration}: write "
+                    "access on this connection is requested one change at a time, through an assistant connected "
+                    "to this room. Start with kobo_list_write_options for this agent and connection, then "
+                    "kobo_request_write_access.")}, status_code=422)
         try:
             out = bab.request(agent.name, payload.integration, permissions, payload.note, actor)
         except ClientError as exc:
@@ -6057,11 +6087,14 @@ def create_app(
         return JSONResponse({"agent": agent.name, "connection": connection, "changed": True, "revoked": revoked})
 
     # ---- Write access, requested for exactly what it is for (2026-12-22) ----
-    # Write access is never ticked on a page. A person's assistant reads what a
-    # connection can be asked to allow, narrows it with the connection's real
-    # values, has the request checked and files one. A reviewer approves it on
-    # Admin, Review, which no operation does. The permission service holds the
-    # catalogue, the check and the grant; these routes add who may ask.
+    # A change is write access for exactly what it is for. A person's assistant
+    # reads what a connection can be asked to allow, narrows it with the
+    # connection's real values, has the request checked and files one. A
+    # reviewer approves it on Admin, Review, which no operation does. The
+    # permission service holds the catalogue, the check and the grant; these
+    # routes add who may ask. Where a connection's write is chosen on the
+    # Access tab (`write_by` `choice`), its whole write permissions are asked
+    # for by name as well, and a change stays the narrower way to ask.
 
     def _is_the_agent(agent: Agent, request: Request, session: Session) -> bool:
         """Whether the caller is signed in as `agent`'s own account: the address the
@@ -6158,7 +6191,14 @@ def create_app(
         connection to name from here on for this agent: this one, the
         agent's own set where a change is asked for there, or null when
         none can be asked for yet (`why_not` on the option says what
-        comes first). Next: `kobo_get_write_option`.
+        comes first). `write_by`, when the answer has it, is how write
+        access is asked for on this connection. `choice`: its whole write
+        permissions are also listed on the agent's Access tab (the
+        account's `write` in `kobo_get_agent_access`) and can be requested
+        directly with `kobo_request_access`; a change from this list is
+        the narrower way, so offer it first when the person names one
+        exact thing. `assistant`: only a change from this list; a whole
+        write permission is refused. Next: `kobo_get_write_option`.
         """,
     )
     def agent_write_options(
@@ -6187,6 +6227,8 @@ def create_app(
                         for o in out.get("shapes") or []],
             "why_not": out.get("why_not"),
             **_asked_on(out, connection),
+            # How write is asked for on this connection, from a permission service that says.
+            **({"write_by": out["write"]} if out.get("write") in BAB_WRITE_WAYS else {}),
         })
 
     @app.get("/api/agents/{name}/access/write/options/{shape}")
@@ -6213,7 +6255,10 @@ def create_app(
         `ask_on`, on an option that is asked for on the agent's own set and
         not on this connection, is that set's id (null: it has none yet).
         `family` says how the change is held, and `tools` the tools it can
-        open on a vendor's own MCP server.
+        open on a vendor's own MCP server. `write_by`, when the answer
+        has it, is how write is asked for on the connection (`choice`: a
+        whole write permission can be requested directly as well;
+        `assistant`: only a change).
         """,
     )
     def agent_write_option(
@@ -6233,7 +6278,8 @@ def create_app(
             return JSONResponse({"error": f"{connection} takes no change named {shape!r}: kobo_list_write_options "
                                           "lists the ones it takes"}, status_code=404)
         return JSONResponse({"connection": connection, "vendor": out.get("vendor"), **found,
-                             "custom": bool(found.get("custom")), "term": WRITE_TERM})
+                             "custom": bool(found.get("custom")), "term": WRITE_TERM,
+                             **({"write_by": out["write"]} if out.get("write") in BAB_WRITE_WAYS else {})})
 
     @app.get("/api/agents/{name}/access/write/values")
     @offered(
@@ -6342,8 +6388,11 @@ def create_app(
         narrows it or denies it with a reason. You cannot approve it, and
         there is no operation that does. `kobo_get_write_request` reads
         where it stands. One request is one change: file another for a
-        second one. The agent's owner, a person who manages it or a room
-        operator may; an agent never asks for its own.
+        second one. On a connection whose `write_by` is `choice`
+        (`kobo_list_write_options`), a whole write permission can be
+        requested with `kobo_request_access` instead; this stays the
+        narrower request. The agent's owner, a person who manages it or a
+        room operator may; an agent never asks for its own.
         """,
     )
     def agent_write_request(
@@ -7338,11 +7387,18 @@ def create_app(
         # the page one failed read and not five.
         # `gcp_changes`: whether the permission service offers a change on Google Cloud, which
         # is when a project is asked for the service account its changes run as.
+        # `write_access` on a row: how write access is asked for on that connection, where
+        # there is something to choose (`admin_integrations.write_settings`). No row carries
+        # it in front of a permission service that does not say.
         by_request = []
         gcp_changes = False
         if answering:
             by_request = bab_write_by_request(bab, admin_integrations_flow.WRITE_CHOICE_VENDORS, _bab_actor(request))
             gcp_changes = admin_integrations_flow.gcp_takes_changes(bab, _bab_actor(request))
+            settings = admin_integrations_flow.write_settings(bab, held, _bab_actor(request))
+            for row in rows:
+                if row["id"] in settings:
+                    row["write_access"] = settings[row["id"]]
         return JSONResponse({
             "integrations": rows,
             "gateway_credentials": admin_integrations_flow.gateway_credentials_on(app.state.config),
@@ -7639,6 +7695,36 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=409)
         session.commit()
         return JSONResponse(admin_store.integration_dict(row))
+
+    @app.put("/api/admin/integrations/{integration_id}/write-access")
+    def admin_write_access(
+        integration_id: str, payload: AdminWriteAccess, request: Request,
+        session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """How write access is asked for on one connection: `choice` (its whole
+        write permissions are listed on an agent's Access tab), `assistant`
+        (one change at a time, through an assistant), or null to follow what
+        it sits under (its organization, else its vendor's default). An
+        organization takes it for every account under it that does not say
+        otherwise. The permission service holds it and is told on its rules
+        route; nothing an agent holds changes. Answers the connection's
+        `write_access` as the service then says it. 409 with a sentence for a
+        connection that is not there, a vendor with no change to ask for
+        through an assistant, or a permission service that does not take the
+        setting yet."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        actor = getattr(request.state, "iap_email", None) or "operator"
+        try:
+            setting = admin_integrations_flow.set_write_way(
+                session, app.state.clients, integration_id=integration_id, write=payload.write, actor=actor,
+                request=request)
+        except (admin_integrations_flow.ConnectRefused, admin_store.AdminStoreError) as exc:
+            session.rollback()
+            return JSONResponse({"error": str(exc)}, status_code=409)
+        session.commit()
+        return JSONResponse({"id": integration_id, "write_access": setting})
 
     @app.delete("/api/admin/integrations/{integration_id}")
     def admin_disconnect_integration(

@@ -179,6 +179,7 @@ import {
   destroyAgent,
   disconnectAdminIntegration,
   setGcpChangeAccount,
+  setIntegrationWriteAccess,
   withdrawAccessRequest,
   type AccessWithdrawn,
   draftPersona,
@@ -365,6 +366,7 @@ import {
   uploadAvatar,
   uploadIntake,
   type Whoami,
+  type WriteWay,
   checkOrgAccounts,
   connectOrgUnits,
   type OrgUnitsConnect,
@@ -981,6 +983,20 @@ export function setGcpChangeAccountMutation(queryClient: QueryClient) {
   };
 }
 
+/** How write access is asked for on one connection: on the agent's Access tab,
+ * through an assistant, or (null) as its vendor's default says. Every agent's
+ * Access tab follows it. */
+export function setIntegrationWriteAccessMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (input: { id: string; write: WriteWay | null }) => setIntegrationWriteAccess(input.id, input.write),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "integrations"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "audit"] });
+      queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
+  };
+}
+
 export function disconnectAdminIntegrationMutation(queryClient: QueryClient) {
   return {
     mutationFn: (id: string) => disconnectAdminIntegration(id),
@@ -1352,6 +1368,45 @@ export function setReadAccessMutation(queryClient: QueryClient, name: string) {
     mutationFn: (input: { connection: string; on: boolean }): Promise<ReadAccessOn | ReadAccessOff> =>
       input.on ? turnOnReadAccess(name, input.connection) : turnOffReadAccess(name, input.connection),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
+    },
+  };
+}
+
+/** One pick of a connection's three-way choice (no access, read only, read
+ * and write), as the calls it takes, in order: read access off, a write
+ * permission revoked, read access on, a request for permissions by name.
+ * Each is the call the Read switch, Revoke now and a ticked request make.
+ * The agent's access is read again whatever happened: a first call may have
+ * landed before a second was refused. */
+export type AccessChoiceSteps = {
+  connection: string;
+  readOff?: boolean;
+  revoke?: number | null;
+  readOn?: boolean;
+  request?: string[];
+};
+export function setAccessChoiceMutation(queryClient: QueryClient, name: string) {
+  return {
+    mutationFn: async (steps: AccessChoiceSteps): Promise<{ asked: boolean; status: string | null }> => {
+      let asked = false;
+      let status: string | null = null;
+      if (steps.readOff) await turnOffReadAccess(name, steps.connection);
+      if (steps.revoke != null) await revokeAgentAccess(name, steps.revoke);
+      if (steps.readOn) {
+        const on = await turnOnReadAccess(name, steps.connection);
+        asked = asked || on.changed;
+        status = on.status;
+      }
+      if (steps.request?.length) {
+        const filed = await requestAgentAccess(name, { integration: steps.connection, permissions: steps.request, note: null });
+        asked = true;
+        status = filed.status ?? null;
+      }
+      return { asked, status };
+    },
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["agents", name, "access"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "access"] });
     },

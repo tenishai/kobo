@@ -873,6 +873,59 @@ describe("AdminPanel", () => {
     });
   });
 
+  it("a connection says how write access is asked for under Edit, with two radios and the vendor's default marked, where there is something to choose", async () => {
+    // `write_access` rides a row only where the vendor offers both ways and the permission
+    // service says. Saved by `PUT .../write-access`; the vendor's default is sent as null.
+    const row = (id: string, vendor: string, name: string, more: Record<string, unknown> = {}) => ({
+      id, vendor, name, base_access: "write", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "fastly_token" }, created_by: "k", created_at: "2026-11-02T01:00:00", updated_at: "2026-11-02T01:00:00", ...more,
+    });
+    const FASTLY = row("fastly", "fastly", "Fastly", { write_access: { by: "choice", set: null, default: "choice" } });
+    const AWS_ACCOUNT = row("example-audit", "aws", "example-audit", {
+      spec: { auth: "aws_role" }, write_access: { by: "choice", set: "choice", default: "assistant" },
+    });
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": ADDONS,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/integrations/fastly/write-access": { id: "fastly", write_access: { by: "assistant", set: "assistant", default: "choice" } },
+      "/api/admin/integrations/example-audit/write-access": { id: "example-audit", write_access: { by: "assistant", set: null, default: "assistant" } },
+      "/api/admin/integrations": { integrations: [FASTLY, AWS_ACCOUNT, row("datadog", "datadog", "Datadog")] },
+      "/api/admin/roles": ROLES,
+      "/api/admin/connections": CONNECTIONS,
+      "/api/group-requests": { requests: REQUESTS },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    const sent = (id: string) => vi.mocked(fetch).mock.calls.find(([url, init]) => String(url).endsWith(`/${id}/write-access`) && init?.method === "PUT");
+
+    // The row says it in one line, and a connection with nothing to choose has no Edit.
+    expect(await screen.findAllByText("Write access: on the Access tab")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Edit Datadog" })).toBeNull();
+
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Fastly" }));
+    const group = within(await screen.findByRole("group", { name: "Write access is asked for" }));
+    const onTab = group.getByRole("radio", { name: /On the agent's Access tab/ }) as HTMLInputElement;
+    const assistant = group.getByRole("radio", { name: /Through an assistant, one change at a time/ }) as HTMLInputElement;
+    expect([onTab.checked, assistant.checked]).toEqual([true, false]);
+    // The default is marked on the vendor's own, here the first.
+    expect(onTab.closest("label")?.textContent).toContain("Default");
+    expect(assistant.closest("label")?.textContent).not.toContain("Default");
+    expect(group.getByText("No write permission is listed. Each change is requested for exactly what it is for.")).toBeTruthy();
+    await fireEvent.click(assistant);
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(JSON.parse(String(sent("fastly")?.[1]?.body))).toEqual({ write: "assistant" }));
+    await vi.waitFor(() => expect(screen.queryByRole("group", { name: "Write access is asked for" })).toBeNull());
+
+    // Back to the vendor's default is null: the connection follows its vendor again.
+    await fireEvent.click(await screen.findByRole("button", { name: "Edit example-audit" }));
+    const cloud = within(await screen.findByRole("group", { name: "Write access is asked for" }));
+    expect(cloud.getByRole("radio", { name: /Through an assistant/ }).closest("label")?.textContent).toContain("Default");
+    await fireEvent.click(cloud.getByRole("radio", { name: /Through an assistant/ }));
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(JSON.parse(String(sent("example-audit")?.[1]?.body))).toEqual({ write: null }));
+  });
+
   it("Self-hosted models is a form with the address, an optional key, the models and the options, and a row with its host, count, failures and Check models", async () => {
     // kobo#390. The form submits under `self_hosted_endpoint` with the key as the one secret;
     // the row shows the host alone (never the key), how many models answer and which failed,

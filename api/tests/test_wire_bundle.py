@@ -316,10 +316,10 @@ def test_vendored_schema_is_the_current_copy():
     memory = schema["$defs"]["MemorySpec"]["properties"]
     for switch in MEMORY_SWITCHES:
         assert {"type": "boolean"} in memory[switch]["anyOf"], switch
-    # And it is the released copy (daedalus v0.19.0), which also names upkeep,
+    # And it is the released copy (daedalus v0.19.1), which also names upkeep,
     # the people the room writes, the `ask` built-in group, and the gateway
     # block the room writes for a tool gateway that speaks plain MCP.
-    assert schema["version"] == "0.19.0"
+    assert schema["version"] == "0.19.1"
     # The keys for tools opened on demand and the helper model are in it.
     assert {"defer_over", "services", "router_timeout"} <= set(schema["$defs"]["ToolsSpec"]["properties"])
     assert "helper" in schema["$defs"]["ModelSpec"]["properties"]

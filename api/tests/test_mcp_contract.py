@@ -59,8 +59,9 @@ from tests.test_community_skills import COMMIT, STRIPE, Host, _Repository, _skil
 # before the two access tools said where write access is asked for, 18,558
 # before they said what the Read access switch is and what a change reaches in this room,
 # 19,617 before the access read said which waiting request can be taken back,
-# and 19,458 before an agent's page said whether its tools are opened on demand.
-TOOLS_LIST_CHARS = 19_837
+# 19,458 before an agent's page said whether its tools are opened on demand,
+# and 19,837 before the two access tools said how write is asked for on each connection.
+TOOLS_LIST_CHARS = 20_282
 
 GENERAL = {"kobo_operations", "kobo_read", "kobo_change", "kobo_change_destructive"}
 

@@ -6,8 +6,77 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+Needs the permission service's release after 0.4.55 for the setting that says how write
+access is asked for on a connection. In front of an older one the room behaves as 0.3.133
+does: it goes by the catalogue, shows no setting, and lists no write permission the
+catalogue marks as no longer offered.
+
+### Added
+
+- **How write access is asked for is a setting of each connection.** 0.3.133 asked for
+  write access one change at a time, through an assistant, wherever the permission
+  service offered such a change. That fits a cloud, with its many services and levels.
+  It does not fit a vendor with one or two write permissions, nor a connected MCP server,
+  whose tools no assistant can know. Each connection now says which way it is:
+  - **On the agent's Access tab.** The vendor's write permissions are listed under
+    **Write permissions** again, to tick and request, as before 0.3.132. Where the
+    connection also takes a change for one scope, **Approved changes** stays, and one
+    line says a narrower change can be requested through an assistant.
+  - **Through an assistant, one change at a time.** As 0.3.133: no write permission is
+    listed, and **Approved changes** says where write access is asked for. A write
+    permission granted whole earlier stays listed there, as **Approved as a whole
+    permission**, with **Revoke now**, until it ends.
+  - The permission service's defaults are through an assistant for AWS, Google Cloud and
+    Azure and on the Access tab for every other vendor. So Google Workspace, Okta,
+    Fastly, GitHub, Jira and connected MCP servers list their write permissions again.
+    On AWS, **Update an ECS service** and **Stop EC2 instances** are no longer listed,
+    since AWS goes through an assistant by default.
+- **A connected MCP server is one choice of three.** On an agent's Access tab a server
+  shows **No access**, **Read only** and **Read and write** as radio buttons, in place
+  of a switch and a one-row list. Read only files the request the Read access switch
+  files. Read and write files one request for the server's read and write permissions.
+  Each waits for review: the option asked for reads **Waiting for review**, the option
+  marked is still what the agent holds, and **Take back** withdraws the request. Going
+  down needs no review. Any connection whose whole offer is one read permission and one
+  write permission is drawn this way, which today is also Google Workspace. A server
+  connected for its read-only tools alone keeps the switch.
+- **Admin, Integrations: Write access is asked for.** **Edit** on a connection's row has
+  two radio buttons, **On the agent's Access tab** and **Through an assistant, one change
+  at a time**, with the vendor's default marked, and the row says which is in force. It
+  is there only where the vendor offers both a write permission to list and a change to
+  ask for through an assistant. Picking the default puts the connection back to
+  following it. A cloud's organization has the setting too: every account, project or
+  subscription under it follows it unless that one says otherwise, so a whole
+  organization is set in one place.
+  - `PUT /api/admin/integrations/{id}/write-access` takes `write`: `choice`,
+    `assistant`, or null for the vendor's default. A room admin may. One audit row,
+    `integration.write_access`. `GET /api/admin/integrations` carries `write_access`
+    (`by`, `set`, `default`) on a connection that has the setting.
+  - The permission service is the one holder of the setting, and keeps it through a
+    later save of the connection. The room keeps no copy.
+- `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it, carries on every
+  connected account `write_by` (`choice` or `assistant`) and `read_write` (the choice of
+  three: `held`, `waiting`, the write permission's row, the requests that wait and
+  `can_take_back`; null where the connection is not drawn that way).
+  `kobo_list_write_options` and `kobo_get_write_option` answer `write_by` too.
+
 ### Changed
 
+- `kobo_request_access` takes a whole write permission again on a connection whose
+  write is asked for on the Access tab. On one that goes through an assistant it is
+  refused, in a sentence that names `kobo_list_write_options`, before the permission
+  service is asked.
+- What the room's server tells a connected assistant, and the descriptions of the write
+  operations, say both ways: where `write_by` is `choice` a whole write permission can
+  be requested directly and a change is the narrower request, and where it is
+  `assistant` only a change.
+- What an agent is told about its own access says write access is asked for on the
+  Access tab where a connection lists its write permissions, and through its owner's
+  assistant anywhere else and for anything narrower.
+- `tools/list` is 20,282 characters, from 19,837: the two access tools say how write is
+  asked for on each connection.
+- **The bundle schema the room checks against is daedalus 0.19.1's.** It differs from
+  0.19.0's only in its version, so no agent's bundle changes.
 - **The AWS role is one standard.** The role an account is connected through now reads
   with AWS's `ReadOnlyAccess`, in place of `ViewOnlyAccess`, and carries one policy for
   changes. The role is broad on read and the room narrows every session to what an agent
