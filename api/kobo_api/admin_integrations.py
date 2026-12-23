@@ -2933,7 +2933,7 @@ def _org_hub(bab, parent: str, actor: str) -> str:
 
 def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] | None, actor: str = "operator@room",
               mode: str = "role", parent: str | None = None, account_id: str | None = None,
-              bedrock: bool = False) -> dict[str, Any]:
+              bedrock: bool = False, changes: bool = True, services: list[str] | None = None) -> dict[str, Any]:
     """Everything the Connect AWS page shows: who the role must trust, which
     packs exist, and the three ways to create the role, each pre-filled. With
     the permission service on, the principal is bab (it mints the leases); the
@@ -2953,10 +2953,31 @@ def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] 
     2026-11-02, the account that holds the room's Bedrock role carried the
     full read ceiling and was offered to agents). Its Terraform is a plain
     role with the trust policy and the Bedrock permissions, there is no
-    CloudFormation template, and Bedrock is always on."""
+    CloudFormation template, and Bedrock is always on.
+
+    The member role is one standard (cloud-access 0.3.0): it reads with AWS's
+    `ReadOnlyAccess`, which the permission service narrows for every session,
+    and carries one policy for changes unless `changes` is off. `services` are
+    the service families a change may touch; none asks for the standard list.
+    Every snippet of the role follows the two, and `changes` in the answer says
+    what was used, with the policy as one document for a role made by hand. A
+    hub and a models-only role carry no such policy."""
     bab = _bab(clients)
     if mode == "models":
         bedrock = True
+    try:
+        families = cloud_access.change_services(services)
+    except ValueError as exc:
+        raise ConnectRefused(str(exc)) from exc
+    standard = cloud_access.aws_changes()
+    change = {"allow_changes": changes, "services": families}
+
+    def changes_block(role_account: str | None) -> dict[str, Any]:
+        return {"changes": {
+            "allowed": changes, "policy_name": standard["policy_name"], "services": families,
+            "standard_services": standard["services"],
+            "policy": cloud_access.changes_policy(families, cloud_access.role_arn_shown(role_account)) if changes else None,
+        }}
     bedrock_block = {
         "bedrock_default_region": BEDROCK_DEFAULT_REGION,
         "bedrock_policy": cloud_access.bedrock_permissions_policy() if bedrock and mode != "org" else None,
@@ -2976,13 +2997,14 @@ def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] 
             "parent": parent, "account_id": account_id, "hub_role_arn": hub, "external_id": external_id,
             "identity": None, "identity_note": None,
             "packs": cloud_access.aws_packs(), "chosen": chosen,
-            "terraform": cloud_access.spoke_terraform_snippet(hub, external_id, integration_id, chosen) + bedrock_tf,
+            "terraform": cloud_access.spoke_terraform_snippet(hub, external_id, integration_id, chosen, **change) + bedrock_tf,
             "cloudformation": {"template": cloud_access.cloudformation_template(),
-                               "parameters": {**cloud_access.cloudformation_parameters("", integration_id, chosen),
+                               "parameters": {**cloud_access.cloudformation_parameters("", integration_id, chosen, **change),
                                               "HubRoleArn": hub, "ExternalId": external_id}},
             "trust_policy": cloud_access.spoke_trust_policy(hub, external_id),
             "checked": True,
             **bedrock_block,
+            **changes_block(account_id),
         }
     admin = getattr(clients, "liminal_admin", None) if clients is not None else None
     identity: dict[str, str] | None = None
@@ -3022,18 +3044,20 @@ def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] 
             "packs": cloud_access.aws_packs(), "chosen": chosen,
             "terraform": cloud_access.hub_terraform_snippet(subject, integration_id),
             "cloudformation": {"template": cloud_access.cloudformation_template(),
-                               "parameters": {**cloud_access.cloudformation_parameters("", integration_id, chosen),
+                               "parameters": {**cloud_access.cloudformation_parameters("", integration_id, chosen, **change),
                                               "HubRoleArn": hub_shown, "ExternalId": external_id}},
             "trust_policy": cloud_access.hub_trust_policy(subject),
             "permissions_policy": cloud_access.hub_permissions_policy(),
             "external_id": external_id,
             "hub_role_arn": hub or None,
             "spoke_role_name": cloud_access.ROLE_NAME,
-            "spoke_terraform": cloud_access.spoke_terraform_snippet(hub_shown, external_id, integration_id, chosen),
+            "spoke_terraform": cloud_access.spoke_terraform_snippet(hub_shown, external_id, integration_id, chosen, **change),
             "spoke_trust_policy": cloud_access.spoke_trust_policy(hub_shown, external_id),
-            "stackset": cloud_access.stackset_snippet(hub_shown, external_id, integration_id, chosen),
+            "stackset": cloud_access.stackset_snippet(hub_shown, external_id, integration_id, chosen, **change),
             "checked": True,
             **bedrock_block,
+            # The member accounts' role carries the policy; the hub itself never does.
+            **changes_block(None),
         }
     if mode == "models":
         return {
@@ -3046,6 +3070,7 @@ def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] 
             "trust_policy": cloud_access.trust_policy(subject),
             "checked": bab is not None or admin is not None,
             **bedrock_block,
+            "changes": None,
         }
     return {
         "version": cloud_access.version(),
@@ -3057,14 +3082,15 @@ def aws_setup(clients: Clients | None, *, integration_id: str, packs: list[str] 
         "identity_note": identity_note,
         "packs": cloud_access.aws_packs(),
         "chosen": chosen,
-        "terraform": cloud_access.terraform_snippet(subject, integration_id, chosen) + bedrock_tf,
+        "terraform": cloud_access.terraform_snippet(subject, integration_id, chosen, **change) + bedrock_tf,
         "cloudformation": {
             "template": cloud_access.cloudformation_template(),
-            "parameters": cloud_access.cloudformation_parameters(subject, integration_id, chosen),
+            "parameters": cloud_access.cloudformation_parameters(subject, integration_id, chosen, **change),
         },
         "trust_policy": cloud_access.trust_policy(subject),
         "checked": bab is not None or admin is not None,
         **bedrock_block,
+        **changes_block(None),
     }
 
 

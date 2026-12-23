@@ -1,6 +1,6 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "kobo gateway access role: packs chosen per integration, one trusted principal, no long-lived key.",
+  "Description": "kobo access role: AWS's ReadOnlyAccess for reads, one policy for approved changes, one trusted principal, no long-lived key.",
   "Metadata": {
     "AWS::CloudFormation::Interface": {
       "ParameterGroups": [
@@ -28,7 +28,17 @@
         },
         {
           "Label": {
-            "default": "Packs (inventory is always on)"
+            "default": "Changes (the room holds each one to what was approved)"
+          },
+          "Parameters": [
+            "AllowChanges",
+            "ChangeServices",
+            "ChangePolicyName"
+          ]
+        },
+        {
+          "Label": {
+            "default": "More reads (ReadOnlyAccess is always on)"
           },
           "Parameters": [
             "SecurityAudit",
@@ -79,6 +89,28 @@
       "NoEcho": true,
       "Description": "Required with HubRoleArn."
     },
+    "AllowChanges": {
+      "Type": "String",
+      "Default": "Enabled",
+      "AllowedValues": [
+        "Enabled",
+        "Disabled"
+      ],
+      "Description": "Enabled: the role carries the policy for changes. Disabled: the account is read-only."
+    },
+    "ChangeServices": {
+      "Type": "CommaDelimitedList",
+      "Default": "route53,ecs,ec2,elasticloadbalancing,autoscaling,lambda,cloudwatch,logs,events,sns,sqs,s3",
+      "AllowedPattern": "[a-z0-9-]+( *, *[a-z0-9-]+)*",
+      "ConstraintDescription": "Service prefixes as IAM writes them, separated by commas: route53,ecs,ec2",
+      "Description": "The service families a change may touch, as IAM prefixes. Used when AllowChanges is Enabled."
+    },
+    "ChangePolicyName": {
+      "Type": "String",
+      "Default": "bab-changes",
+      "AllowedPattern": "[\\w+=,.@-]{1,128}",
+      "Description": "The name the room's permission service looks for (its BAB_AWS_CHANGE_POLICY). Change both together."
+    },
     "SecurityAudit": {
       "Type": "String",
       "Default": "Disabled",
@@ -86,7 +118,7 @@
         "Enabled",
         "Disabled"
       ],
-      "Description": "Audit configuration and read CloudTrail history."
+      "Description": "AWS's SecurityAudit beside ReadOnlyAccess: the audit reads ReadOnlyAccess does not name."
     },
     "Cost": {
       "Type": "String",
@@ -95,7 +127,7 @@
         "Enabled",
         "Disabled"
       ],
-      "Description": "Read spend, budgets and rightsizing recommendations."
+      "Description": "Cost reads by verb. ReadOnlyAccess already reads spend and budgets; this adds report definitions and the cost reads it does not name."
     },
     "Logs": {
       "Type": "String",
@@ -104,7 +136,7 @@
         "Enabled",
         "Disabled"
       ],
-      "Description": "Read CloudWatch metrics and query log groups."
+      "Description": "Log reads by verb. ReadOnlyAccess already reads metrics and queries log groups; this adds only the list reads it does not name."
     }
   },
   "Conditions": {
@@ -130,6 +162,14 @@
             ""
           ]
         }
+      ]
+    },
+    "ChangesOn": {
+      "Fn::Equals": [
+        {
+          "Ref": "AllowChanges"
+        },
+        "Enabled"
       ]
     },
     "SecurityAuditOn": {
@@ -237,7 +277,7 @@
         },
         "ManagedPolicyArns": [
           {
-            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess"
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/ReadOnlyAccess"
           },
           {
             "Fn::If": [
@@ -265,11 +305,14 @@
         ]
       }
     },
-    "SecurityAuditPolicy": {
-      "Type": "AWS::IAM::Policy",
-      "Condition": "SecurityAuditOn",
+    "ChangePolicy": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Condition": "ChangesOn",
       "Properties": {
-        "PolicyName": "KoboSecurityAudit",
+        "ManagedPolicyName": {
+          "Ref": "ChangePolicyName"
+        },
+        "Description": "kobo: what an approved change may touch through this account's access role. Each session is held to one approved change.",
         "Roles": [
           {
             "Ref": "Role"
@@ -279,13 +322,196 @@
           "Version": "2012-10-17",
           "Statement": [
             {
-              "Sid": "CloudTrailHistory",
+              "Sid": "ChangesByServiceFamily",
               "Effect": "Allow",
+              "Action": {
+                "Fn::Split": [
+                  ",",
+                  {
+                    "Fn::Sub": [
+                      "${Families}:*",
+                      {
+                        "Families": {
+                          "Fn::Join": [
+                            ":*,",
+                            {
+                              "Ref": "ChangeServices"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                ]
+              },
+              "Resource": "*"
+            },
+            {
+              "Sid": "ReadItsOwnAttachedPolicies",
+              "Effect": "Allow",
+              "Action": "iam:ListAttachedRolePolicies",
+              "Resource": {
+                "Fn::GetAtt": [
+                  "Role",
+                  "Arn"
+                ]
+              }
+            },
+            {
+              "Sid": "NeverIdentity",
+              "Effect": "Deny",
               "Action": [
-                "cloudtrail:LookupEvents",
-                "cloudtrail:GetTrail",
-                "cloudtrail:GetTrailStatus",
-                "cloudtrail:ListTrails"
+                "iam:Create*",
+                "iam:Delete*",
+                "iam:Update*",
+                "iam:Put*",
+                "iam:Attach*",
+                "iam:Detach*",
+                "iam:Add*",
+                "iam:Remove*",
+                "iam:Set*",
+                "iam:Pass*",
+                "iam:Tag*",
+                "iam:Untag*",
+                "iam:Upload*",
+                "iam:Enable*",
+                "iam:Deactivate*",
+                "iam:Change*",
+                "iam:Reset*",
+                "sts:AssumeRole*",
+                "sts:GetFederationToken",
+                "sts:GetSessionToken",
+                "sso:Create*",
+                "sso:Delete*",
+                "sso:Update*",
+                "sso:Put*",
+                "sso:Attach*",
+                "sso:Detach*",
+                "sso:Add*",
+                "sso:Remove*",
+                "sso:Tag*",
+                "sso:Untag*",
+                "sso-directory:Create*",
+                "sso-directory:Delete*",
+                "sso-directory:Update*",
+                "sso-directory:Add*",
+                "sso-directory:Remove*",
+                "sso-directory:Enable*",
+                "sso-directory:Disable*",
+                "identitystore:Create*",
+                "identitystore:Delete*",
+                "identitystore:Update*",
+                "identitystore:Add*",
+                "identitystore:Remove*"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "NeverCredentials",
+              "Effect": "Deny",
+              "Action": [
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:BatchGetSecretValue",
+                "ssm:GetParameter",
+                "ssm:GetParameters",
+                "ssm:GetParametersByPath",
+                "ssm:GetParameterHistory",
+                "kms:Decrypt",
+                "kms:GenerateDataKey*",
+                "kms:CreateGrant",
+                "ec2:CreateKeyPair",
+                "ec2:ImportKeyPair",
+                "ec2:GetPasswordData",
+                "ecr:GetAuthorizationToken",
+                "lightsail:DownloadDefaultKeyPair"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "NeverOrganizationOrAccount",
+              "Effect": "Deny",
+              "Action": [
+                "organizations:Create*",
+                "organizations:Delete*",
+                "organizations:Update*",
+                "organizations:Attach*",
+                "organizations:Detach*",
+                "organizations:Move*",
+                "organizations:Invite*",
+                "organizations:Accept*",
+                "organizations:Leave*",
+                "organizations:Remove*",
+                "organizations:Close*",
+                "organizations:Enable*",
+                "organizations:Disable*",
+                "organizations:Register*",
+                "organizations:Deregister*",
+                "organizations:Tag*",
+                "organizations:Untag*",
+                "account:Put*",
+                "account:Delete*",
+                "account:Enable*",
+                "account:Disable*",
+                "account:Start*",
+                "account:Accept*"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "NeverBilling",
+              "Effect": "Deny",
+              "Action": [
+                "billing:Update*",
+                "billing:Put*",
+                "payments:*",
+                "aws-portal:Modify*",
+                "budgets:Modify*",
+                "budgets:Create*",
+                "budgets:Update*",
+                "budgets:Delete*",
+                "budgets:Execute*",
+                "ce:Create*",
+                "ce:Update*",
+                "ce:Delete*",
+                "ce:Provide*",
+                "cur:Put*",
+                "cur:Modify*",
+                "cur:Delete*",
+                "tax:*",
+                "invoicing:*",
+                "purchase-orders:*",
+                "savingsplans:Create*",
+                "savingsplans:Delete*",
+                "savingsplans:Return*"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "NeverHandAccessToAnother",
+              "Effect": "Deny",
+              "Action": [
+                "s3:PutBucketPolicy",
+                "s3:DeleteBucketPolicy",
+                "s3:PutBucketAcl",
+                "s3:PutObjectAcl",
+                "s3:PutObjectVersionAcl",
+                "s3:PutBucketPublicAccessBlock",
+                "s3:PutAccountPublicAccessBlock",
+                "s3:PutAccessPointPolicy",
+                "lambda:AddPermission",
+                "lambda:AddLayerVersionPermission",
+                "lambda:CreateFunctionUrlConfig",
+                "lambda:UpdateFunctionUrlConfig",
+                "sns:AddPermission",
+                "sns:SetTopicAttributes",
+                "sqs:AddPermission",
+                "sqs:SetQueueAttributes",
+                "logs:PutResourcePolicy",
+                "events:PutPermission",
+                "ec2:ModifySnapshotAttribute",
+                "ec2:ModifyImageAttribute",
+                "ec2:AssociateIamInstanceProfile",
+                "ec2:ReplaceIamInstanceProfileAssociation"
               ],
               "Resource": "*"
             }
@@ -347,16 +573,6 @@
           "Version": "2012-10-17",
           "Statement": [
             {
-              "Sid": "Metrics",
-              "Effect": "Allow",
-              "Action": [
-                "cloudwatch:Get*",
-                "cloudwatch:List*",
-                "cloudwatch:Describe*"
-              ],
-              "Resource": "*"
-            },
-            {
               "Sid": "Logs",
               "Effect": "Allow",
               "Action": [
@@ -382,6 +598,13 @@
           "Role",
           "Arn"
         ]
+      }
+    },
+    "ChangePolicyArn": {
+      "Condition": "ChangesOn",
+      "Description": "The policy for changes on the role.",
+      "Value": {
+        "Ref": "ChangePolicy"
       }
     }
   }

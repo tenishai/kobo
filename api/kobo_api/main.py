@@ -6962,10 +6962,14 @@ def create_app(
 
     @app.get("/api/admin/integrations/aws/setup")
     def admin_aws_setup(request: Request, packs: str = "", integration: str = "aws", mode: str = "role",
-                        parent: str = "", account_id: str = "", bedrock: str = "") -> JSONResponse:
+                        parent: str = "", account_id: str = "", bedrock: str = "", changes: str = "",
+                        services: str = "") -> JSONResponse:
         """The Connect AWS page: the gateway\'s identity, the packs, and the
         role rendered three ways from the vendored cloud-access release; with
-        `bedrock=1` (kobo#390) the Bedrock permissions block rides along."""
+        `bedrock=1` (kobo#390) the Bedrock permissions block rides along.
+        `changes=0` leaves the role read only (it carries the policy for
+        changes unless told so), and `services` names the service families a
+        change may touch, the standard list when empty."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -6976,7 +6980,9 @@ def create_app(
                 app.state.clients, integration_id=safe_id, packs=wanted, actor=_bab_actor(request),
                 mode=mode if mode in ("role", "org", "account", "models") else "role",
                 parent=parent.strip() or None, account_id=account_id.strip() or None,
-                bedrock=bedrock.strip().lower() in ("1", "true", "yes")))
+                bedrock=bedrock.strip().lower() in ("1", "true", "yes"),
+                changes=changes.strip().lower() not in ("0", "false", "no", "off"),
+                services=[f for f in services.split(",") if f.strip()]))
         except admin_integrations_flow.ConnectRefused as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
 

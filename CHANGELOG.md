@@ -6,12 +6,37 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The AWS role is one standard.** The role an account is connected through now reads
+  with AWS's `ReadOnlyAccess`, in place of `ViewOnlyAccess`, and carries one policy for
+  changes. The role is broad on read and the room narrows every session to what an agent
+  holds, with stored data and secrets kept closed, as before. The room ships cloud-access
+  0.3.0 for it; a role made from the earlier release keeps working, and applying the new
+  module or template to it is an update in place.
+  - **Connect AWS** says so in one line and has one switch, **Allow approved changes**,
+    green when on and red when off, on unless you turn it off. With it on, the role
+    carries a policy named `bab-changes`: it allows changes in the services listed under
+    the switch and always refuses changes to identity, credentials, the organization and
+    the account, billing, and handing access to another principal. Each change still
+    needs a reviewer and runs held to what was approved. Off, the role only reads.
+  - The services are a short list you can edit: remove one, or add one by its AWS
+    prefix, such as `dynamodb`. A wildcard is refused. **Standard list** puts it back.
+  - The Terraform module, the CloudFormation parameters, the StackSet command and the
+    policy for a role made by hand all follow the switch and the list. Under an
+    organization the switch sits with the member accounts; the hub role is unchanged. A
+    Bedrock models only role carries no policy for changes.
+  - Nothing is saved from the switch or the list: they shape what you apply in AWS.
+
 ### Fixed
 
 - **A destroyed agent's reach at the tool gateway goes with it.** Destroy already withdrew
   what the agent held in the permission service. It now also takes back the agent's own
   grant at the tool gateway, so nothing of a destroyed agent stays listed there, and says
   so in the step's note when the gateway could not be asked.
+- **Ticking Bedrock on Connect AWS shows its permissions at once.** The snippets gained
+  the Bedrock block only after something else on the sheet changed. The sheet also stays
+  on screen while a choice on it is read again.
 
 ## [0.3.133] - 2026-12-22
 

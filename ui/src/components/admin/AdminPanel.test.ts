@@ -113,7 +113,7 @@ describe("AdminPanel", () => {
     identity: { issuer: "https://accounts.google.com", subject: "1234567890", email: "gw@p.iam.gserviceaccount.com", audience: "sts.amazonaws.com" },
     identity_note: null,
     packs: [
-      { id: "inventory", purpose: "What exists.", required: true, grants: ["ViewOnlyAccess"] },
+      { id: "inventory", purpose: "What exists.", required: true, grants: ["ReadOnlyAccess"] },
       { id: "logs", purpose: "Read logs and metrics.", required: false, grants: ["12 Logs actions"] },
     ],
     chosen: ["inventory", "logs"],
