@@ -209,17 +209,23 @@ def move_agent(
     runtime it moves onto: the same commit writes the keys for tools opened
     on demand, or takes them out, and the row keeps what it wrote."""
     previous = agent.runtime_image
-    agent.runtime_image = None if runtime_image == room_runtime else runtime_image
-    agent.built_runtime_image = runtime_image
     brings_memory = not agent.memory_on and takes_memory_by_default(agent, runtime_image)
     # Who it keeps things in mind for goes in the same commit, for an agent
     # that has memory on once it is there: one restart, not two.
+    # Read BEFORE the row changes (issue #704): a query after the change
+    # flushes it, which opens a write transaction on the caller's session,
+    # and in a room that keeps its own repositories the push below writes
+    # the new head through a session of its own (`RoomRepoStore.pushed`).
+    # On SQLite that second writer then waits on the first and fails with
+    # "database is locked". Nothing between here and the push may query.
     session = object_session(agent)
     people = (
         people_for(session, agent, runtime_image)
         if session is not None and (agent.memory_on or brings_memory)
         else None
     )
+    agent.runtime_image = None if runtime_image == room_runtime else runtime_image
+    agent.built_runtime_image = runtime_image
     # The question tool: written once, for an agent that does not carry it
     # yet, and taken out on every move to a runtime the room cannot read as
     # having it, whatever the row says (a file is cheap to check, and a
