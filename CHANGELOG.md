@@ -6,6 +6,11 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The bundle schema the room checks against is daedalus 0.19.1's.** It differs from
+  0.19.0's only in its version, so no agent's bundle changes.
+
 ## [0.3.133] - 2026-12-22
 
 Needs the permission service at 0.4.55 or later for a change asked by its scope beyond
