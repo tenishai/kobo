@@ -825,6 +825,9 @@ def _tell_the_room_the_agent_is_gone(
       integration alone, as it did before. `push_topology`, `remove_agent`
       and `remove_agent_integration` swallow the client error and answer
       None/False; anything else is caught here.
+    - The tool gateway: the agent's own grant there is taken back
+      (`gateway_lane.ISSUER`'s, by the agent's name). Nothing is said when
+      the room has no gateway to ask.
     """
     clients = ctx.clients
     config = ctx.config
@@ -884,6 +887,21 @@ def _tell_the_room_the_agent_is_gone(
             gone = False
         if not gone:
             missed.append("what this agent held in the permission service (not withdrawn there yet)")
+
+    # The reach the room gave it at the tool gateway goes too (its grant there,
+    # one policy of its own on a gateway that keeps them apart). The passes that
+    # keep a grant in step look only at agents that still exist, so nothing
+    # else would take this one away, and an agent made later under the same
+    # name would start with it.
+    admin = getattr(clients, "liminal_admin", None)
+    if admin is not None:
+        from kobo_api.gateway_lane import ISSUER
+
+        try:
+            admin.revoke(ISSUER, departing_name)
+        except Exception:  # same rule
+            log.warning("gateway grant of agent %s was not taken back after it was destroyed", departing_name, exc_info=True)
+            missed.append("its reach at the tool gateway (not taken back there yet)")
 
     return missed
 
