@@ -10,8 +10,15 @@
   // An account (a flat role or a member account) may also serve the room's
   // Bedrock models (kobo#390): tick the box, pick the region, and the role's
   // snippets carry the Bedrock permissions block; the trust is unchanged.
+  // The member role is one standard: it reads broadly and the room narrows
+  // every session, and it carries one policy for changes. Two choices shape
+  // the snippets and nothing else: the switch Allow approved changes (on
+  // unless turned off) and the short list of services a change may touch.
+  // Neither is saved by the room; the owner applies what the snippets say.
   import { createQuery } from "@tanstack/svelte-query";
+  import type { AdminAwsSetup } from "../../lib/api";
   import { adminAwsSetupQuery } from "../../lib/queries";
+  import OnOffSwitch from "../OnOffSwitch.svelte";
 
   let {
     roleArn = $bindable(""),
@@ -36,13 +43,54 @@
 
   const ALL_PACKS = ["logs", "security-audit", "cost"];
   const bedrockHere = $derived(mode !== "org");
+  let allowChanges = $state(true);
+  // The services a change may touch. Null is the standard list, as the page reports it.
+  let services = $state<string[] | null>(null);
+  let adding = $state("");
+  let serviceError = $state<string | null>(null);
   const setup = createQuery(() => ({
     ...adminAwsSetupQuery({
       packs: ALL_PACKS, mode, integration, parent: parent ?? undefined, account_id: accountId ?? undefined,
-      bedrock: bedrockHere && useBedrock,
+      bedrock: bedrockHere && useBedrock, changes: allowChanges, services,
     }),
     enabled: mode !== "account" || Boolean(parent && accountId),
+    // A choice on the sheet reads the page again; the sheet stays up meanwhile. Another shape starts clean.
+    placeholderData: (shown: AdminAwsSetup | undefined) => (shown && shown.mode === mode ? shown : undefined),
   }));
+
+  // A service is the prefix AWS writes its actions with. The names people say, for the usual ones.
+  const SERVICE_NAMES: Record<string, string> = {
+    route53: "Route 53", ecs: "ECS", ec2: "EC2", elasticloadbalancing: "Load balancers", autoscaling: "Auto Scaling",
+    lambda: "Lambda", cloudwatch: "CloudWatch", logs: "CloudWatch Logs", events: "EventBridge", sns: "SNS", sqs: "SQS", s3: "S3",
+    dynamodb: "DynamoDB", rds: "RDS", eks: "EKS", ecr: "ECR", cloudfront: "CloudFront", elasticache: "ElastiCache",
+    states: "Step Functions", apigateway: "API Gateway",
+  };
+  const serviceName = (prefix: string): string => SERVICE_NAMES[prefix] ?? prefix;
+  const SERVICE = /^[a-z0-9-]+$/;
+
+  function addServices(listed: string[]): void {
+    const asked = adding.split(/[\s,]+/).map((word) => word.toLowerCase()).filter(Boolean);
+    if (asked.length === 0) return;
+    const bad = asked.find((word) => !SERVICE.test(word));
+    if (bad) {
+      serviceError = `${bad} is not a service. Write its AWS prefix, such as dynamodb.`;
+      return;
+    }
+    services = [...new Set([...listed, ...asked])];
+    adding = "";
+    serviceError = null;
+  }
+
+  function removeService(listed: string[], prefix: string): void {
+    if (listed.length > 1) services = listed.filter((one) => one !== prefix);
+  }
+
+  // Enter in the field adds the service; it must never send the form the sheet sits in.
+  function addOnEnter(event: KeyboardEvent, listed: string[]): void {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    addServices(listed);
+  }
 
   const SHAPES: { id: "org" | "role" | "models"; name: string; what: string }[] = [
     { id: "org", name: "An organization", what: "Its management account's hub role, then every account under it." },
@@ -86,6 +134,50 @@
   </div>
 {/snippet}
 
+<!-- The one choice about changes, for the role agents use: the switch, then the short list. -->
+{#snippet changesChoice(s: AdminAwsSetup)}
+  {#if s.changes}
+    {@const listed = services ?? s.changes.services}
+    <div class="changes">
+      <div class="changes__head">
+        <span class="changes__name">Allow approved changes</span>
+        <OnOffSwitch checked={allowChanges} label="Allow approved changes" onchange={(on) => (allowChanges = on)} />
+      </div>
+      {#if allowChanges}
+        <p class="step__text">Each change still needs a reviewer. Services a change may touch:</p>
+        <ul class="services" aria-label="Services a change may touch">
+          {#each listed as prefix (prefix)}
+            <li class="service">
+              <span title={prefix}>{serviceName(prefix)}</span>
+              <button type="button" class="service__remove" aria-label={`Remove ${serviceName(prefix)}`} disabled={listed.length <= 1} onclick={() => removeService(listed, prefix)}>×</button>
+            </li>
+          {/each}
+        </ul>
+        <div class="service-add">
+          <input id="integration-change-service" type="text" bind:value={adding} aria-label="Add a service" autocomplete="off" spellcheck="false" placeholder="AWS prefix, such as dynamodb" oninput={() => (serviceError = null)} onkeydown={(event) => addOnEnter(event, listed)} />
+          <button type="button" class="service-add__button" onclick={() => addServices(listed)}>Add service</button>
+          {#if services !== null}
+            <button type="button" class="service-add__button" onclick={() => { services = null; serviceError = null; }}>Standard list</button>
+          {/if}
+        </div>
+        {#if serviceError}<p class="step__text fail" role="alert">{serviceError}</p>{/if}
+      {:else}
+        <p class="step__text">Off: the role only reads.</p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
+<!-- A role made by hand: what to attach beside the trust policy, and the policy for changes to paste. -->
+{#snippet byHand(s: AdminAwsSetup, roleName: string, where: string)}
+  <p class="hint">
+    A role named <code>{roleName}</code>{where} with this trust policy, <code>ReadOnlyAccess</code> and <code>SecurityAudit</code>{#if s.changes?.policy}, and a policy named <code>{s.changes.policy_name}</code> with the document below{/if}{#if s.bedrock_policy}, and this Bedrock policy{/if}.
+  </p>
+  {#if s.changes?.policy}
+    {@render code("changes", s.changes.policy, "Copy policy for changes")}
+  {/if}
+{/snippet}
+
 {#if pickShape && mode !== "account"}
   <div class="methods methods--shapes" role="radiogroup" aria-label="What you connect">
     {#each SHAPES as sh (sh.id)}
@@ -114,8 +206,8 @@
       </p>
     {:else if s.mode === "account"}
       <p class="step__text">
-        Read-only in account <code>{s.account_id}</code>: configuration, never data. The role trusts the organization's
-        hub with the organization's external id.
+        The role in account <code>{s.account_id}</code> reads broadly; the room narrows every session. It trusts the
+        organization's hub with the organization's external id.
       </p>
     {:else if s.mode === "models"}
       <p class="step__text">
@@ -124,7 +216,7 @@
       </p>
     {:else}
       <p class="step__text">
-        Read-only across the account: configuration, never data.
+        The role reads broadly; the room narrows every session.
         {#if s.principal === "access"}Agents are granted services under Permissions and borrow an hour of access.{/if}
         {#if useBedrock}The role may also call the account's Bedrock models, for the room alone.{/if}
       </p>
@@ -159,6 +251,8 @@
         <p class="hint hint--inset">The region the room calls Bedrock in, such as {s.bedrock_default_region ?? "us-east-1"}. The models the room's list names on AWS then appear under AWS when you pick a model.</p>
       {/if}
     {/if}
+
+    {#if s.mode !== "org"}{@render changesChoice(s)}{/if}
 
     <div class="methods" role="radiogroup" aria-label="How you create roles">
       {#each METHODS as m (m.id)}
@@ -199,7 +293,7 @@
           <p class="hint">A role named <code>{s.role_name}</code> with this trust policy and this Bedrock policy, nothing else.</p>
           {@render code("bedrock", s.bedrock_policy ?? "", "Copy Bedrock policy")}
         {:else}
-          <p class="hint">A role named <code>{s.role_name}</code> with this trust policy, <code>ViewOnlyAccess</code> and <code>SecurityAudit</code>{#if s.bedrock_policy}, and this Bedrock policy{/if}.</p>
+          {@render byHand(s, s.role_name, "")}
           {#if s.bedrock_policy}
             {@render code("bedrock", s.bedrock_policy, "Copy Bedrock policy")}
           {/if}
@@ -210,6 +304,8 @@
     {#if s.mode === "org"}
       <section class="block">
         <h3 class="step__title">In every member account, once</h3>
+        <p class="step__text">Each member role reads broadly; the room narrows every session.</p>
+        {@render changesChoice(s)}
         {#if method === "Terraform"}
           {@render code("spoke-tf", s.spoke_terraform ?? "")}
           <p class="hint">The same module in each account's pipeline. {#if !s.hub_role_arn}The hub ARN fills in after you connect; Check accounts then finds the accounts that have the role.{/if}</p>
@@ -218,7 +314,7 @@
           <p class="hint">One StackSet from the management account puts the role in every account. Template: the Copy template button above under the account method. {#if !s.hub_role_arn}The hub ARN fills in after you connect.{/if}</p>
         {:else}
           {@render code("spoke-trust", s.spoke_trust_policy ?? "")}
-          <p class="hint">A role named <code>{s.spoke_role_name}</code> in each account with this trust policy, <code>ViewOnlyAccess</code> and <code>SecurityAudit</code>.</p>
+          {@render byHand(s, s.spoke_role_name ?? "", " in each account")}
         {/if}
       </section>
     {/if}
@@ -247,6 +343,49 @@
   .check { display: flex; align-items: center; gap: var(--space-sm); color: var(--ink); cursor: pointer; }
   .check input { margin: 0; }
   .field--inset { padding-left: var(--space-md); }
+  .changes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+    padding: var(--space-sm) var(--space-md);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
+  .changes__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); }
+  .changes__name { color: var(--ink); font-weight: 600; }
+  .services { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+  .service {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2xs);
+    padding: 0.1rem var(--space-xs);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--ink);
+    font-size: 0.875rem;
+  }
+  .service__remove {
+    padding: 0 0.2rem;
+    border: none;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .service__remove:disabled { opacity: 0.35; cursor: default; }
+  .service-add { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+  .service-add input { flex: 1 1 12rem; min-width: 0; }
+  .service-add__button {
+    padding: 0.25rem var(--space-sm);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-size: 0.875rem;
+    cursor: pointer;
+  }
   .hint--inset { padding-left: var(--space-md); }
   .method {
     display: flex;
@@ -263,7 +402,7 @@
   }
   .method[aria-checked="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
   .method__name { font-weight: 600; }
-  .method__what { color: var(--muted); font-size: 0.85rem; }
+  .method__what { color: var(--ink); font-size: 0.85rem; }
   .params {
     margin: 0;
     padding: var(--space-sm) var(--space-md);
@@ -276,7 +415,7 @@
   .quiet { color: var(--muted); }
   .step__title { margin: 0; font-size: 1rem; line-height: 1.5rem; color: var(--ink); }
   .step__text { margin: 0; color: var(--ink); line-height: 1.5; }
-  .hint { margin: 0; color: var(--muted); font-size: 0.9rem; }
+  .hint { margin: 0; color: var(--ink); font-size: 0.9rem; }
   .fail { color: var(--fail); }
 
 

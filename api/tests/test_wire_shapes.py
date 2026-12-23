@@ -3528,6 +3528,85 @@ def test_the_connect_aws_page_carries_the_bedrock_block_only_when_ticked(tmp_pat
     assert org["bedrock_policy"] is None and "kobo_bedrock" not in org["terraform"]
 
 
+def test_the_connect_aws_page_is_the_standard_role_and_its_snippets_follow_the_changes_switch(tmp_path, fake_storage):
+    """Wire shape (cloud-access 0.3.0, owner ruling 2026-12-22): the member role is one
+    standard. Its read is AWS's ReadOnlyAccess, which the permission service narrows for
+    every session, and it carries one policy for changes: an Allow by service family, an
+    Allow to read its own attached policies, and the fixed Deny statements. The page takes
+    two choices, `changes` (on unless told otherwise) and `services`, and every snippet of
+    the role follows them: the Terraform module's arguments, the CloudFormation
+    parameters, the StackSet command and the policy for a role made by hand. A wildcard is
+    never a service family; a hub carries no such policy."""
+    client, headers = _client__api_admin_integrations(tmp_path, fake_storage, _config(tmp_path, bab_url="http://bab.bab.svc:8080"),
+                                                       github=FakeGitHub(), sero=FakeSero())
+    client.app.state.clients.bab = FakeBab(integrations=[])
+    url = "/api/admin/integrations/aws/setup?mode=role&packs=logs,security-audit,cost"
+    standard = ["route53", "ecs", "ec2", "elasticloadbalancing", "autoscaling", "lambda", "cloudwatch", "logs", "events", "sns", "sqs", "s3"]
+    never = ["NeverIdentity", "NeverCredentials", "NeverOrganizationOrAccount", "NeverBilling", "NeverHandAccessToAnother"]
+
+    # The standard: the vendored release reads with ReadOnlyAccess and makes the policy for changes.
+    page = client.get(url, headers=headers).json()
+    assert page["version"].startswith("v0.3.0 ") and "?ref=v0.3.0" in page["terraform"]
+    assert {p["id"]: p["grants"] for p in page["packs"]}["inventory"] == ["ReadOnlyAccess"]
+    template = json.loads(page["cloudformation"]["template"])
+    role = template["Resources"]["Role"]["Properties"]
+    assert role["ManagedPolicyArns"][0] == {"Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/ReadOnlyAccess"}
+    assert "ViewOnlyAccess" not in page["cloudformation"]["template"]
+    written = template["Resources"]["ChangePolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    assert written[1]["Resource"] == {"Fn::GetAtt": ["Role", "Arn"]}, "the role's own ARN comes from the role, never a literal"
+    assert template["Parameters"]["AllowChanges"]["Default"] == "Enabled"
+    assert template["Parameters"]["ChangeServices"]["Default"] == ",".join(standard)
+    assert template["Parameters"]["ChangePolicyName"]["Default"] == "bab-changes"
+
+    # On, with the standard families: named in every snippet, and one document for a role made by hand.
+    assert page["changes"]["allowed"] is True and page["changes"]["policy_name"] == "bab-changes"
+    assert page["changes"]["services"] == standard == page["changes"]["standard_services"]
+    listed = ", ".join(f'"{f}"' for f in standard)
+    assert f"  allow_changes   = true\n  change_services = [{listed}]\n}}" in page["terraform"]
+    assert page["cloudformation"]["parameters"]["AllowChanges"] == "Enabled"
+    assert page["cloudformation"]["parameters"]["ChangeServices"] == ",".join(standard)
+    policy = json.loads(page["changes"]["policy"])
+    assert [s["Sid"] for s in policy["Statement"]] == ["ChangesByServiceFamily", "ReadItsOwnAttachedPolicies", *never]
+    assert policy["Statement"][0] == {"Sid": "ChangesByServiceFamily", "Effect": "Allow", "Action": [f"{f}:*" for f in standard], "Resource": "*"}
+    assert policy["Statement"][1]["Action"] == "iam:ListAttachedRolePolicies"
+    assert policy["Statement"][1]["Resource"] == "arn:aws:iam::<account id>:role/KoboAccess-Role"
+    assert policy["Statement"][2:] == written[2:], "the Deny statements are the template's own"
+    assert all(s["Effect"] == "Deny" and "NotAction" not in s for s in policy["Statement"][2:])
+    assert "sso-admin:" not in page["changes"]["policy"], "not an IAM prefix: its actions are under sso"
+
+    # Off: the account is read only. One argument, one parameter, no policy.
+    off = client.get(url + "&changes=0", headers=headers).json()
+    assert off["changes"]["allowed"] is False and off["changes"]["policy"] is None
+    assert "  allow_changes = false\n}" in off["terraform"] and "change_services" not in off["terraform"]
+    assert off["cloudformation"]["parameters"]["AllowChanges"] == "Disabled"
+    assert "ChangeServices" not in off["cloudformation"]["parameters"]
+    assert off["trust_policy"] == page["trust_policy"]
+
+    # The families are the owner's to choose; the Deny statements are not.
+    chosen = client.get(url + "&services=route53,%20DynamoDB,route53", headers=headers).json()
+    assert chosen["changes"]["services"] == ["route53", "dynamodb"] and chosen["changes"]["standard_services"] == standard
+    assert '  change_services = ["route53", "dynamodb"]\n' in chosen["terraform"]
+    assert chosen["cloudformation"]["parameters"]["ChangeServices"] == "route53,dynamodb"
+    narrowed = json.loads(chosen["changes"]["policy"])
+    assert narrowed["Statement"][0]["Action"] == ["route53:*", "dynamodb:*"] and narrowed["Statement"][1:] == policy["Statement"][1:]
+    for bad in ("*", "s3:*", "route53,*"):
+        refused = client.get(url + f"&services={bad}", headers=headers)
+        assert refused.status_code == 409 and "is not a service" in refused.json()["error"], bad
+
+    # An organization: the member accounts' role carries the policy, the hub never does.
+    org = client.get("/api/admin/integrations/aws/setup?mode=org&integration=acme-aws&services=route53,dynamodb", headers=headers).json()
+    assert "allow_changes" not in org["terraform"] and "bab-changes" not in org["permissions_policy"]
+    assert '  allow_changes   = true\n  change_services = ["route53", "dynamodb"]\n}' in org["spoke_terraform"]
+    assert "ParameterKey=AllowChanges,ParameterValue=Enabled" in org["stackset"]
+    assert "ParameterKey=ChangeServices,ParameterValue=route53\\\\,dynamodb" in org["stackset"], "the command line splits on a bare comma"
+    plain_org = client.get("/api/admin/integrations/aws/setup?mode=org&integration=acme-aws", headers=headers).json()
+    assert "ChangeServices" not in plain_org["stackset"], "the template's own default needs no line"
+    assert plain_org["changes"]["services"] == standard
+    # The Bedrock block rides beside the policy for changes, as it did.
+    both = client.get(url + "&bedrock=1", headers=headers).json()
+    assert both["terraform"].startswith(page["terraform"]) and 'resource "aws_iam_role_policy" "kobo_bedrock"' in both["terraform"]
+
+
 def test_the_connect_google_cloud_page_renders_the_identity_and_the_pack_three_ways(tmp_path, fake_storage):
     """Wire shape (kobo#390): the page the UI reads carries the permission service's identity
     (email and subject) and the chosen packs' roles bound three ways, gcloud, Terraform and

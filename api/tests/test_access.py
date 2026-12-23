@@ -6146,6 +6146,7 @@ def test_an_aws_account_connected_for_its_bedrock_models_only_has_no_ceiling_and
     assert 'resource "aws_iam_role" "kobo_models"' in page["terraform"] and 'resource "aws_iam_role_policy" "kobo_bedrock"' in page["terraform"]
     assert "module " not in page["terraform"] and 'output "kobo_role_arn"' in page["terraform"]
     assert page["bedrock_policy"] and page["cloudformation"] == {"template": "", "parameters": {}}
+    assert page["changes"] is None and "bab-changes" not in page["terraform"], "a models-only role carries no policy for changes"
     role_page = client.get("/api/admin/integrations/aws/setup?mode=role&integration=acme-models", headers=headers).json()
     assert page["trust_policy"] == role_page["trust_policy"]
 
@@ -6253,6 +6254,11 @@ def test_an_organization_then_its_accounts_register_themselves(tmp_path, fake_st
     # An account's own set-up page still exists for a role made by hand: it names the organization's id.
     page = client.get("/api/admin/integrations/aws/setup?mode=account&integration=acme-x&parent=acme-aws&account_id=333333333333", headers=headers).json()
     assert page["external_id"] == "ext-acme-aws" and '"sts:ExternalId": "ext-acme-aws"' in page["trust_policy"]
+    # The policy for changes lets that account's own role read its attached policies, by its ARN.
+    own = json.loads(page["changes"]["policy"])["Statement"][1]
+    assert own == {"Sid": "ReadItsOwnAttachedPolicies", "Effect": "Allow", "Action": "iam:ListAttachedRolePolicies",
+                   "Resource": "arn:aws:iam::333333333333:role/KoboAccess-Role"}
+    assert "allow_changes   = true" in page["terraform"] and page["cloudformation"]["parameters"]["AllowChanges"] == "Enabled"
     bad = client.get("/api/admin/integrations/aws/setup?mode=account&integration=x&parent=nope&account_id=111111111111", headers=headers)
     assert bad.status_code == 409
 

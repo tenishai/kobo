@@ -1739,6 +1739,17 @@ export type AdminAwsSetup = {
    * Terraform snippet carries it inline). Null when the box is not ticked. */
   bedrock_default_region?: string;
   bedrock_policy?: string | null;
+  /** The policy for changes on the member role: whether the snippets make it, its name,
+   * the service families a change may touch (and the standard list), and the policy as
+   * one document for a role made by hand (null when changes are off). Null for a
+   * models-only role, which carries none; a hub's page speaks for its member accounts. */
+  changes?: {
+    allowed: boolean;
+    policy_name: string;
+    services: string[];
+    standard_services: string[];
+    policy: string | null;
+  } | null;
 };
 
 export type AwsSetupRequest = {
@@ -1749,6 +1760,10 @@ export type AwsSetupRequest = {
   account_id?: string;
   /** Ask for the Bedrock permissions block too (kobo#390). */
   bedrock?: boolean;
+  /** false leaves the role read only; the snippets make the policy for changes otherwise. */
+  changes?: boolean;
+  /** The service families a change may touch; none asks for the standard list. */
+  services?: string[] | null;
 };
 
 export async function fetchAdminAwsSetup(input: AwsSetupRequest): Promise<AdminAwsSetup> {
@@ -1757,6 +1772,8 @@ export async function fetchAdminAwsSetup(input: AwsSetupRequest): Promise<AdminA
   if (input.parent) q.set("parent", input.parent);
   if (input.account_id) q.set("account_id", input.account_id);
   if (input.bedrock) q.set("bedrock", "1");
+  if (input.changes === false) q.set("changes", "0");
+  if (input.services?.length) q.set("services", input.services.join(","));
   const res = await fetch(`/api/admin/integrations/aws/setup?${q.toString()}`);
   return parse<AdminAwsSetup>(res);
 }

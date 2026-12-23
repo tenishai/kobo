@@ -774,7 +774,11 @@ export function adminIntegrationsQuery() {
 
 export function adminAwsSetupQuery(input: AwsSetupRequest) {
   return queryOptions({
-    queryKey: ["admin", "integrations", "aws-setup", input.mode ?? "role", input.integration ?? "", input.parent ?? "", input.account_id ?? "", [...input.packs].sort().join(",")] as const,
+    // Everything the page is asked with is in the key, so a choice on the sheet reads it again.
+    queryKey: [
+      "admin", "integrations", "aws-setup", input.mode ?? "role", input.integration ?? "", input.parent ?? "", input.account_id ?? "",
+      [...input.packs].sort().join(","), Boolean(input.bedrock), input.changes !== false, (input.services ?? []).join(","),
+    ] as const,
     queryFn: () => fetchAdminAwsSetup(input),
     staleTime: 60_000,
     retry: shouldRetry,
