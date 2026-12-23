@@ -1569,7 +1569,19 @@ export type AdminIntegration = {
   created_by: string;
   created_at: string;
   updated_at: string;
+  /** How write access is asked for on this connection, where there is something to
+   * choose: the vendor offers both write permissions to list and a change to ask for
+   * through an assistant, and the permission service says. Absent anywhere else. */
+  write_access?: WriteAccessSetting;
 };
+
+/** How write access is asked for on a connection. `choice`: on the agent's Access tab,
+ * where the vendor's write permissions are listed. `assistant`: through an assistant, one
+ * change at a time. */
+export type WriteWay = "choice" | "assistant";
+/** One connection's setting: how write is asked for now (`by`), what the connection says
+ * for itself (`set`, null when it follows its vendor) and the vendor's default. */
+export type WriteAccessSetting = { by: WriteWay; set: WriteWay | null; default: WriteWay };
 
 /** One model of a Self-hosted models row (kobo#390): named by the person, with the probe's verdict. */
 export type SelfHostedModel = { name: string; label: string; ok: boolean; reason: string | null };
@@ -2083,6 +2095,17 @@ export async function setGcpChangeAccount(id: string, serviceAccount: string): P
     body: JSON.stringify({ service_account: serviceAccount }),
   });
   return parse<AdminIntegration>(res);
+}
+
+/** Say how write access is asked for on one connection; null follows the vendor's
+ * default. The setting as the permission service then holds it. */
+export async function setIntegrationWriteAccess(id: string, write: WriteWay | null): Promise<{ id: string; write_access: WriteAccessSetting }> {
+  const res = await fetch(`/api/admin/integrations/${encodeURIComponent(id)}/write-access`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ write }),
+  });
+  return parse<{ id: string; write_access: WriteAccessSetting }>(res);
 }
 
 export async function disconnectAdminIntegration(id: string): Promise<{ id: string; secret: string; gateway: string }> {
@@ -2862,9 +2885,17 @@ export type AccessAccount = {
    * `read_access` instead. Present when the permission service has levels
    * and the block fits the vendor. */
   read?: AccessRead;
-  /** The write permissions still asked for by name, one row each. A vendor
-   * whose write is asked for one change at a time has none. */
+  /** How write access is asked for on this connection: `choice` (its whole
+   * write permissions are rows of `write`) or `assistant` (one change at a
+   * time, through an assistant). Absent on an older server. */
+  write_by?: WriteWay;
+  /** The whole write permissions asked for by name here, one row each. None
+   * on a connection whose write is asked for through an assistant. */
   write?: AccessRow[];
+  /** This connection as one choice of three, where its whole offer is one
+   * read and one write permission (a connected MCP server). Null anywhere
+   * else, where the Read switch and the write rows say it. */
+  read_write?: ReadWriteChoice | null;
   /** The write access held here for exactly what it is for, and the requests
    * for more that wait for a reviewer. Absent on an older server. */
   approved_changes?: ApprovedChange[];
@@ -2878,6 +2909,25 @@ export type AccessAccount = {
   /** What a change can reach on this connection in this room, at a vendor
    * that takes changes; null or absent anywhere else. */
   change_reach?: ChangeReach | null;
+};
+
+/** One connection as no access, read only, or read and write (api `bab.py`
+ * `read_write`). `held` is where the agent stands; `other` is anything those
+ * three do not say (the write permission without read access). `waiting` is
+ * what a request that waits would bring it to. */
+export type ReadWriteChoice = {
+  held: "none" | "read" | "read_write" | "other" | string;
+  waiting: "read" | "read_write" | null;
+  /** The write permission's row: its name, its words, where it stands. */
+  write: AccessRow;
+  /** What read only would request now, by name. */
+  asks_read: string[];
+  /** Each request that waits for either: what Take back withdraws. */
+  requests: { id: number; requested_by: string | null }[];
+  requested_by: string | null;
+  requested_at: string | null;
+  /** Whether this person may take those back. */
+  can_take_back?: boolean;
 };
 
 /** One connection's read access, on or off. `on`: the agent holds the

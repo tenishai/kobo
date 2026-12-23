@@ -11,7 +11,9 @@
 // Write is asked for: a vendor that still offers write permissions lists
 // them apart from the switch (`POST /api/agents/{name}/access/requests`), and
 // a vendor whose write is asked for one change at a time lists what is
-// approved and what waits, with nothing to tick.
+// approved and what waits, with nothing to tick. Which of the two is the
+// connection's own setting (`write_by`), and a connection whose whole offer
+// is one read and one write permission is one choice of three (`read_write`).
 //
 // GitHub stops at the agent's repository set first: its switch waits for a
 // saved set, and the press targets the set (the child integration), never
@@ -23,7 +25,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import PermissionsPanel from "./PermissionsPanel.svelte";
 import { whenDate } from "../lib/time";
 import {
-  AWS, DATADOG, FILES_WRITE, GCP, GITHUB, GWORKSPACE, MCP_SERVER, answer, grant, readAccess, scopedGrant, scopedRequest, standing, writeRow,
+  AWS, DATADOG, FILES_WRITE, GCP, GITHUB, GWORKSPACE, MCP_SERVER, answer, grant, readAccess, readWrite, scopedGrant, scopedRequest, standing, writeRow,
   type AccessAnswer,
 } from "../test-utils/accessFixtures";
 import { renderWithClient } from "../test-utils/render";
@@ -324,6 +326,7 @@ describe("Write access is asked for", () => {
     // A waiting change the room does not say this person may take back offers nothing.
     expect(section.queryByRole("button", { name: "Take back" })).toBeNull();
     expect(section.getByRole("link", { name: "Connect your assistant" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
+    expect(section.getByText(/Write access here is requested through an assistant connected to this room, one change at a time\./)).not.toBeNull();
     // What a change opens is the service's own list, behind a click.
     expect(section.getAllByText("What it opens")).toHaveLength(2);
     expect(section.getByText("PUT sheets/spreadsheets/1Budget/values/{text}")).not.toBeNull();
@@ -391,6 +394,98 @@ describe("Write access is asked for", () => {
     await open(/Google Workspace/);
     await fireEvent.click(within(screen.getByRole("region", { name: "Approved changes" })).getAllByRole("button", { name: "Revoke now" })[1]);
     await vi.waitFor(() => expect(calls).toEqual([{ method: "DELETE", path: "/api/agents/ledger/access/grants/22", body: {} }]));
+  });
+});
+
+describe("Write is chosen on the tab or asked for through an assistant, as the connection says", () => {
+  it("lists a vendor's write permissions again where its connection says so, and says a narrower change is still there", async () => {
+    // The connection's write is chosen here: the whole write permission is a row to tick,
+    // the changes it holds stay listed, and one line says a change is the narrower way.
+    const held = { grants: [grant(20, "gworkspace", "gworkspace_files_read"), scopedGrant(21)], pending: [] };
+    const workspace = standing(GWORKSPACE, { read: readAccess("on"), write: [writeRow(GWORKSPACE, FILES_WRITE)], ...held });
+    workspace.accounts[0].write_by = "choice";
+    const { calls } = room({ vendors: [workspace], ...held });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Google Workspace/);
+
+    const write = within(screen.getByRole("region", { name: "Write permissions" }));
+    await fireEvent.click(write.getByRole("checkbox", { name: "Change shared files" }));
+    await fireEvent.click(write.getByRole("button", { name: "Request Change shared files" }));
+    await vi.waitFor(() => expect(calls).toEqual([{
+      method: "POST", path: "/api/agents/ledger/access/requests",
+      body: { integration: "gworkspace", permissions: [FILES_WRITE], note: null },
+    }]));
+    const changes = within(screen.getByRole("region", { name: "Approved changes" }));
+    expect(changes.getByText("Change cells of Totals!A1:D50 in Budget 2027")).not.toBeNull();
+    expect(changes.getByText(/A narrower change can be requested through an assistant connected to this room\./)).not.toBeNull();
+    expect(changes.queryByText(/Write access here is requested through an assistant/)).toBeNull();
+  });
+
+  const SERVER_READ = "Call the tools the server marks as read-only";
+  const server = (choice: Parameters<typeof readWrite>[2], read = readAccess("off", { asks: ["mcp_tools_read"], covers: SERVER_READ })) =>
+    standing(MCP_SERVER, { read, choice });
+  const option = (name: string) => screen.getByRole("radio", { name: new RegExp(`^${name}`) }) as HTMLInputElement;
+
+  it("draws a connected MCP server as No access, Read only, Read and write, and files one request for what is picked", async () => {
+    const { calls } = room({ vendors: [server({})] }, {
+      on: (call, state) => {
+        if (call.path.endsWith("/withdraw")) state.vendors = [server({})];
+        else if (call.method === "POST") state.vendors = [server({ waiting: "read_write", status: "pending", requests: [{ id: 41, requested_by: "owner@example.com" }], can_take_back: true })];
+        return { body: { id: 41, status: call.path.endsWith("/withdraw") ? "withdrawn" : "pending" } };
+      },
+    });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Order Desk/);
+
+    // Three options and no switch, each with what it gives in the catalogue's words.
+    expect(screen.getByRole("button", { name: /Order Desk/ }).textContent).toContain("No access");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
+    expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).checked)).toEqual([true, false, false]);
+    expect(screen.getByText(SERVER_READ)).not.toBeNull();
+    expect(screen.getByText("Call every tool the server offers, the ones that change things included")).not.toBeNull();
+
+    // Read and write is one request for both permissions, on the connection.
+    await fireEvent.click(option("Read and write"));
+    await vi.waitFor(() => expect(calls).toEqual([{
+      method: "POST", path: "/api/agents/ledger/access/requests",
+      body: { integration: "order-desk", permissions: ["mcp_tools_read", "mcp_tools_write"], note: null },
+    }]));
+    // It waits: what is held is still marked, the option asked for says so, and nothing more is asked.
+    await screen.findByText("Waiting for review");
+    expect(option("No access").checked).toBe(true);
+    expect(option("Read only").disabled).toBe(true);
+    expect(option("Read and write").disabled).toBe(true);
+    expect(screen.getByRole("button", { name: /Order Desk/ }).textContent).toContain("1 waiting for review");
+    expect(screen.getByText(/Asked by owner@example\.com/)).not.toBeNull();
+
+    // Take back is one call, and the choice is open again.
+    await fireEvent.click(screen.getByRole("button", { name: "Take back" }));
+    await vi.waitFor(() => expect(calls[1]).toEqual({ method: "POST", path: "/api/agents/ledger/access/requests/41/withdraw", body: {} }));
+    await vi.waitFor(() => expect(screen.queryByText("Waiting for review")).toBeNull());
+    expect(option("Read only").disabled).toBe(false);
+
+    // Read only is the Read switch's own request.
+    await fireEvent.click(option("Read only"));
+    await vi.waitFor(() => expect(calls[2]).toEqual({ method: "PUT", path: READ, body: { connection: "order-desk" } }));
+  });
+
+  it("goes down with no review: Read only revokes the write permission, No access takes back both", async () => {
+    const both = () => server({ held: "read_write", status: "granted", grant_id: 9, expires_at: "2027-01-20T10:00:00Z" }, readAccess("on", { covers: SERVER_READ }));
+    const { calls } = room({ vendors: [both()], grants: [grant(8, "order-desk", "mcp_tools_read"), grant(9, "order-desk", "mcp_tools_write", { tier: "mutate" })] });
+    renderWithClient(PermissionsPanel, { agentName: "ledger" });
+    await open(/Order Desk/);
+
+    expect(screen.getByRole("button", { name: /Order Desk/ }).textContent).toContain("Read and write");
+    expect(option("Read and write").checked).toBe(true);
+    expect(screen.getByText(`Write access ends ${whenDate("2027-01-20T10:00:00Z")}.`)).not.toBeNull();
+    await fireEvent.click(option("Read only"));
+    await vi.waitFor(() => expect(calls).toEqual([{ method: "DELETE", path: "/api/agents/ledger/access/grants/9", body: {} }]));
+    await fireEvent.click(option("No access"));
+    await vi.waitFor(() => expect(calls.slice(1)).toEqual([
+      { method: "DELETE", path: READ, body: { connection: "order-desk" } },
+      { method: "DELETE", path: "/api/agents/ledger/access/grants/9", body: {} },
+    ]));
   });
 });
 

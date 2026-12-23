@@ -13,7 +13,7 @@
 // first two itself (`readAccess`, `writeRow`, `standing`), and the
 // read-tier permissions the switch does not stand for (`other`): they are
 // the room's to work out, and nothing here derives them a second time.
-import type { AccessAccount, AccessGrant, AccessPermission, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange, ReadAccess } from "../lib/api";
+import type { AccessAccount, AccessGrant, AccessPermission, AccessRequest, AccessRow, AccessVendor, ApprovedChange, PendingChange, ReadAccess, ReadWriteChoice } from "../lib/api";
 
 function account(id: string, name: string, ceiling: string[], more: Partial<AccessAccount> = {}): AccessAccount {
   return { id, name, connected: true, ceiling, organization: null, account_id: null, repositories: [], has_repo_set: false, ...more };
@@ -305,12 +305,33 @@ export function writeRow(vendor: AccessVendor, name: string, status: AccessRow["
   return { name, label: p.label ?? null, description: p.description ?? null, tier: p.tier, status, grant_id: null, expires_at: null, included_in: null, ...more };
 }
 
+/** A connection as one choice of three (api `bab.py` `read_write`), for a
+ * vendor whose whole offer is one read and one write permission: where the
+ * agent stands, what waits, and the write permission's row (`status`,
+ * `grant_id` and `expires_at` are that row's). Nothing held and nothing
+ * waiting unless a test says otherwise. */
+export function readWrite(
+  vendor: AccessVendor, read: ReadAccess,
+  more: Partial<Pick<ReadWriteChoice, "held" | "waiting" | "requests" | "can_take_back">> & Partial<Pick<AccessRow, "status" | "grant_id" | "expires_at">> = {},
+): ReadWriteChoice {
+  const write = vendor.groups.flatMap((g) => g.permissions).find((p) => p.tier !== "read" && !p.shape) as AccessPermission;
+  const waits = more.waiting ?? null;
+  return {
+    held: more.held ?? "none", waiting: waits,
+    write: writeRow(vendor, write.name, more.status ?? "available", { grant_id: more.grant_id ?? null, expires_at: more.expires_at ?? null }),
+    asks_read: [...read.asks], requests: more.requests ?? [],
+    requested_by: waits ? "owner@example.com" : null, requested_at: waits ? "2026-12-02T10:00:00Z" : null,
+    can_take_back: more.can_take_back ?? false,
+  };
+}
+
 /** A vendor as the room sends it: on every connected account its read
  * access, its write rows and the changes it carries. `read` and `write` are
- * for every account unless given by account id. */
+ * for every account unless given by account id. `choice` says the
+ * connection is one choice of three (`readWrite`), with its write row. */
 export function standing(
   vendor: AccessVendor,
-  where: { read?: ReadAccess | Record<string, ReadAccess>; write?: AccessRow[]; other?: AccessRow[]; grants?: AccessGrant[]; pending?: AccessRequest[] } = {},
+  where: { read?: ReadAccess | Record<string, ReadAccess>; write?: AccessRow[]; other?: AccessRow[]; grants?: AccessGrant[]; pending?: AccessRequest[]; choice?: Parameters<typeof readWrite>[2] } = {},
 ): AccessVendor {
   const readOf = (id: string): ReadAccess => {
     const read = where.read;
@@ -319,8 +340,14 @@ export function standing(
   };
   return {
     ...vendor,
-    accounts: vendor.accounts.map((acct) => (acct.connected
-      ? { ...acct, read_access: readOf(acct.id), write: where.write ?? [], other: where.other ?? [], ...scopedChanges(vendor, acct, where.grants ?? [], where.pending ?? []) }
-      : acct)),
+    accounts: vendor.accounts.map((acct) => {
+      if (!acct.connected) return acct;
+      const level = where.choice ? readWrite(vendor, readOf(acct.id), where.choice) : null;
+      return {
+        ...acct, read_access: readOf(acct.id), write: level ? [level.write] : (where.write ?? []), other: where.other ?? [],
+        ...(level ? { write_by: "choice" as const, read_write: level } : {}),
+        ...scopedChanges(vendor, acct, where.grants ?? [], where.pending ?? []),
+      };
+    }),
   };
 }
