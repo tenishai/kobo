@@ -542,6 +542,39 @@ def test_destroy_forget_takes_what_the_agent_held_out_of_the_permission_service(
     session.close()
 
 
+def test_destroy_forget_takes_the_agents_reach_at_the_tool_gateway(session_factory, config):
+    """A destroyed agent's own grant at the tool gateway goes with it: the passes
+    that keep a grant in step look only at agents that still exist, and an agent
+    made later under the same name must not start with the old one's reach. A
+    gateway that cannot be asked is named in the step's note, and the agent is
+    forgotten all the same."""
+    from kobo_api.gateway_lane import ISSUER
+
+    class Gateway:
+        def __init__(self, fails=False):
+            self.fails, self.revoked = fails, []
+
+        def revoke(self, issuer, persona):
+            if self.fails:
+                raise RuntimeError("the gateway did not answer")
+            self.revoked.append((issuer, persona))
+
+    session, agent = _make_ctx_agent(session_factory)
+    name = agent.name
+    ctx = _ctx(session, agent, config)
+    ctx.clients.liminal_admin = Gateway()
+    assert _destroy_forget(ctx) == "forgotten"
+    assert ctx.clients.liminal_admin.revoked == [(ISSUER, name)]
+    session.close()
+
+    session, agent = _make_ctx_agent(session_factory)
+    ctx = _ctx(session, agent, config)
+    ctx.clients.liminal_admin = Gateway(fails=True)
+    detail = _destroy_forget(ctx)
+    assert detail.startswith("forgotten; still to catch up: ") and "tool gateway" in detail
+    session.close()
+
+
 def test_destroy_forget_deletes_invites_in_both_directions(session_factory, config):
     """Destroy's forget step owns row deletion; colleague invites naming the
     departing agent are rows it used to leave behind. All three surviving
