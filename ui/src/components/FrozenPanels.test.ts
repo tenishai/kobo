@@ -57,10 +57,10 @@ const CASES: Array<[string, unknown, Record<string, unknown>, Reveal?]> = [
     async () => {
       // The vendors come from the access route as closed rows (issue #382);
       // the row's own button is a disclosure that still opens when frozen,
-      // and the read access held inside puts its switch on screen, which
+      // and the read access held inside puts its two options on screen: Off
       // would take it back on a press.
       await fireEvent.click(await screen.findByRole("button", { name: /Datadog/ }));
-      expect(await screen.findByRole("switch", { name: "Read access on datadog" })).not.toBeNull();
+      expect(await screen.findByRole("group", { name: "Read-only access on datadog" })).not.toBeNull();
     },
   ],
   ["AgentToAgentPanel", AgentToAgentPanel, { agentName: "warden", frozen: true }],

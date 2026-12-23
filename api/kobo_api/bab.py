@@ -1083,7 +1083,8 @@ def _other_reads(vendor: dict) -> list[dict]:
 
 def other_rows(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> list[dict]:
     """One row per read-tier permission the Read switch does not stand for (`_other_reads`),
-    asked for one by one like a write permission: the Access tab's Other permissions."""
+    asked for one by one, by name. The Access tab lists none to tick (an assistant asks,
+    `kobo_request_access`) and shows what the agent holds or waits for of them."""
     held, waiting = _standing(account, grants, pending)
     return [_row(account, held, waiting, p) for p in _other_reads(vendor)]
 
