@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.135] - 2026-12-23
+
 ### Changed
 
 - **An agent's Access tab reads at a glance.** An opened vendor led with a long paragraph
