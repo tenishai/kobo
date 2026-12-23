@@ -127,7 +127,7 @@ class BabClient(Protocol):
     def put_integration(self, integration: str, vendor: str, spec: dict, ceiling: list[str], actor: str,
                         parent: str | None = None, credential: dict[str, str] | None = None) -> dict: ...
     def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str, *,
-                  tools: object = KEEP) -> dict: ...
+                  tools: object = KEEP, write: object = KEEP) -> dict: ...
     def tool_cards(self, actor: str) -> list[dict]: ...
     def last_call(self, agent: str, actor: str) -> dict | None: ...
     def delete_integration(self, integration: str, actor: str) -> dict: ...
@@ -476,7 +476,7 @@ class HttpxBabClient:
         return self._call("PUT", f"/integrations/{integration}", actor, json=body, what=f"connecting {integration}")
 
     def put_rules(self, integration: str, tool_rules: dict | None, sign: dict | None, actor: str, *,
-                  tools: object = KEEP) -> dict:
+                  tools: object = KEEP, write: object = KEEP) -> dict:
         """Replace the two keys of a connection's spec the service decides and
         signs a carried call by: `tool_rules` (which permissions open which
         tools) and `sign` (what it puts in front of an agent's words); None
@@ -490,10 +490,19 @@ class HttpxBabClient:
         Given, it replaces the list the service keeps; None removes it; left
         out (`KEEP`), the key is not sent and the list stays, which is also
         how a service from before it took the list here is called. The answer
-        of a service that takes it carries `tools`, the list as kept."""
+        of a service that takes it carries `tools`, the list as kept.
+
+        `write` is how write access is asked for on the connection: `choice`
+        or `assistant` replaces what the connection says, None clears it back
+        to its vendor's default, and left out (`KEEP`) the key is not sent
+        and the connection stays as it is. The two rules are replaced by
+        every call, so a caller that sets `write` alone sends the two as the
+        listing answered them."""
         body: dict = {"tool_rules": tool_rules, "sign": sign}
         if tools is not KEEP:
             body["tools"] = tools
+        if write is not KEEP:
+            body["write"] = write
         return self._call("PUT", f"/integrations/{integration}/rules", actor, json=body,
                           what=f"the rules of {integration}")
 
@@ -765,16 +774,53 @@ def several_connections(integrations: list[dict]) -> set[str]:
     return {i for ids in held.values() if len(ids) > 1 for i in ids}
 
 
+# ---- how write access is asked for, one connection at a time ----------------
+# `choice`: the vendor's whole write permissions are listed on the agent's Access tab and
+# asked for by name. `assistant`: write is asked for one change at a time, through an
+# assistant, and a whole write permission is refused there. The permission service says
+# which for each connection (`write` on a row of `GET /integrations`, and `write_set`: what
+# the connection says for itself, null when it follows its vendor), and takes a change of
+# it on the rules route (`put_rules`). A service from before that says nothing.
+WRITE_CHOICE, WRITE_ASSISTANT = "choice", "assistant"
+WRITE_WAYS = (WRITE_CHOICE, WRITE_ASSISTANT)
+# The vendors whose write is asked for through an assistant unless a connection says
+# otherwise: the permission service's own defaults, kept here only to mark the default
+# on a connection that says otherwise. One that follows its vendor names it itself.
+ASSISTANT_BY_DEFAULT = frozenset({"aws", "gcp", "azure"})
+
+
+def said_way(row: dict | None, under: dict | None = None) -> str | None:
+    """How write is asked for on a connection as the permission service says it (`write` on
+    the listing's row), or None from a service that does not say. `under` is the service
+    connection an agent's own repository set sits under: the setting is the connection's,
+    so it answers first, and the set's own row only where the connection says nothing."""
+    for held in (under, row):
+        way = (held or {}).get("write")
+        if way in WRITE_WAYS:
+            return way
+    return None
+
+
+def default_way(row: dict) -> str:
+    """The vendor's default for a connection: what the row says when it follows its vendor
+    (`write_set` null), else the service's stated defaults (`ASSISTANT_BY_DEFAULT`)."""
+    if row.get("write_set") is None and row.get("write") in WRITE_WAYS:
+        return row["write"]
+    return WRITE_ASSISTANT if row.get("vendor") in ASSISTANT_BY_DEFAULT else WRITE_CHOICE
+
+
 def _add_account(accounts: list[dict], iid: str, name: str, row: dict | None, org: str | None,
                  account_id: str | None = None, *, repositories: list[str] | None = None,
-                 has_repo_set: bool = False, every: bool = False) -> None:
+                 has_repo_set: bool = False, every: bool = False, under: dict | None = None) -> None:
+    """`under` is the service connection an agent's own set sits under, which answers for
+    how write is asked for on the set (`said_way`)."""
     if any(a["id"] == iid for a in accounts):
         return
     accounts.append({"id": iid, "name": name, "connected": row is not None,
                      "ceiling": sorted(row.get("ceiling") or []) if row else [],
                      "organization": org, "account_id": account_id or (row or {}).get("account_id"),
                      "repositories": sorted(repositories or []), "has_repo_set": has_repo_set,
-                     "all_repositories": every})
+                     "all_repositories": every, "write_by": said_way(row, under)})
 
 
 def child_id(connection: str, agent: str) -> str:
@@ -884,7 +930,8 @@ def picker(bab: BabClient, actor: str, agent: str | None = None, *, lanes: Lanes
                 child = connected.get(child_id(iid, agent)) if agent else None
                 if child is not None and child.get("parent") == iid:
                     _add_account(accounts, child["integration"], row.get("name") or iid, child, None,
-                                 repositories=child_repositories(child), has_repo_set=True, every=child_every(child))
+                                 repositories=child_repositories(child), has_repo_set=True, every=child_every(child),
+                                 under=row)
                 else:
                     _add_account(accounts, iid, row.get("name") or iid, row, None)
             if not accounts:
@@ -971,16 +1018,45 @@ def _row(account: dict, held: dict[str, dict], waiting: set[str], p: dict, throu
             "expires_at": grant.get("expires_at") if grant else None, "included_in": through, **more}
 
 
+def _whole_write(p: dict) -> bool:
+    """A permission above the read tier that is held whole: not a write shape (asked for
+    with a scope) and not a level."""
+    return p.get("tier") != READ_TIER and not p.get("shape") and p.get("level") not in (LEVEL_ALL, LEVEL_AREA)
+
+
+def write_way(vendor: dict, account: dict) -> str:
+    """How write access is asked for on one connection: `WRITE_CHOICE` or `WRITE_ASSISTANT`.
+    The permission service says it for each connection (`write_by` on the account, from the
+    listing). One from before it did says nothing, and the answer is read off its catalogue
+    as the room always read it: `assistant` where the vendor has a write shape and no whole
+    write permission left on offer (each is `hidden`), `choice` anywhere else."""
+    said = account.get("write_by")
+    if said in WRITE_WAYS:
+        return said
+    every = [p for g in vendor.get("groups", []) for p in g.get("permissions", [])]
+    shapes = any(p.get("shape") and not p.get("hidden") for p in every)
+    ticked = any(_whole_write(p) and not p.get("hidden") for p in every)
+    return WRITE_ASSISTANT if shapes and not ticked else WRITE_CHOICE
+
+
+def _withheld(p: dict, way: str) -> bool:
+    """Whether a whole write permission is not on offer on a connection: the catalogue marks
+    it `hidden` (a service from before the setting), or write is asked for through an
+    assistant there."""
+    return bool(p.get("hidden")) or way == WRITE_ASSISTANT
+
+
 def write_rows(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> list[dict]:
-    """One row per write permission a connection's vendor still offers to tick: every
-    permission above the read tier that is neither `hidden` (no longer offered: its vendor
-    takes scoped changes in its place) nor a write shape (asked for with a scope). The same
-    rows `connection_access` answers as `write`, for a vendor its two blocks do not fit too."""
+    """One row per whole write permission offered on a connection: every permission above
+    the read tier that is not a write shape (asked for with a scope), where write is chosen
+    on the Access tab (`write_way`) and the catalogue does not mark it `hidden`. None on a
+    connection whose write is asked for through an assistant. The same rows
+    `connection_access` answers as `write`, for a vendor its two blocks do not fit too."""
+    way = write_way(vendor, account)
     held, waiting = _standing(account, grants, pending)
     return [_row(account, held, waiting, p)
             for g in vendor.get("groups", []) for p in g.get("permissions", [])
-            if not p.get("hidden") and not p.get("shape") and p.get("tier") != READ_TIER
-            and p.get("level") not in (LEVEL_ALL, LEVEL_AREA)]
+            if _whole_write(p) and not _withheld(p, way)]
 
 
 def _other_reads(vendor: dict) -> list[dict]:
@@ -1149,7 +1225,8 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
     `read.other` are read rows outside that choice: a read permission no level covers, or
     every read row of a vendor with no `all` level. `read.individual` are the permissions no
     longer offered (`hidden`) that the agent still holds. `write` is one row per mutate or
-    destroy permission; no level ever includes one. A write shape (`shape: true` in the
+    destroy permission offered on this connection (`write_rows`: none where write is asked
+    for through an assistant); no level ever includes one. A write shape (`shape: true` in the
     catalogue) is in neither block: it is asked for with a scope and is never a row to tick.
 
     Every row carries `name`, `label`, `description`, `tier`, `status` (one of the `STATUS_*`
@@ -1170,7 +1247,6 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
     areas = [p for p in shown if p.get("level") == LEVEL_AREA]
     plain = [p for p in shown if p.get("level") not in (LEVEL_ALL, LEVEL_AREA)]
     reads = [p for p in plain if p.get("tier") == READ_TIER]
-    writes = [p for p in plain if p.get("tier") != READ_TIER]
     covered = set((full or {}).get("covers") or [])
     if full is None:
         if len(areas) + len(reads) > 1:
@@ -1213,7 +1289,7 @@ def connection_access(vendor: dict, account: dict, grants: list[dict], pending: 
         "read": {"state": state, "all": row(full) if full is not None else None,
                  "areas": [row(p, covered_by_all=by_all(p)) for p in choices], "areas_kind": kind,
                  "other": [row(p) for p in other], "individual": individual},
-        "write": [row(p) for p in writes],
+        "write": write_rows(vendor, account, grants, pending),
     }
 
 
@@ -1221,6 +1297,7 @@ SCOPED_KIND = "scoped"
 """A request, and a grant, for a write shape with the scope it is for."""
 NO_END = "no end date"
 BEFORE_SCOPED = "Approved before scoped changes"
+HELD_WHOLE = "Approved as a whole permission"
 
 
 def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: list[dict]) -> dict:
@@ -1231,13 +1308,16 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
     what it opens, `approved_by` and `approved_at` who approved it and when, `term` how long
     it lasts in the service's words with `days` and `expires_at` beside it, `flags` what its
     reviewer was shown as wider than suggested, and `grant_id` what Revoke takes. A grant of a
-    permission that changes things and is no longer offered (`hidden`, above the read tier)
-    is listed too, as `legacy`: it was approved whole before changes were scoped, it is
-    never widened, and it runs to its own end. A pending change is a scoped request that
+    whole write permission that is not on offer on this connection (`_withheld`: the catalogue
+    marks it `hidden`, or write is asked for through an assistant here) is listed too, as
+    `legacy`: it was approved whole, it is never widened, and it runs to its own end. On a
+    connection where write is chosen on the Access tab such a grant is a row of `write`
+    instead. A pending change is a scoped request that
     waits for a reviewer. `custom` on either says the change is one no described option
     covers, as the service marks its own row (false from a service that does not).
     Nothing here grants anything."""
     here = account["id"]
+    way = write_way(vendor, account)
     by_name = {p["name"]: p for g in vendor.get("groups", []) for p in g.get("permissions", [])}
     approved, waiting = [], []
     for g in grants:
@@ -1252,10 +1332,11 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
                 "days": g.get("days"), "expires_at": g.get("expires_at"), "flags": list(g.get("flags") or []),
                 "requested_by": g.get("requested_by"), "reason": g.get("reason"), "request_id": g.get("request_id"),
                 "legacy": False, "custom": bool(g.get("custom"))})
-        elif row.get("hidden") and row.get("tier") != READ_TIER:
+        elif row and _whole_write(row) and _withheld(row, way):
             ends = g.get("expires_at")
             approved.append({
-                "grant_id": g.get("id"), "said": f"{BEFORE_SCOPED}: {named}", "shape": None,
+                "grant_id": g.get("id"), "said": f"{BEFORE_SCOPED if row.get('hidden') else HELD_WHOLE}: {named}",
+                "shape": None,
                 "permission": g.get("permission"), "approved_by": g.get("granted_by"),
                 "approved_at": g.get("created_at"), "term": f"until {ends}" if ends else NO_END, "days": None,
                 "expires_at": ends, "flags": [], "requested_by": None, "reason": None,
@@ -1272,14 +1353,68 @@ def scoped_changes(vendor: dict, account: dict, grants: list[dict], pending: lis
     return {"approved_changes": approved, "pending_changes": waiting}
 
 
+LEVEL_NONE, LEVEL_READ, LEVEL_READ_WRITE, LEVEL_OTHER = "none", "read", "read_write", "other"
+
+
+def read_write(vendor: dict, account: dict, pending: list[dict], switch: dict, writes: list[dict],
+               others: list[dict]) -> dict | None:
+    """One connection as one choice of three (no access, read only, read and write), for a
+    connection whose whole offer is exactly one read permission and one write permission: a
+    connected MCP server (its read tools, or every tool). None anywhere else, where the
+    Read switch and the list of write permissions say it: a vendor with more to offer, a
+    connection whose write is asked for through an assistant, one whose ceiling carries no
+    write permission or no read access, and a write permission no tool uses.
+
+    `switch` is the connection's `read_switch`, `writes` its `write_rows` and `others` its
+    `other_rows`. `held` is where the agent stands: `none`, `read`, `read_write`, or `other`
+    for anything those three do not say (the write permission without read access). `waiting`
+    is what a request that waits would bring it to (`read` or `read_write`), or None. `write`
+    is the write permission's row, `asks_read` what read only would request now, and
+    `requests` each request that waits for either (`id`, `requested_by`), which is what
+    taking it back withdraws. Nothing here grants or asks: read only files what the switch
+    files, and read and write that with the write permission beside it."""
+    offered = [p for g in vendor.get("groups", []) for p in g.get("permissions", [])
+               if p.get("tier") == READ_TIER and not p.get("hidden") and not p.get("shape")]
+    if len(offered) != 1 or len(writes) != 1 or others or write_way(vendor, account) != WRITE_CHOICE:
+        return None
+    write = writes[0]
+    if write["status"] not in (STATUS_GRANTED, STATUS_PENDING, STATUS_AVAILABLE):
+        return None
+    if switch["state"] == SWITCH_OFF and not switch["asks"]:
+        return None
+    reads, changes = switch["state"] == SWITCH_ON, write["status"] == STATUS_GRANTED
+    if reads:
+        held = LEVEL_READ_WRITE if changes else LEVEL_READ
+    else:
+        held = LEVEL_NONE if not changes and switch["state"] in (SWITCH_OFF, SWITCH_WAITING) else LEVEL_OTHER
+    waiting = None
+    if write["status"] == STATUS_PENDING or (switch["waiting"] and changes):
+        waiting = LEVEL_READ_WRITE
+    elif switch["waiting"]:
+        waiting = LEVEL_READ
+    here = account["id"]
+    ids = {r.get("id") for r in switch.get("requests") or []} | {
+        r.get("id") for r in pending
+        if r.get("integration") == here and r.get("kind") not in ("repositories", SCOPED_KIND)
+        and write["name"] in (r.get("permissions") or [])}
+    asked = [r for r in pending if r.get("id") in ids]
+    first = min(asked, key=lambda r: str(r.get("created_at") or ""), default=None)
+    return {"held": held, "waiting": waiting, "write": write, "asks_read": list(switch["asks"]),
+            "requests": [{"id": r.get("id"), "requested_by": r.get("requested_by")} for r in asked],
+            "requested_by": first.get("requested_by") if first else None,
+            "requested_at": first.get("created_at") if first else None}
+
+
 def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[dict], *, known: bool) -> list[dict]:
-    """`vendors` with, on every connected account: its read access as one switch
-    (`read_switch`: `read_access`, always), the read-tier permissions the switch does not
-    stand for (`other_rows`: `other`, always), the write permissions still offered to tick
-    (`write_rows`: `write`, always), the changes it carries (`scoped_changes`:
-    `approved_changes` and `pending_changes`, always) and `read` (`connection_access`) for
-    every vendor that block fits, when the permission service knows levels (`known`, from
-    `levels_known` over the picker's whole answer)."""
+    """`vendors` with, on every connected account: how write is asked for there (`write_way`:
+    `write_by`, always), its read access as one switch (`read_switch`: `read_access`, always),
+    the read-tier permissions the switch does not stand for (`other_rows`: `other`, always),
+    the whole write permissions offered to tick (`write_rows`: `write`, always; none where
+    write is asked for through an assistant), the connection as one choice of three where its
+    whole offer is one read and one write permission (`read_write`, else null), the changes
+    it carries (`scoped_changes`: `approved_changes` and `pending_changes`, always) and
+    `read` (`connection_access`) for every vendor that block fits, when the permission
+    service knows levels (`known`, from `levels_known` over the picker's whole answer)."""
     out = []
     for v in vendors:
         accounts = []
@@ -1288,23 +1423,55 @@ def with_access_blocks(vendors: list[dict], grants: list[dict], pending: list[di
                 accounts.append(a)
                 continue
             blocks = connection_access(v, a, grants, pending) if known else None
-            accounts.append({**a, "read_access": read_switch(v, a, grants, pending),
-                             "other": other_rows(v, a, grants, pending),
-                             "write": write_rows(v, a, grants, pending), **(blocks or {}),
+            switch, writes, others = (read_switch(v, a, grants, pending), write_rows(v, a, grants, pending),
+                                      other_rows(v, a, grants, pending))
+            accounts.append({**a, "write_by": write_way(v, a), "read_access": switch, "other": others,
+                             "write": writes, **(blocks or {}),
+                             "read_write": read_write(v, a, pending, switch, writes, others),
                              **scoped_changes(v, a, grants, pending)})
         out.append({**v, "accounts": accounts})
     return out
 
 
-def write_shapes(bab: BabClient, integration: str, actor: str) -> dict[str, dict]:
-    """The write shapes of the vendor `integration` is a connection of, by name, each as its
-    catalogue row. Empty when the connection is not there, its vendor has none, or the
-    service predates them."""
-    vendor = next((i.get("vendor") for i in bab.integrations(actor) if i.get("integration") == integration), None)
-    if not vendor:
-        return {}
-    tree = bab.catalogue(vendor, actor)
-    return {p["name"]: p for g in tree.get("groups", []) for p in g.get("permissions", []) if p.get("shape")}
+def write_asked(bab: BabClient, integration: str, actor: str) -> tuple[str | None, dict[str, dict]]:
+    """For a request by name on `integration`: how the permission service says write is asked
+    for there (`said_way`: None from a service that does not say; an agent's own repository
+    set goes by its connection), and every permission of its vendor above the read tier,
+    by name, each as its catalogue row. `(None, {})` when the connection is not there."""
+    rows = {i.get("integration"): i for i in bab.integrations(actor)}
+    row = rows.get(integration)
+    if row is None or not row.get("vendor"):
+        return None, {}
+    tree = bab.catalogue(row["vendor"], actor)
+    # A set under a service connection goes by its connection; an account under an
+    # organization says it for itself.
+    parent = rows.get(row.get("parent"))
+    return said_way(row, parent if parent and parent.get("kind") != "org" else None), {
+        p["name"]: p for g in tree.get("groups", []) for p in g.get("permissions", []) if p.get("tier") != READ_TIER}
+
+
+def takes_changes(bab: BabClient, vendor: str, actor: str) -> bool:
+    """Whether the permission service offers a change on a vendor that is asked for with a
+    scope: its catalogue carries a write shape. A catalogue that cannot be read is no."""
+    try:
+        tree = bab.catalogue(vendor, actor)
+    except ClientError:
+        return False
+    return any(p.get("shape") for g in tree.get("groups", []) for p in g.get("permissions", []))
+
+
+def chooses_write(bab: BabClient, vendor: str, actor: str) -> bool:
+    """Whether there is anything to choose about how write is asked for at a vendor: its
+    catalogue carries both a change that is asked for with a scope and a whole write
+    permission. With no such change write is always asked for on the Access tab, and with
+    no whole write permission the tab would have none to list. A catalogue that cannot be
+    read is no."""
+    try:
+        tree = bab.catalogue(vendor, actor)
+    except ClientError:
+        return False
+    every = [p for g in tree.get("groups", []) for p in g.get("permissions", [])]
+    return any(p.get("shape") for p in every) and any(_whole_write(p) for p in every)
 
 
 def flag_words(flags: list[dict] | None) -> list[str]:
@@ -1654,6 +1821,7 @@ __all__ = [
     "child_every",
     "child_id",
     "child_repositories",
+    "chooses_write",
     "ensure_agent_integrations",
     "last_failures",
     "picker",
@@ -1661,8 +1829,11 @@ __all__ = [
     "read_permissions",
     "remove_agent",
     "remove_agent_integration",
+    "said_way",
     "scoped_changes",
     "since_days",
+    "takes_changes",
     "topology_agent",
-    "write_shapes",
+    "write_asked",
+    "write_way",
 ]

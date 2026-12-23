@@ -2267,9 +2267,11 @@ def register(offers: Registry, app: Any) -> None:
         connection, one with `level` `area` is one part of it, and each
         stands for the read permissions in its `covers`. Ask for the level
         rather than the permissions under it. A write permission is never
-        part of a level and is named by itself. Do not name a permission
-        marked `hidden`: it is no longer offered. One marked `shape` is
-        refused here: it is asked for with `kobo_list_write_options`, then
+        part of a level and is named by itself, where the account's
+        `write_by` is `choice`. Do not name a permission marked `hidden`:
+        it is no longer offered. One marked `shape`, and any write
+        permission where `write_by` is `assistant`, is refused here: it is
+        asked for with `kobo_list_write_options`, then
         `kobo_request_write_access`.
 
         Nothing is granted by asking. The request waits for a reviewer in

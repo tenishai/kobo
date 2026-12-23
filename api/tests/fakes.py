@@ -2794,7 +2794,19 @@ class FakeBab:
     the answer and on a shape asked for on the agent's own set) unless `shapes_know_agent`
     is False. A scoped row whose shape is marked `custom` says so itself. The listing
     answers each row's `tools` and `put_rules` takes them (`tools_puts` records each
-    list sent) unless `lists_tools` is False."""
+    list sent) unless `lists_tools` is False.
+
+    How write is asked for, one connection at a time (the release after 0.4.55): a test
+    sets `knows_write` True to be that service. The listing then answers each row's `write`
+    (`choice` or `assistant`, the value in force) and `write_set` (what the connection says
+    for itself, null when it follows its vendor): `assistant` by default for AWS, Google
+    Cloud and Azure, `choice` for every other vendor, and always `choice` for a vendor with
+    no shape in `shape_book`. An agent's own set under a service connection goes by that
+    connection. `put_rules(..., write=)` replaces it (`write_puts` records each), None
+    clears it and left out keeps it; a save of the connection keeps only what its spec
+    says (`spec.write`). `shapes` answers `write`, and `request` refuses a whole write
+    permission on a connection whose write is asked for through an assistant. Off, the
+    default, none of this is there and a `write` sent is ignored."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2809,6 +2821,9 @@ class FakeBab:
         self.withdraw_route = True
         self.shapes_know_agent = True
         self.lists_tools = True
+        # The release after 0.4.55: each connection says how write is asked for.
+        self.knows_write = False
+        self.write_puts: list[tuple[str, object]] = []             # (integration, write) for each one sent
         self.withdrawals: list[tuple[int, str | None, str]] = []   # (request, reason, actor)
         self.tools_puts: list[tuple[str, object]] = []             # (integration, tools) for each list sent
         self.agents_removed: list[tuple[str, str]] = []
@@ -2937,6 +2952,17 @@ class FakeBab:
                  "account": {"aws": "account", "gcp": "project", "azure": "subscription"}.get(v), "permissions": {}}
                 for v in self._catalogue]
 
+    def _write(self, row) -> tuple[str, str | None]:
+        """`(write, write_set)` for a row: the value in force, and what the connection says
+        for itself. A set under a service connection goes by that connection."""
+        parent = next((i for i in self._integrations if i["integration"] == row.get("parent")), None)
+        if parent is not None and parent.get("kind") != "org":
+            return self._write(parent)
+        said = (row.get("spec") or {}).get("write")
+        if not any(b["vendor"] == row["vendor"] for b in self.shape_book.values()):
+            return "choice", said
+        return said or ("assistant" if row["vendor"] in ("aws", "gcp", "azure") else "choice"), said
+
     def integrations(self, actor):
         self._guard()
         # Listed the way the service lists them (0.4.12): a child's repository
@@ -2945,7 +2971,8 @@ class FakeBab:
                  **({"credential_kept": i["integration"] in self.credentials} if i["vendor"] in self.keeps else {}),
                  **({"tool_rules": (i.get("spec") or {}).get("tool_rules"), "sign": (i.get("spec") or {}).get("sign")}
                     if self.lists_rules else {}),
-                 **({"tools": (i.get("spec") or {}).get("tools")} if self.lists_rules and self.lists_tools else {})}
+                 **({"tools": (i.get("spec") or {}).get("tools")} if self.lists_rules and self.lists_tools else {}),
+                 **(dict(zip(("write", "write_set"), self._write(i), strict=True)) if self.knows_write else {})}
                 for i in self._integrations]
 
     def catalogue(self, vendor, actor):
@@ -3000,7 +3027,8 @@ class FakeBab:
                         **({"ask_on": own} if elsewhere and asked_for else {})})
         return {"integration": integration, "vendor": row["vendor"], "shapes": out,
                 "why_not": None if found else f"{row['vendor']} has no change that can be asked for this way yet",
-                **({"ask_on": own if elsewhere and found else None} if asked_for else {})}
+                **({"ask_on": own if elsewhere and found else None} if asked_for else {}),
+                **({"write": self._write(row)[0]} if self.knows_write else {})}
 
     def _refuse(self, what: str, said: str, status: int = 422):
         raise ServiceRefused(f"the permission service refused {what}: {said}", status=status, said=said)
@@ -3180,6 +3208,12 @@ class FakeBab:
         if row is not None and (row.get("spec") or {}).get("all_repositories") and any(
                 self._tier(p) != "read" for p in permissions):
             raise ClientError("the permission service refused the request: every repository is for Read alone")
+        if self.knows_write and row is not None and self._write(row)[0] == "assistant":
+            above = next((p for p in permissions if self._tier(p) != "read"), None)
+            if above is not None:
+                self._refuse(f"a request for {agent}", (
+                    f"{above} is not granted whole on {integration}: write access there is asked for one change "
+                    "at a time, with a scope"))
         rid = len(self._requests) + 1
         tiers: dict[str, int] = {}
         for p in permissions:
@@ -3645,13 +3679,22 @@ class FakeBab:
         provider = "bedrock" if region or any(m.get("via") for m in models) else "vertex_ai"
         return {"integration": integration, "provider": provider, "models": models, "fetched_at": "2026-11-02T12:00:00Z"}
 
-    def put_rules(self, integration, tool_rules, sign, actor, *, tools=KEEP):
+    def put_rules(self, integration, tool_rules, sign, actor, *, tools=KEEP, write=KEEP):
         self._guard()
         row = next((i for i in self._integrations if i["integration"] == integration), None)
         if row is None:
             raise ClientError(f"the permission service refused the rules of {integration}: no integration {integration!r}")
+        if write is not KEEP and self.knows_write and write not in (None, "choice", "assistant"):
+            self._refuse(f"the rules of {integration}", "write is choice or assistant")
         self.rules_puts.append((integration, tool_rules, sign, actor))
         spec = {k: v for k, v in (row.get("spec") or {}).items() if k not in ("tool_rules", "sign")}
+        # How write is asked for: replaced when given, cleared for None, kept when the key
+        # was not sent. A service from before it ignores the key.
+        if write is not KEEP and self.knows_write:
+            self.write_puts.append((integration, write))
+            spec.pop("write", None)
+            if write is not None:
+                spec["write"] = write
         for key, value in (("tool_rules", tool_rules), ("sign", sign)):
             if value is not None:
                 spec[key] = value
