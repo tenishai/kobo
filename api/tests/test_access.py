@@ -10366,9 +10366,11 @@ def test_write_access_is_listed_on_the_tab_or_asked_through_an_assistant_as_each
     and are requested by name. `assistant`: none is listed, a request for one is refused in a
     sentence that names the write options and never reaches the service, and one granted earlier
     reads as an approved line that can still be revoked. A room admin changes it, on the rules
-    route with the connection's two rules sent back as listed; null follows the vendor's default.
-    There is nothing to choose at a vendor with no change to ask for, nor in front of a
-    permission service that does not say: that room goes by the catalogue, as before."""
+    route with the connection's two rules sent back as listed; null follows what the connection
+    sits under: its organization, else its vendor. An organization has the setting, and the
+    accounts under it follow it unless they say otherwise. There is nothing to choose at a vendor
+    with no change to ask for, nor in front of a permission service that does not say: that room
+    goes by the catalogue, as before."""
     from kobo_api.models import AuditLog
 
     c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
@@ -10439,13 +10441,32 @@ def test_write_access_is_listed_on_the_tab_or_asked_through_an_assistant_as_each
         rows = s.query(AuditLog).filter_by(action="integration.write_access").order_by(AuditLog.id).all()
     assert [(r.summary, r.actor) for r in rows] == [
         ("Set write access on Google Workspace to be asked for through an assistant, one change at a time", "ops@example.com"),
-        ("Set write access on Google Workspace to be asked for on the agent's Access tab (the vendor's default)",
+        ("Put write access on Google Workspace back to its default: asked for on the agent's Access tab",
          "ops@example.com")]
+
+    # A cloud goes through an assistant by default. Its organization has the setting, one for
+    # every account under it, and an account that says otherwise is marked against the organization.
+    import copy
+    bab.shape_book["aws_ecs_change"] = {**copy.deepcopy(bab.shape_book[SHEET_WRITE]), "vendor": "aws", "shape": "aws_ecs_change"}
+    bab._catalogue["aws"]["groups"].append({"name": "Changes", "permissions": [
+        {"name": "aws_ecs_change", "tier": "mutate", "label": "Change an ECS service", "shape": True}]})
+    bab.put_integration("example-aws", "aws", {"hub_role_arn": "arn:aws:iam::111111111111:role/hub", "name": "example-aws"}, [],
+                        "ops@example.com")
+    bab.put_integration("example-audit", "aws", {"role_arn": "arn:aws:iam::222222222222:role/spoke", "name": "example-audit"},
+                        ["aws_inventory_read", "aws_ecs_update_service"], "ops@example.com", parent="example-aws")
+    way = lambda where, to: c.put(f"/api/admin/integrations/{where}/write-access", headers=ops, json={"write": to}).json()["write_access"]
+    assert listed()["example-aws"] == {"by": "assistant", "set": None, "default": "assistant"}
+    assert way("example-aws", "choice") == {"by": "choice", "set": "choice", "default": "assistant"}
+    cloud = c.get("/api/agents/ledger/access", headers=owner).json()
+    (audit_account,) = [a for v in cloud["vendors"] if v["id"] == "aws" for a in v["accounts"] if a["id"] == "example-audit"]
+    assert (audit_account["write_by"], [r["name"] for r in audit_account["write"]]) == ("choice", ["aws_ecs_update_service"])
+    assert way("example-audit", "assistant") == {"by": "assistant", "set": "assistant", "default": "choice"}
+    assert way("example-audit", None) == {"by": "choice", "set": None, "default": "choice"}
 
     # A permission service that does not say: no setting to show or save, and the room goes by
     # the catalogue as it did, where the whole write permission is marked as no longer offered.
     bab.knows_write, bab._catalogue["gworkspace"] = False, hidden
-    assert listed() == {"gworkspace": None, "datadog": None}
+    assert set(listed().values()) == {None}
     older = setting(ops, "assistant")
     assert older.status_code == 409 and "newer version" in older.json()["error"]
     assert (account()["write_by"], account()["write"]) == ("assistant", [])
@@ -10505,43 +10526,6 @@ def test_a_connected_mcp_server_is_one_choice_of_no_access_read_only_or_read_and
     bab.put_integration("tickets", "mcp", {"name": "Tickets"}, ["mcp_tools_read", "mcp_tools_call"], "ops@example.com")
     assert server()["read_write"] is None and server()["read_access"]["state"] == "on"
     assert [(r["name"], r["status"]) for r in server()["write"]] == [("mcp_tools_write", "not_permitted")]
-
-
-def test_a_connections_write_setting_outlasts_a_save_of_the_connection(session__admin_store):
-    """Gate (integrity): the room's row keeps how write is asked for where a room admin set it,
-    through a save of the connection that says nothing of it. The permission service's copy is
-    replaced by such a save, so the pass that keeps a connection's rules current sends the
-    choice again, once, beside the rules as they stand."""
-    from kobo_api import admin_integrations
-    session = session__admin_store
-    spec = {"auth": "google_workspace"}
-    row = admin_store.put_integration(session, vendor="gworkspace", name="Google Workspace", base_access="write",
-                                      credential_ref=None, spec=spec, actor="ops@example.com", integration_id="gworkspace")
-    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail="live")
-    session.commit()
-    ceiling = ["gworkspace_files_read", "gworkspace_files_write", SHEET_WRITE]
-    bab = FakeBab(integrations=[{"integration": "gworkspace", "vendor": "gworkspace", "name": "Google Workspace",
-                                 "ceiling": ceiling, "spec": {"name": "Google Workspace"}}])
-    bab._catalogue["gworkspace"] = _offered_whole(GWORKSPACE_SCOPED_CATALOGUE)
-    bab.knows_write = True
-    clients = SimpleNamespace(liminal_admin=None, bab=bab)
-
-    assert admin_integrations.set_write_way(session, clients, integration_id="gworkspace", write="assistant",
-                                            actor="ops@example.com")["set"] == "assistant"
-    assert session.get(type(row), "gworkspace").spec["write_by"] == "assistant"
-
-    # The connection is saved again, here and at the service, with nothing said of the setting.
-    admin_store.put_integration(session, vendor="gworkspace", name="Google Workspace", base_access="write",
-                                credential_ref=None, spec=spec, actor="ops@example.com", integration_id="gworkspace")
-    admin_store.set_integration_state(session, row.id, state=admin_store.STATE_APPLIED, detail="live")
-    bab.put_integration("gworkspace", "gworkspace", {"name": "Google Workspace"}, ceiling, "ops@example.com")
-    assert session.get(type(row), "gworkspace").spec["write_by"] == "assistant"
-    assert bab.integrations("x")[0]["write_set"] is None
-
-    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 1
-    assert bab.write_puts == [("gworkspace", "assistant"), ("gworkspace", "assistant")]
-    assert (bab.integrations("x")[0]["write"], bab.integrations("x")[0]["write_set"]) == ("assistant", "assistant")
-    assert admin_integrations.reconcile_targets(session, clients)["rules"] == 0 and len(bab.write_puts) == 2
 
 
 def test_a_custom_change_is_marked_from_its_option_to_its_review(tmp_path, fake_storage):

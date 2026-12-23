@@ -44,14 +44,16 @@ catalogue marks as no longer offered.
   two radio buttons, **On the agent's Access tab** and **Through an assistant, one change
   at a time**, with the vendor's default marked, and the row says which is in force. It
   is there only where the vendor offers both a write permission to list and a change to
-  ask for through an assistant. Picking the vendor's default puts the connection back
-  to following its vendor.
+  ask for through an assistant. Picking the default puts the connection back to
+  following it. A cloud's organization has the setting too: every account, project or
+  subscription under it follows it unless that one says otherwise, so a whole
+  organization is set in one place.
   - `PUT /api/admin/integrations/{id}/write-access` takes `write`: `choice`,
     `assistant`, or null for the vendor's default. A room admin may. One audit row,
     `integration.write_access`. `GET /api/admin/integrations` carries `write_access`
     (`by`, `set`, `default`) on a connection that has the setting.
-  - The room keeps the choice on its own row as well, and sends it again within five
-    minutes if a later save of the connection drops it at the permission service.
+  - The permission service is the one holder of the setting, and keeps it through a
+    later save of the connection. The room keeps no copy.
 - `GET /api/agents/{name}/access`, and `kobo_get_agent_access` with it, carries on every
   connected account `write_by` (`choice` or `assistant`) and `read_write` (the choice of
   three: `held`, `waiting`, the write permission's row, the requests that wait and

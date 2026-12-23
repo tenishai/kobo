@@ -2799,14 +2799,16 @@ class FakeBab:
     How write is asked for, one connection at a time (the release after 0.4.55): a test
     sets `knows_write` True to be that service. The listing then answers each row's `write`
     (`choice` or `assistant`, the value in force) and `write_set` (what the connection says
-    for itself, null when it follows its vendor): `assistant` by default for AWS, Google
-    Cloud and Azure, `choice` for every other vendor, and always `choice` for a vendor with
-    no shape in `shape_book`. An agent's own set under a service connection goes by that
-    connection. `put_rules(..., write=)` replaces it (`write_puts` records each), None
-    clears it and left out keeps it; a save of the connection keeps only what its spec
-    says (`spec.write`). `shapes` answers `write`, and `request` refuses a whole write
-    permission on a connection whose write is asked for through an assistant. Off, the
-    default, none of this is there and a `write` sent is ignored."""
+    for itself, null when it follows): its own word, else that of the row it hangs under
+    (an account under its organization, an agent's set under its connection), else its
+    vendor's default, which is `assistant` for AWS, Google Cloud and Azure and `choice`
+    for every other vendor; always `choice` for a vendor with no shape in `shape_book`.
+    The vendor's default is `write` on a row of `vendors` and on the catalogue's answer.
+    `put_rules(..., write=)` replaces a row's word (`write_puts` records each), None
+    clears it and left out keeps it; a save of the connection takes `spec.write` and
+    keeps the word when its spec leaves it out. `shapes` answers `write`, and `request`
+    refuses a whole write permission on a connection whose write is asked for through an
+    assistant. Off, the default, none of this is there and a `write` sent is ignored."""
 
     def __init__(self, *, integrations=None, catalogue=None, healthy=True, error=None):
         # Google Workspace: the pattern of the agents' own Google addresses ("" = none set).
@@ -2949,19 +2951,23 @@ class FakeBab:
         return [{"vendor": v, "kind": "cloud" if v in ("aws", "gcp", "azure") else "service",
                  "label": {"aws": "AWS", "gcp": "Google Cloud", "datadog": "Datadog", "github": "GitHub", "agents": "Other agents",
                            "mcp": "MCP server", "amplitude": "Amplitude"}.get(v, v),
-                 "account": {"aws": "account", "gcp": "project", "azure": "subscription"}.get(v), "permissions": {}}
+                 "account": {"aws": "account", "gcp": "project", "azure": "subscription"}.get(v), "permissions": {},
+                 **({"write": self._vendor_write(v)} if self.knows_write else {})}
                 for v in self._catalogue]
 
+    def _vendor_write(self, vendor) -> str:
+        """A vendor's default: `choice` wherever it has no shape, whatever else is said."""
+        scoped = any(b["vendor"] == vendor for b in self.shape_book.values())
+        return "assistant" if scoped and vendor in ("aws", "gcp", "azure") else "choice"
+
     def _write(self, row) -> tuple[str, str | None]:
-        """`(write, write_set)` for a row: the value in force, and what the connection says
-        for itself. A set under a service connection goes by that connection."""
+        """`(write, write_set)` for a row: the value in force (its own word, else that of
+        the row it hangs under, else its vendor's default), and its own word."""
         parent = next((i for i in self._integrations if i["integration"] == row.get("parent")), None)
-        if parent is not None and parent.get("kind") != "org":
-            return self._write(parent)
         said = (row.get("spec") or {}).get("write")
         if not any(b["vendor"] == row["vendor"] for b in self.shape_book.values()):
             return "choice", said
-        return said or ("assistant" if row["vendor"] in ("aws", "gcp", "azure") else "choice"), said
+        return said or ((parent or {}).get("spec") or {}).get("write") or self._vendor_write(row["vendor"]), said
 
     def integrations(self, actor):
         self._guard()
@@ -2979,7 +2985,7 @@ class FakeBab:
         self._guard()
         if vendor not in self._catalogue:
             raise ClientError(f"the permission service refused the {vendor} catalogue: the catalogue has no permissions for {vendor!r}")
-        return dict(self._catalogue[vendor])
+        return {**self._catalogue[vendor], **({"write": self._vendor_write(vendor)} if self.knows_write else {})}
 
     def put_topology(self, agents, actor):
         self._guard()
@@ -3572,6 +3578,10 @@ class FakeBab:
                          reason="the set was saved again before this was decided")
         if credential is not None:
             self.credentials[integration] = dict(credential)
+        # How write is asked for is kept through a save that leaves it out; null clears it.
+        if self.knows_write:
+            kept = ((existing or {}).get("spec") or {}).get("write") if "write" not in spec else None
+            spec = {k: v for k, v in spec.items() if k != "write" or v is not None} | ({"write": kept} if kept else {})
         self._integrations = [i for i in self._integrations if i["integration"] != integration]
         self._integrations.append({"integration": integration, "vendor": vendor, "ceiling": list(ceiling), "kind": kind,
                                    "parent": parent, "name": spec.get("name") or integration, "account_id": spec.get("account_id"),

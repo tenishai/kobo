@@ -784,28 +784,36 @@ def several_connections(integrations: list[dict]) -> set[str]:
 WRITE_CHOICE, WRITE_ASSISTANT = "choice", "assistant"
 WRITE_WAYS = (WRITE_CHOICE, WRITE_ASSISTANT)
 # The vendors whose write is asked for through an assistant unless a connection says
-# otherwise: the permission service's own defaults, kept here only to mark the default
-# on a connection that says otherwise. One that follows its vendor names it itself.
+# otherwise: the permission service's own defaults, read here only to mark the default
+# on a connection that says otherwise, in front of a service whose catalogue does not
+# name its vendor's (`default_way`).
 ASSISTANT_BY_DEFAULT = frozenset({"aws", "gcp", "azure"})
 
 
 def said_way(row: dict | None, under: dict | None = None) -> str | None:
     """How write is asked for on a connection as the permission service says it (`write` on
-    the listing's row), or None from a service that does not say. `under` is the service
-    connection an agent's own repository set sits under: the setting is the connection's,
-    so it answers first, and the set's own row only where the connection says nothing."""
-    for held in (under, row):
+    the listing's row, the value in force there: the row's own word, else that of the row
+    it hangs under, else its vendor's default), or None from a service that does not say.
+    `under` is the connection an agent's own repository set sits under, which answers
+    only for a set whose own row says nothing."""
+    for held in (row, under):
         way = (held or {}).get("write")
         if way in WRITE_WAYS:
             return way
     return None
 
 
-def default_way(row: dict) -> str:
-    """The vendor's default for a connection: what the row says when it follows its vendor
-    (`write_set` null), else the service's stated defaults (`ASSISTANT_BY_DEFAULT`)."""
+def default_way(row: dict, parent: dict | None = None, vendor_default: str | None = None) -> str:
+    """What a connection goes by when it says nothing of its own: what its row answers
+    while it follows (`write_set` null); else what the row it hangs under answers (an
+    account under its organization); else its vendor's default as the catalogue names it
+    (`vendor_default`), or the service's stated defaults where the catalogue does not."""
     if row.get("write_set") is None and row.get("write") in WRITE_WAYS:
         return row["write"]
+    if (parent or {}).get("write") in WRITE_WAYS:
+        return parent["write"]
+    if vendor_default in WRITE_WAYS:
+        return vendor_default
     return WRITE_ASSISTANT if row.get("vendor") in ASSISTANT_BY_DEFAULT else WRITE_CHOICE
 
 
@@ -813,7 +821,7 @@ def _add_account(accounts: list[dict], iid: str, name: str, row: dict | None, or
                  account_id: str | None = None, *, repositories: list[str] | None = None,
                  has_repo_set: bool = False, every: bool = False, under: dict | None = None) -> None:
     """`under` is the service connection an agent's own set sits under, which answers for
-    how write is asked for on the set (`said_way`)."""
+    how write is asked for on a set whose own row does not say (`said_way`)."""
     if any(a["id"] == iid for a in accounts):
         return
     accounts.append({"id": iid, "name": name, "connected": row is not None,
@@ -1460,18 +1468,21 @@ def takes_changes(bab: BabClient, vendor: str, actor: str) -> bool:
     return any(p.get("shape") for g in tree.get("groups", []) for p in g.get("permissions", []))
 
 
-def chooses_write(bab: BabClient, vendor: str, actor: str) -> bool:
-    """Whether there is anything to choose about how write is asked for at a vendor: its
-    catalogue carries both a change that is asked for with a scope and a whole write
-    permission. With no such change write is always asked for on the Access tab, and with
-    no whole write permission the tab would have none to list. A catalogue that cannot be
-    read is no."""
+def chooses_write(bab: BabClient, vendor: str, actor: str) -> tuple[bool, str | None]:
+    """Whether there is anything to choose about how write is asked for at a vendor, and
+    the vendor's default as its catalogue names it (`write`, None from a service that
+    does not). There is something to choose where the catalogue carries both a change
+    that is asked for with a scope and a whole write permission: with no such change
+    write is always asked for on the Access tab, and with no whole write permission the
+    tab would have none to list. A catalogue that cannot be read is no."""
     try:
         tree = bab.catalogue(vendor, actor)
     except ClientError:
-        return False
+        return False, None
     every = [p for g in tree.get("groups", []) for p in g.get("permissions", [])]
-    return any(p.get("shape") for p in every) and any(_whole_write(p) for p in every)
+    said = tree.get("write")
+    return (any(p.get("shape") for p in every) and any(_whole_write(p) for p in every),
+            said if said in WRITE_WAYS else None)
 
 
 def flag_words(flags: list[dict] | None) -> list[str]:

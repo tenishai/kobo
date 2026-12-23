@@ -187,8 +187,10 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
             after = after or {}
             way = {"choice": "on the agent's Access tab", "assistant": "through an assistant, one change at a time"}.get(
                 str(after.get("write")), str(after.get("write")))
-            follows = "" if after.get("write_set") else " (the vendor's default)"
-            return f"Set write access on {after.get('name') or object_id} to be asked for {way}{follows}"
+            name = after.get("name") or object_id
+            if after.get("write_set"):
+                return f"Set write access on {name} to be asked for {way}"
+            return f"Put write access on {name} back to its default: asked for {way}"
     if object_type == "room_service":
         label = _SERVICE_LABELS.get(object_id, object_id)
         if action == "room_service.set":
@@ -392,13 +394,6 @@ def list_integrations(session: Session) -> list[AdminIntegration]:
     return session.query(AdminIntegration).order_by(AdminIntegration.name).all()
 
 
-# How write access is asked for on a connection, where a room admin set it
-# (`kobo_api.admin_integrations.set_write_way`): `choice` or `assistant` under
-# this key of the row's spec, and no key for a connection that follows its
-# vendor. A setting of the connection, not a fact of how it was connected, so
-# a save of the connection that says nothing of it keeps it.
-WRITE_BY = "write_by"
-
 
 def put_integration(
     session: Session, *, vendor: str, name: str, base_access: str, spec: dict[str, Any],
@@ -424,9 +419,8 @@ def put_integration(
         session.add(row)
         action = "integration.connect"
     else:
-        kept = {WRITE_BY: row.spec[WRITE_BY]} if WRITE_BY in (row.spec or {}) and WRITE_BY not in spec else {}
         row.vendor, row.name, row.base_access = vendor, name, base_access
-        row.spec, row.spec_version = {**spec, **kept}, INTEGRATION_SPEC_VERSION
+        row.spec, row.spec_version = dict(spec), INTEGRATION_SPEC_VERSION
         if credential_ref is not None:
             row.credential_ref = credential_ref
         row.state, row.state_detail, row.updated_at = STATE_PENDING, None, now

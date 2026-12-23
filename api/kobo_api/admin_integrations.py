@@ -2108,12 +2108,6 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
     So the service holds the signature before it holds a rule that opens a
     signed tool, and both before `reconcile_targets` opens the target.
 
-    Last, how write access is asked for on a connection where a room admin
-    set it (`set_write_way`, `WRITE_BY` on the row): a choice the service's
-    listing no longer answers (`write_set`) is sent again on the same route,
-    beside the two rules as they stand, so a save of the connection never
-    drops it for longer than a pass. Only for a service that says `write`.
-
     A vendor whose permissions cannot be read this pass is left for the next:
     the rules are worked out from them. A pass that cannot read the service's
     listing changes nothing, the record included, and a connection that is
@@ -2200,23 +2194,6 @@ def _reconcile_rules(session: Session, clients: Clients | None, counts: dict[str
             marked += _mark_tools_sent(row)
     if marked:
         session.commit()
-    # How write access is asked for, where a room admin set it (`set_write_way`): a save
-    # of the connection replaces what the service holds for it, so a choice the service
-    # no longer lists is sent again, beside the two rules as they now stand. A connection
-    # that follows its vendor, and a service that does not say, are left alone.
-    for row in rows:
-        held, wanted = listed.get(row.id), (row.spec or {}).get(WRITE_BY)
-        if (held is None or wanted not in bab_mod.WRITE_WAYS or held.get("write") not in bab_mod.WRITE_WAYS
-                or held.get("write_set") == wanted or TOOL_RULES not in held or SIGN not in held or row.id in refused):
-            continue
-        try:
-            bab.put_rules(row.id, held[TOOL_RULES], held[SIGN], actor, write=wanted)
-        except ClientError as exc:
-            counts["failed"] += 1
-            log.warning("the permission service refused how write is asked for on connection %s: %s", row.id, exc)
-            continue
-        counts["rules"] += 1
-        log.info("how write access is asked for on connection %s was sent to the permission service again", row.id)
 
 
 def _kept_tool_names(kept: Any) -> dict[str, list[str]] | None:
@@ -3323,58 +3300,55 @@ def gcp_takes_changes(bab, actor: str) -> bool:
 
 
 # ---- how write access is asked for on a connection ---------------------------
-# A setting of each connection, held by the permission service: on the agent's Access tab
-# (`choice`: the vendor's whole write permissions are listed there) or through an
-# assistant, one change at a time (`assistant`). Each vendor has a default, and a
-# connection may say otherwise. There is something to choose only where the vendor has
-# both a change to ask for through an assistant and a whole write permission to list on
-# the tab (`bab.chooses_write`).
-WRITE_BY = admin_store.WRITE_BY
+# A setting of each connection, held by the permission service and nowhere else: on the
+# agent's Access tab (`choice`: the vendor's whole write permissions are listed there) or
+# through an assistant, one change at a time (`assistant`). A connection goes by its own
+# word, else by the organization it sits under, else by its vendor's default. There is
+# something to choose only where the vendor has both a change to ask for through an
+# assistant and a whole write permission to list on the tab (`bab.chooses_write`). The
+# service keeps the setting through a save of the connection that says nothing of it.
 WRITE_NEEDS_NEWER = ("this room's permission service does not take this setting yet: it needs a newer version, which "
                      "a room admin updates")
-
-
-def _write_setting(row: dict) -> dict[str, Any]:
-    """One connection's setting as the Integrations page reads it, from its row in the
-    permission service's listing: `by` (how write is asked for now), `set` (what the
-    connection says for itself, null when it follows its vendor) and `default` (the
-    vendor's)."""
-    return {"by": row.get("write"), "set": row.get("write_set"), "default": bab_mod.default_way(row)}
 
 
 def write_settings(bab, held: list[dict], actor: str, *, only: str | None = None) -> dict[str, dict[str, Any]]:
     """`{connection id: its write setting}` for every connection that has something to
     choose, from the permission service's whole listing (`held`): the service says how
-    write is asked for there (`write` on its row), the row is not an organization nor an
-    agent's own set under a service connection, and its vendor has both ways to offer
-    (`bab.chooses_write`). `only` answers for one connection. Empty in front of a service
-    that does not say."""
-    offers: dict[str, bool] = {}
+    write is asked for there (`write` on its row), the row is not an agent's own set under
+    a service connection, and its vendor has both ways to offer (`bab.chooses_write`).
+    Each is `by` (how write is asked for now), `set` (the connection's own word, null
+    when it follows) and `default` (what it follows: its organization, else its vendor;
+    `bab.default_way`). An organization has the setting too: the accounts under it follow
+    it unless they say otherwise. `only` answers for one connection. Empty in front of a
+    service that does not say."""
+    offers: dict[str, tuple[bool, str | None]] = {}
     out: dict[str, dict[str, Any]] = {}
-    kinds = {str(row.get("integration")): row.get("kind") for row in held}
+    rows = {str(row.get("integration")): row for row in held}
     for row in held:
         vendor = str(row.get("vendor") or "")
         if only is not None and row.get("integration") != only:
             continue
-        if row.get("write") not in bab_mod.WRITE_WAYS or row.get("kind") == "org" or (
-                row.get("parent") and kinds.get(str(row["parent"])) != "org") or vendor == bab_mod.AGENTS_VENDOR:
+        parent = rows.get(str(row["parent"])) if row.get("parent") else None
+        if row.get("write") not in bab_mod.WRITE_WAYS or vendor == bab_mod.AGENTS_VENDOR or (
+                row.get("parent") and (parent or {}).get("kind") != "org"):
             continue
         if vendor not in offers:
             offers[vendor] = bab_mod.chooses_write(bab, vendor, actor)
-        if offers[vendor]:
-            out[str(row["integration"])] = _write_setting(row)
+        both, vendor_default = offers[vendor]
+        if both:
+            out[str(row["integration"])] = {"by": row.get("write"), "set": row.get("write_set"),
+                                            "default": bab_mod.default_way(row, parent, vendor_default)}
     return out
 
 
 def set_write_way(session: Session, clients: Clients | None, *, integration_id: str, write: str | None, actor: str,
                   request: Any = None) -> dict[str, Any]:
     """Say how write access is asked for on one connection: `choice`, `assistant`, or None
-    to follow its vendor's default. The permission service is told on its rules route,
-    with the two rules it lists for the connection sent back as they are, so nothing else
-    of the connection moves and nothing an agent holds changes. The room's row, when it
-    has one, keeps the choice (`WRITE_BY`), so the pass that keeps a connection's rules
-    current puts it back if a later save of the connection drops it. One audit row.
-    Answers the setting as the service then lists it."""
+    to follow what it sits under (its organization, else its vendor's default). The
+    permission service is told on its rules route, with the two rules it lists for the
+    connection sent back as they are, so nothing else of the connection moves and nothing
+    an agent holds changes. The service is the one holder: the room keeps no copy. One
+    audit row. Answers the setting as the service then lists it."""
     bab = _bab(clients)
     if bab is None:
         raise ConnectRefused("how write access is asked for is kept by the permission service; turn Access on first")
@@ -3390,22 +3364,17 @@ def set_write_way(session: Session, clients: Clients | None, *, integration_id: 
         raise ConnectRefused(f"the permission service holds no connection {integration_id!r}")
     if held.get("write") not in bab_mod.WRITE_WAYS or TOOL_RULES not in held or SIGN not in held:
         raise ConnectRefused(WRITE_NEEDS_NEWER)
-    if integration_id not in write_settings(bab, listing, actor, only=integration_id):
+    before = write_settings(bab, listing, actor, only=integration_id).get(integration_id)
+    if before is None:
         raise ConnectRefused(f"there is nothing to choose for {held.get('name') or integration_id}: a connection "
                              "has this setting where its vendor offers both write permissions to list on the "
                              "agent's Access tab and a change to ask for through an assistant")
-    before = _write_setting(held)
     try:
         bab.put_rules(integration_id, held[TOOL_RULES], held[SIGN], actor, write=write)
-        now = next((i for i in bab.integrations(actor) if i.get("integration") == integration_id), None) or held
+        after = write_settings(bab, bab.integrations(actor), actor, only=integration_id).get(integration_id) or before
     except ClientError as exc:
         raise ConnectRefused(f"{exc}; nothing was changed") from exc
     row = session.get(AdminIntegration, integration_id)
-    if row is not None:
-        spec = {k: v for k, v in (row.spec or {}).items() if k != WRITE_BY}
-        row.spec = {**spec, WRITE_BY: write} if write else spec
-        session.flush()
-    after = _write_setting(now)
     name = row.name if row is not None else str(held.get("name") or integration_id)
     admin_store.record(session, actor=actor, action="integration.write_access", object_type="integration",
                        object_id=integration_id, before={"name": name, "write": before["by"], "write_set": before["set"]},

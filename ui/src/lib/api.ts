@@ -1580,7 +1580,8 @@ export type AdminIntegration = {
  * change at a time. */
 export type WriteWay = "choice" | "assistant";
 /** One connection's setting: how write is asked for now (`by`), what the connection says
- * for itself (`set`, null when it follows its vendor) and the vendor's default. */
+ * for itself (`set`, null when it follows) and what it follows (`default`: its
+ * organization's, else its vendor's). */
 export type WriteAccessSetting = { by: WriteWay; set: WriteWay | null; default: WriteWay };
 
 /** One model of a Self-hosted models row (kobo#390): named by the person, with the probe's verdict. */

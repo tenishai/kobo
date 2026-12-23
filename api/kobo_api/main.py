@@ -1140,8 +1140,9 @@ class AdminGcpChangeAccount(BaseModel):
 class AdminWriteAccess(BaseModel):
     """PUT .../integrations/{id}/write-access: how write access is asked for on one
     connection. `choice` (on the agent's Access tab) or `assistant` (through an
-    assistant, one change at a time); null follows the vendor's default. The key
-    is always given: a body without it changes nothing and is refused."""
+    assistant, one change at a time); null follows what the connection sits under,
+    its organization or else its vendor. The key is always given: a body without
+    it changes nothing and is refused."""
 
     write: Literal["choice", "assistant"] | None
 
@@ -7696,9 +7697,11 @@ def create_app(
     ) -> JSONResponse:
         """How write access is asked for on one connection: `choice` (its whole
         write permissions are listed on an agent's Access tab), `assistant`
-        (one change at a time, through an assistant), or null to follow the
-        vendor's default. The permission service holds it and is told on its
-        rules route; nothing an agent holds changes. Answers the connection's
+        (one change at a time, through an assistant), or null to follow what
+        it sits under (its organization, else its vendor's default). An
+        organization takes it for every account under it that does not say
+        otherwise. The permission service holds it and is told on its rules
+        route; nothing an agent holds changes. Answers the connection's
         `write_access` as the service then says it. 409 with a sentence for a
         connection that is not there, a vendor with no change to ask for
         through an assistant, or a permission service that does not take the

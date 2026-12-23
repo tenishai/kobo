@@ -63,7 +63,8 @@
   const changeAccount = createMutation(() => (setGcpChangeAccountMutation(queryClient)));
   // How write access is asked for on a connection: on the agent's Access tab, or through
   // an assistant, one change at a time. The room sends the setting only for a connection
-  // that has something to choose (`write_access` on the row); it sits under Edit.
+  // that has something to choose (`write_access` on the row); it sits under Edit. An
+  // organization has it for every account under it, and an account may say otherwise.
   const writeAccess = createMutation(() => (setIntegrationWriteAccessMutation(queryClient)));
   const WRITE_WAYS: { value: WriteWay; label: string; help: string }[] = [
     {
@@ -107,7 +108,7 @@
         said.push(account ? `Approved changes run as ${account}.` : "No service account for changes is named.");
       }
       if (row.write_access && editWrite !== row.write_access.by) {
-        // The vendor's default is followed, never pinned: null says so.
+        // The default (the organization's, else the vendor's) is followed, never pinned: null says so.
         await writeAccess.mutateAsync({ id: row.id, write: editWrite === row.write_access.default ? null : editWrite });
         said.push(`Write access is asked for ${writeWords(editWrite)}.`);
       }
@@ -1007,7 +1008,9 @@
             </span>
           </label>
         {/each}
-        <p class="edit__note">A reviewer approves every request either way. What agents already hold stays.</p>
+        <p class="edit__note">
+          {#if editing.spec.kind === "org"}Every {childNoun(editing)} under it follows this unless it says otherwise.{" "}{/if}A reviewer approves every request either way. What agents already hold stays.
+        </p>
       </fieldset>
     {/if}
     {#if editError}<p class="page__foot fail">{editError}</p>{/if}
