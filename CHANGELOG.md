@@ -6,6 +6,15 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Moving a folder agent to a versioned runtime works in a standalone room** (issue #704).
+  The move answered 500 with `database is locked` for an agent with memory on, or getting
+  it with the move. It changed the agent's row, then asked who the agent keeps in mind;
+  that query wrote the change early and held the database while the room saved the
+  repository through a second connection. The move now asks first and changes the row
+  after.
+
 ## [0.3.135] - 2026-12-23
 
 ### Changed
