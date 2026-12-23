@@ -78,6 +78,13 @@ catalogue marks as no longer offered.
 - **The bundle schema the room checks against is daedalus 0.19.1's.** It differs from
   0.19.0's only in its version, so no agent's bundle changes.
 
+### Fixed
+
+- **A destroyed agent's reach at the tool gateway goes with it.** Destroy already withdrew
+  what the agent held in the permission service. It now also takes back the agent's own
+  grant at the tool gateway, so nothing of a destroyed agent stays listed there, and says
+  so in the step's note when the gateway could not be asked.
+
 ## [0.3.133] - 2026-12-22
 
 Needs the permission service at 0.4.55 or later for a change asked by its scope beyond
