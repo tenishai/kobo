@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.134] - 2026-12-23
+
 Needs the permission service's release after 0.4.55 for the setting that says how write
 access is asked for on a connection. In front of an older one the room behaves as 0.3.133
 does: it goes by the catalogue, shows no setting, and lists no write permission the
