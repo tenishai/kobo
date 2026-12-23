@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.136] - 2026-12-23
+
 ### Fixed
 
 - **Moving a folder agent to a versioned runtime works in a standalone room** (issue #704).
