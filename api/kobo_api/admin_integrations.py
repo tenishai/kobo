@@ -3296,13 +3296,92 @@ def gcp_takes_changes(bab, actor: str) -> bool:
     the vendor carries a write shape. A service from before it did, or one that cannot be
     read, is no: the Integrations page then asks for no service account for changes, at
     connect or on a project's row."""
+    return bab is not None and bab_mod.takes_changes(bab, "gcp", actor)
+
+
+# ---- how write access is asked for on a connection ---------------------------
+# A setting of each connection, held by the permission service and nowhere else: on the
+# agent's Access tab (`choice`: the vendor's whole write permissions are listed there) or
+# through an assistant, one change at a time (`assistant`). A connection goes by its own
+# word, else by the organization it sits under, else by its vendor's default. There is
+# something to choose only where the vendor has both a change to ask for through an
+# assistant and a whole write permission to list on the tab (`bab.chooses_write`). The
+# service keeps the setting through a save of the connection that says nothing of it.
+WRITE_NEEDS_NEWER = ("this room's permission service does not take this setting yet: it needs a newer version, which "
+                     "a room admin updates")
+
+
+def write_settings(bab, held: list[dict], actor: str, *, only: str | None = None) -> dict[str, dict[str, Any]]:
+    """`{connection id: its write setting}` for every connection that has something to
+    choose, from the permission service's whole listing (`held`): the service says how
+    write is asked for there (`write` on its row), the row is not an agent's own set under
+    a service connection, and its vendor has both ways to offer (`bab.chooses_write`).
+    Each is `by` (how write is asked for now), `set` (the connection's own word, null
+    when it follows) and `default` (what it follows: its organization, else its vendor;
+    `bab.default_way`). An organization has the setting too: the accounts under it follow
+    it unless they say otherwise. `only` answers for one connection. Empty in front of a
+    service that does not say."""
+    offers: dict[str, tuple[bool, str | None]] = {}
+    out: dict[str, dict[str, Any]] = {}
+    rows = {str(row.get("integration")): row for row in held}
+    for row in held:
+        vendor = str(row.get("vendor") or "")
+        if only is not None and row.get("integration") != only:
+            continue
+        parent = rows.get(str(row["parent"])) if row.get("parent") else None
+        if row.get("write") not in bab_mod.WRITE_WAYS or vendor == bab_mod.AGENTS_VENDOR or (
+                row.get("parent") and (parent or {}).get("kind") != "org"):
+            continue
+        if vendor not in offers:
+            offers[vendor] = bab_mod.chooses_write(bab, vendor, actor)
+        both, vendor_default = offers[vendor]
+        if both:
+            out[str(row["integration"])] = {"by": row.get("write"), "set": row.get("write_set"),
+                                            "default": bab_mod.default_way(row, parent, vendor_default)}
+    return out
+
+
+def set_write_way(session: Session, clients: Clients | None, *, integration_id: str, write: str | None, actor: str,
+                  request: Any = None) -> dict[str, Any]:
+    """Say how write access is asked for on one connection: `choice`, `assistant`, or None
+    to follow what it sits under (its organization, else its vendor's default). The
+    permission service is told on its rules route, with the two rules it lists for the
+    connection sent back as they are, so nothing else of the connection moves and nothing
+    an agent holds changes. The service is the one holder: the room keeps no copy. One
+    audit row. Answers the setting as the service then lists it."""
+    bab = _bab(clients)
     if bab is None:
-        return False
+        raise ConnectRefused("how write access is asked for is kept by the permission service; turn Access on first")
+    if write is not None and write not in bab_mod.WRITE_WAYS:
+        raise ConnectRefused("write access is asked for on the agent's Access tab (choice) or through an assistant "
+                             "(assistant)")
     try:
-        tree = bab.catalogue("gcp", actor)
-    except ClientError:
-        return False
-    return any(p.get("shape") for g in tree.get("groups", []) for p in g.get("permissions", []))
+        listing = bab.integrations(actor)
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was changed") from exc
+    held = next((i for i in listing if i.get("integration") == integration_id), None)
+    if held is None:
+        raise ConnectRefused(f"the permission service holds no connection {integration_id!r}")
+    if held.get("write") not in bab_mod.WRITE_WAYS or TOOL_RULES not in held or SIGN not in held:
+        raise ConnectRefused(WRITE_NEEDS_NEWER)
+    before = write_settings(bab, listing, actor, only=integration_id).get(integration_id)
+    if before is None:
+        raise ConnectRefused(f"there is nothing to choose for {held.get('name') or integration_id}: a connection "
+                             "has this setting where its vendor offers both write permissions to list on the "
+                             "agent's Access tab and a change to ask for through an assistant")
+    try:
+        bab.put_rules(integration_id, held[TOOL_RULES], held[SIGN], actor, write=write)
+        after = write_settings(bab, bab.integrations(actor), actor, only=integration_id).get(integration_id) or before
+    except ClientError as exc:
+        raise ConnectRefused(f"{exc}; nothing was changed") from exc
+    row = session.get(AdminIntegration, integration_id)
+    name = row.name if row is not None else str(held.get("name") or integration_id)
+    admin_store.record(session, actor=actor, action="integration.write_access", object_type="integration",
+                       object_id=integration_id, before={"name": name, "write": before["by"], "write_set": before["set"]},
+                       after={"name": name, "write": after["by"], "write_set": after["set"]},
+                       landed=admin_store.LANDED_APPLIED, landed_detail="the permission service holds it",
+                       request=request)
+    return after
 
 
 def set_gcp_change_account(session: Session, clients: Clients | None, *, integration_id: str, service_account: str,

@@ -20,17 +20,26 @@
   // does not stand for (using a project's models) is asked for by itself,
   // in a small block of its own under the switch (`other` on the account).
   //
-  // Write permissions. Only at a vendor that still offers write permissions
-  // to tick (`write` on the account is not empty): what the agent holds and
-  // what waits, in one table, and the rows to ask for more
-  // (PermissionRows). A cloud's rows are per account, picked first.
+  // Write permissions. How write is asked for is each connection's own
+  // setting (`write_by` on the account; a room admin sets it under
+  // Integrations). Where it is chosen here (`write` on the account is not
+  // empty): what the agent holds and what waits, in one table, and the rows
+  // to ask for more (PermissionRows). A cloud's rows are per account, picked
+  // first. Where it is asked for through an assistant, nothing is listed.
   //
-  // Approved changes. At a vendor whose write access is asked for one change
-  // at a time: what the agent holds that way, one line each in the
+  // One choice of three. A connection whose whole offer is one read and one
+  // write permission (a connected MCP server) is drawn as No access, Read
+  // only, Read and write (AccessChoice, `read_write` on the account), in
+  // place of the switch and a one-row list.
+  //
+  // Approved changes. At a vendor that takes a change asked for one scope at
+  // a time: what the agent holds that way, one line each in the
   // permission service's own words, with who approved it, when, how long it
   // lasts and Revoke; a request still with the reviewers reads "Waiting for
-  // review". A write permission granted whole before changes were asked for
-  // this way is listed there too, until it ends. Each line opens to say
+  // review". A write permission granted whole on a connection that no
+  // longer lists it is there too, until it ends. One line says how write is
+  // asked for: through an assistant, or, where write permissions are listed
+  // above, that a narrower change can be asked for that way. Each line opens to say
   // exactly what it opens (OpensList), and says so when this room opens
   // less than was approved (ReachLine): nothing, where the room cannot hold
   // a change to its scope yet, which the vendor says once; or all but the
@@ -44,12 +53,13 @@
   // ones already picked come first, then the best matches for what was
   // typed, the way the connect-a-repo field works.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
-  import { permissionName } from "../lib/accessLevels";
+  import { listed, permissionName } from "../lib/accessLevels";
   import { errorMessage, type AccessAccount, type AccessFailure, type AccessFlag, type AccessGrant, type AccessOpens, type AccessRequest, type AccessScope, type AccessVendor, type ApprovedChange, type GithubRepository, type PendingChange } from "../lib/api";
   import { agentAccessQuery, githubRepositoriesQuery, putGithubRepositoriesMutation, revokeAgentAccessMutation, whoamiQuery, withdrawAccessRequestMutation } from "../lib/queries";
   import { clearHashQuery, formatHash, hashQuery } from "../lib/router.svelte";
   import { serverDate, whenDate } from "../lib/time";
   import { toast } from "../lib/toast.svelte";
+  import AccessChoice from "./AccessChoice.svelte";
   import OpensList from "./OpensList.svelte";
   import PermissionRows from "./PermissionRows.svelte";
   import ReachLine from "./ReachLine.svelte";
@@ -215,14 +225,24 @@
    * scoped one is listed under Approved changes, and a repository pick sits
    * with the repositories. */
   function tablePending(v: AccessVendor): AccessRequest[] {
-    return pendingAt(v).filter((r) => r.kind !== SCOPED && r.kind !== REPOSITORIES && Object.keys(r.tiers ?? {}).some((t) => t !== READ));
+    const drawn = choiceIds(v);
+    return pendingAt(v).filter((r) => r.kind !== SCOPED && r.kind !== REPOSITORIES && !drawn.has(r.integration) && Object.keys(r.tiers ?? {}).some((t) => t !== READ));
+  }
+  /** The accounts of a vendor drawn as one choice of three (AccessChoice):
+   * their write permission is an option there, never a row of the table. */
+  function choiceAccounts(v: AccessVendor): AccessAccount[] {
+    return connectedAt(v).filter((a) => a.read_write);
+  }
+  function choiceIds(v: AccessVendor): Set<string> {
+    return new Set(choiceAccounts(v).map((a) => a.id));
   }
   /** The held rows a vendor's table draws: write permissions held whole. Read
    * permissions are the Read switch's, and what Approved changes lists is
    * never a row here. */
   function tableGrants(v: AccessVendor): AccessGrant[] {
     const elsewhere = new Set(changesAt(v).approved.map((c) => c.grant_id));
-    return grantsAt(v).filter((g) => g.tier !== READ && !elsewhere.has(g.id));
+    const drawn = choiceIds(v);
+    return grantsAt(v).filter((g) => g.tier !== READ && !elsewhere.has(g.id) && !drawn.has(g.integration));
   }
   /** The read-tier permissions of a vendor its Read switch does not stand for, by name. */
   function otherNames(v: AccessVendor): Set<string> {
@@ -258,7 +278,18 @@
   /** The accounts of a vendor that offer write permissions to tick. */
   function writeAccounts(v: AccessVendor): AccessAccount[] {
     // GitHub before a set is saved: the one account is the room's connection, never asked on.
-    return connectedAt(v).filter((a) => (a.write ?? []).length > 0 && (v.id !== GITHUB || a.has_repo_set));
+    return connectedAt(v).filter((a) => (a.write ?? []).length > 0 && !a.read_write && (v.id !== GITHUB || a.has_repo_set));
+  }
+  /** The one line under Approved changes that says how write is asked for.
+   * Where every account lists write permissions (or is one choice of
+   * three), a change is the narrower way. Where none does, it is the only
+   * way. A vendor with both names the accounts that go through an assistant. */
+  function howLine(v: AccessVendor): string {
+    const all = connectedAt(v);
+    const without = all.filter((a) => (a.write ?? []).length === 0);
+    if (without.length === 0) return "A narrower change can be requested through an assistant connected to this room.";
+    if (without.length === all.length) return "Write access here is requested through an assistant connected to this room, one change at a time.";
+    return `Write access on ${listed(without.map((a) => a.name))} is requested through an assistant connected to this room, one change at a time. A narrower change can be requested that way on any ${v.account_noun ?? "account"}.`;
   }
   /** A repository pick that waits for a reviewer, in words, for someone who
    * cannot see the repositories step. */
@@ -568,14 +599,24 @@
     if (of("waiting") > 0) return "Read access waiting for review";
     return "";
   }
+  /** A connection drawn as one choice of three, in a few words. */
+  function choiceWords(v: AccessVendor, a: AccessAccount): string {
+    const held = a.read_write?.held;
+    if (held === "read_write") return "Read and write";
+    if (held === "read") return "Read only";
+    if (held === "other") return a.read_write?.write.status === "granted" ? "Write access on" : readWords(v);
+    return "";
+  }
   /** What is held and waiting at a vendor, in one line. */
   function standingLine(v: AccessVendor): Line {
     const changes = changesAt(v);
+    const choices = choiceAccounts(v);
+    const one = choices.length === 1 && connectedAt(v).length === 1 ? choices[0] : null;
     const writes = tableGrants(v).filter((g) => g.state !== "expired").length;
     const others = otherGrants(v).filter((g) => g.state !== "expired").length;
-    const waiting = changes.pending.length + new Set([...tablePending(v), ...otherPending(v)]).size;
+    const waiting = changes.pending.length + new Set([...tablePending(v), ...otherPending(v)]).size + (one?.read_write?.requests.length ?? 0);
     const parts = [
-      readWords(v),
+      one ? choiceWords(v, one) : readWords(v),
       changes.approved.length ? count(changes.approved.length, "approved change", "approved changes") : "",
       others ? count(others, "other permission", "other permissions") : "",
       writes ? count(writes, "write permission", "write permissions") : "",
@@ -780,19 +821,24 @@
             <h4 class="block__title" id="read-{v.id}">Read access</h4>
             {#if accounts[0]?.read_access?.covers}<p class="block__lead">{accounts[0].read_access.covers}</p>{/if}
           {:else}
-            <h4 class="panel__sr" id="read-{v.id}">Read access</h4>
+            <h4 class="panel__sr" id="read-{v.id}">{accounts[0]?.read_write ? "Access" : "Read access"}</h4>
           {/if}
           <div class="reads">
             {#each accounts as a (a.id)}
-              <ReadSwitch
-                {agentName}
-                account={a}
-                label={several ? a.name : null}
-                covers={!several}
-                {canAsk}
-                canRevoke={canRevoke && !frozen}
-                {frozen}
-              />
+              {#if a.read_write}
+                <!-- One read and one write permission: no access, read only, or read and write. -->
+                <AccessChoice {agentName} account={a} {canAsk} canRevoke={canRevoke && !frozen} {frozen} />
+              {:else}
+                <ReadSwitch
+                  {agentName}
+                  account={a}
+                  label={several ? a.name : null}
+                  covers={!several}
+                  {canAsk}
+                  canRevoke={canRevoke && !frozen}
+                  {frozen}
+                />
+              {/if}
             {/each}
           </div>
           {#if v.id === GITHUB && !canAsk}
@@ -966,7 +1012,7 @@
               </ul>
             {/if}
             <p class="changes__how">
-              Write access here is requested through an assistant connected to this room, one change at a time.
+              {howLine(v)}
               <a href={formatHash({ page: "getting-started", section: ASSISTANT_SECTION })}>Connect your assistant</a>
             </p>
           </section>

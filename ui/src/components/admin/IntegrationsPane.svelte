@@ -21,6 +21,7 @@
     type AdminIntegration,
     type OrgAccountsCheck,
     type SelfHostedModel,
+    type WriteWay,
   } from "../../lib/api";
   import { toast } from "../../lib/toast.svelte";
   import {
@@ -31,6 +32,7 @@
     connectAdminIntegrationMutation,
     disconnectAdminIntegrationMutation,
     setGcpChangeAccountMutation,
+    setIntegrationWriteAccessMutation,
   } from "../../lib/queries";
   import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
@@ -59,31 +61,62 @@
   const takesChangeAccount = (i: AdminIntegration): boolean =>
     gcpChanges && i.vendor === "gcp" && i.spec.kind === "account" && !i.spec.models_only && i.spec.source !== "access";
   const changeAccount = createMutation(() => (setGcpChangeAccountMutation(queryClient)));
+  // How write access is asked for on a connection: on the agent's Access tab, or through
+  // an assistant, one change at a time. The room sends the setting only for a connection
+  // that has something to choose (`write_access` on the row); it sits under Edit. An
+  // organization has it for every account under it, and an account may say otherwise.
+  const writeAccess = createMutation(() => (setIntegrationWriteAccessMutation(queryClient)));
+  const WRITE_WAYS: { value: WriteWay; label: string; help: string }[] = [
+    {
+      value: "choice",
+      label: "On the agent's Access tab",
+      help: "Its write permissions are listed there to request. A narrower change can still be requested through an assistant.",
+    },
+    {
+      value: "assistant",
+      label: "Through an assistant, one change at a time",
+      help: "No write permission is listed. Each change is requested for exactly what it is for.",
+    },
+  ];
+  const writeWords = (way: WriteWay): string => (way === "assistant" ? "through an assistant" : "on the agent's Access tab");
+  /** The same on a row, in fewer words. */
+  const writeLine = (way: WriteWay): string => `Write access: ${way === "assistant" ? "through an assistant" : "on the Access tab"}`;
+  const hasEdit = (i: AdminIntegration): boolean => takesChangeAccount(i) || Boolean(i.write_access);
   let editing = $state<AdminIntegration | null>(null);
   let editAccount = $state("");
+  let editWrite = $state<WriteWay>("choice");
   let editError = $state<string | null>(null);
+  const saving = $derived(changeAccount.isPending || writeAccess.isPending);
   function openEdit(row: AdminIntegration): void {
     editing = row;
     editAccount = row.spec.change_service_account ?? "";
+    editWrite = row.write_access?.by ?? "choice";
     editError = null;
   }
-  function submitEdit(event: SubmitEvent): void {
+  /** Save what changed under Edit: the service account for changes, how write
+   * access is asked for, or both, each by its own route. */
+  async function submitEdit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!editing) return;
     editError = null;
+    const row = editing;
     const account = editAccount.trim();
-    changeAccount.mutate(
-      { id: editing.id, serviceAccount: account },
-      {
-        onSuccess: (row) => {
-          toast.success(`${row.name} saved`, account ? `Approved changes run as ${account}.` : "No service account for changes is named.");
-          editing = null;
-        },
-        onError: (err: unknown) => {
-          editError = errorMessage(err, "Could not save. Try again.");
-        },
-      },
-    );
+    const said: string[] = [];
+    try {
+      if (takesChangeAccount(row) && account !== (row.spec.change_service_account ?? "")) {
+        await changeAccount.mutateAsync({ id: row.id, serviceAccount: account });
+        said.push(account ? `Approved changes run as ${account}.` : "No service account for changes is named.");
+      }
+      if (row.write_access && editWrite !== row.write_access.by) {
+        // The default (the organization's, else the vendor's) is followed, never pinned: null says so.
+        await writeAccess.mutateAsync({ id: row.id, write: editWrite === row.write_access.default ? null : editWrite });
+        said.push(`Write access is asked for ${writeWords(editWrite)}.`);
+      }
+      if (said.length > 0) toast.success(`${row.name} saved`, said.join(" "));
+      editing = null;
+    } catch (err: unknown) {
+      editError = errorMessage(err, "Could not save. Try again.");
+    }
   }
   const known = $derived([...catalogFor(accessOn), ...listed]);
   const connect = createMutation(() => (connectAdminIntegrationMutation(queryClient)));
@@ -562,6 +595,7 @@
                     {/if}
                     {#if i.spec.project}<span class="quiet addr">{i.spec.project}</span>{/if}
                     {#if i.spec.change_service_account}<span class="addr">Changes run as {i.spec.change_service_account}</span>{/if}
+                    {#if i.write_access}<span class="addr">{writeLine(i.write_access.by)}</span>{/if}
                     {#if i.spec.parent_resource}<span class="quiet addr">{i.spec.parent_resource}</span>{/if}
                     {#if i.spec.subscription}<span class="quiet addr">{i.spec.subscription}</span>{/if}
                     {#if servesModelsLine(i)}<span class="addr">{servesModelsLine(i)}</span>{/if}
@@ -615,7 +649,7 @@
                   {#if roomOwn(i)}
                     <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                   {/if}
-                  {#if takesChangeAccount(i)}
+                  {#if hasEdit(i)}
                     <button type="button" class="btn btn--quiet" aria-label={`Edit ${i.name}`} onclick={() => openEdit(i)}>Edit</button>
                   {/if}
                   <button type="button" class="btn btn--quiet" disabled={disconnect.isPending} onclick={() => (removing = i)}>Remove</button>
@@ -635,6 +669,7 @@
                       {#if c.spec.subscription}<span class="quiet addr">{c.spec.subscription}</span>{/if}
                       {#if modelsLabel(c)}<span class="addr">{modelsLabel(c)}</span>{/if}
                       {#if c.spec.change_service_account}<span class="addr">Changes run as {c.spec.change_service_account}</span>{/if}
+                      {#if c.write_access}<span class="addr">{writeLine(c.write_access.by)}</span>{/if}
                       {#if c.spec.ceiling?.length}<span class="quiet addr">{c.spec.ceiling.length} permission{c.spec.ceiling.length === 1 ? "" : "s"} agents may ask for</span>{/if}
                     </div>
                   </div>
@@ -647,7 +682,7 @@
                 </td>
                 <td class="quiet">{when(c.created_at)}</td>
                 <td class="panel__cell--right">
-                  {#if takesChangeAccount(c)}
+                  {#if hasEdit(c)}
                     <button type="button" class="btn btn--quiet" aria-label={`Edit ${c.name}`} onclick={() => openEdit(c)}>Edit</button>
                   {/if}
                   <button type="button" class="btn btn--quiet" disabled={disconnect.isPending} onclick={() => (removing = c)}>Remove</button>
@@ -953,17 +988,37 @@
 
 <Modal open={editing !== null} title={editing ? `Edit ${editing.name}` : ""} onclose={() => (editing = null)}>
   <form id="change-account-form" class="form" onsubmit={submitEdit}>
-    <label class="field">
-      <span>Service account for changes (optional)</span>
-      <input id="change-account" type="email" bind:value={editAccount} autocomplete="off" spellcheck="false" placeholder="changes@my-project-1234.iam.gserviceaccount.com" pattern={"[A-Za-z0-9._+\\-]+@[A-Za-z0-9.\\-]+\\.gserviceaccount\\.com"} />
-    </label>
-    <p class="edit__note">Approved changes run as this account. Reads never use it.</p>
+    {#if editing && takesChangeAccount(editing)}
+      <label class="field">
+        <span>Service account for changes (optional)</span>
+        <input id="change-account" type="email" bind:value={editAccount} autocomplete="off" spellcheck="false" placeholder="changes@my-project-1234.iam.gserviceaccount.com" pattern={"[A-Za-z0-9._+\\-]+@[A-Za-z0-9.\\-]+\\.gserviceaccount\\.com"} />
+      </label>
+      <p class="edit__note">Approved changes run as this account. Reads never use it.</p>
+    {/if}
+    {#if editing?.write_access}
+      {@const setting = editing.write_access}
+      <fieldset class="ways">
+        <legend class="ways__title">Write access is asked for</legend>
+        {#each WRITE_WAYS as way (way.value)}
+          <label class="ways__one" class:ways__one--on={editWrite === way.value}>
+            <input type="radio" name="write-access" value={way.value} bind:group={editWrite} disabled={saving} aria-describedby="write-access-{way.value}" />
+            <span class="ways__text">
+              <span class="ways__label">{way.label}{#if setting.default === way.value}<span class="chip ways__default">Default</span>{/if}</span>
+              <span class="ways__help" id="write-access-{way.value}">{way.help}</span>
+            </span>
+          </label>
+        {/each}
+        <p class="edit__note">
+          {#if editing.spec.kind === "org"}Every {childNoun(editing)} under it follows this unless it says otherwise.{" "}{/if}A reviewer approves every request either way. What agents already hold stays.
+        </p>
+      </fieldset>
+    {/if}
     {#if editError}<p class="page__foot fail">{editError}</p>{/if}
   </form>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (editing = null)}>Cancel</button>
-    <button type="submit" form="change-account-form" class="btn btn--primary" disabled={changeAccount.isPending}>
-      {#if changeAccount.isPending}<span class="spin spin--btn" aria-hidden="true"></span>Saving…{:else}Save{/if}
+    <button type="submit" form="change-account-form" class="btn btn--primary" disabled={saving}>
+      {#if saving}<span class="spin spin--btn" aria-hidden="true"></span>Saving…{:else}Save{/if}
     </button>
   {/snippet}
 </Modal>
@@ -1019,6 +1074,15 @@
   .addr { display: block; font-size: 0.75rem; }
   /* What the field is for, in ink. */
   .edit__note { margin: 0; color: var(--ink); font-size: 0.9rem; line-height: 1.45; }
+  .ways { display: flex; min-width: 0; flex-direction: column; gap: var(--space-xs); margin: 0; padding: 0; border: 0; }
+  .ways__title { padding: 0 0 var(--space-2xs); color: var(--ink); font-size: 0.9rem; font-weight: 600; }
+  .ways__one { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; column-gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); cursor: pointer; }
+  .ways__one--on { border-color: var(--accent); background: var(--accent-soft); }
+  .ways__one input { margin: 0.2rem 0 0; accent-color: var(--accent); }
+  .ways__text { display: flex; min-width: 0; flex-direction: column; gap: 0.15rem; }
+  .ways__label { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); color: var(--ink); font-size: 0.9rem; font-weight: 600; }
+  .ways__default { font-weight: 500; }
+  .ways__help { color: var(--ink); font-size: 0.85rem; line-height: 1.45; }
   .pick {
     display: flex;
     align-items: center;

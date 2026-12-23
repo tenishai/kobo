@@ -8749,6 +8749,10 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     assert gh["accounts"][0].pop("other") == []  # GitHub has no read level: its one read permission is the switch
     assert gh["accounts"] == [{"id": "github", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS, "organization": None,
                                "account_id": None, "repositories": [], "has_repo_set": False, "all_repositories": False,
+                               # Every connection says how write is asked for there (a service that does
+                               # not say and still offers whole write permissions: on the tab), and that it
+                               # is not one choice of three, since GitHub offers two write permissions.
+                               "write_by": "choice", "read_write": None,
                                # Every connection says the changes it carries, here none.
                                "approved_changes": [], "pending_changes": []}]
     assert {p["name"]: p["label"] for g in gh["groups"] for p in g["permissions"]} == {
@@ -8778,6 +8782,7 @@ def test_the_access_tab_shows_github_as_the_agents_own_repository_set(tmp_path, 
     assert gh["accounts"] == [{"id": "github-ledger", "name": "GitHub", "connected": True, "ceiling": GITHUB_LEVELS,
                                "organization": None, "account_id": None, "repositories": ["acme/infra", "acme/web"],
                                "has_repo_set": True, "all_repositories": False,
+                               "write_by": "choice", "read_write": None,
                                "approved_changes": [], "pending_changes": []}]
     # Another agent's child is nobody else's business; the room-wide picker shows the connection.
     bab.put_integration("github-other", "github", {"repositories": ["acme/web"], "name": "GitHub for other"}, GITHUB_LEVELS, "x",
@@ -10328,6 +10333,199 @@ def test_read_access_is_one_switch_for_each_connection(tmp_path, fake_storage):
     assert rows[0].summary == ("owner turned read access on for agent ledger on datadog: asked for "
                                "datadog_all_read; pending review")
     assert rows[1].summary == "manager turned read access off for agent ledger on datadog: revoked datadog_all_read"
+
+
+# --- how write is asked for, one connection at a time ---
+
+
+def _offered_whole(catalogue: dict) -> dict:
+    """A vendor's catalogue as the permission service's next release gives it: no whole
+    write permission is `hidden` there any more; a connection says how write is asked for."""
+    import copy
+
+    tree = copy.deepcopy(catalogue)
+    for group in tree["groups"]:
+        for permission in group["permissions"]:
+            if permission.get("tier") != "read":
+                permission["hidden"] = False
+    return tree
+
+
+_MCP_SCOPED = {"vendor": "mcp", "groups": [{"name": "Tools", "permissions": [
+    {"name": "mcp_tools_read", "tier": "read", "label": "Use its read tools", "description": "Call the tools it marks read-only"},
+    {"name": "mcp_tools_write", "tier": "mutate", "label": "Use every tool", "description": "Call every tool it lists"},
+    {"name": "mcp_tools_call", "tier": "mutate", "label": "Call named tools", "shape": True,
+     "description": "Call the tools a request names"}]}], "tiers": _TIERS}
+
+
+def test_write_access_is_listed_on_the_tab_or_asked_through_an_assistant_as_each_connection_says(tmp_path, fake_storage):
+    """Gate (authorization) and wire shape (`PUT /api/admin/integrations/{id}/write-access`,
+    `write_access` on a row of `GET /api/admin/integrations`, `write_by` on each connection of
+    `GET /api/agents/{name}/access`): how write is asked for is the connection's own setting, held
+    by the permission service. `choice`: the vendor's whole write permissions are rows of `write`
+    and are requested by name. `assistant`: none is listed, a request for one is refused in a
+    sentence that names the write options and never reaches the service, and one granted earlier
+    reads as an approved line that can still be revoked. A room admin changes it, on the rules
+    route with the connection's two rules sent back as listed; null follows what the connection
+    sits under: its organization, else its vendor. An organization has the setting, and the
+    accounts under it follow it unless they say otherwise. There is nothing to choose at a vendor
+    with no change to ask for, nor in front of a permission service that does not say: that room
+    goes by the catalogue, as before."""
+    from kobo_api.models import AuditLog
+
+    c, as_, bab, session_factory = _write_room(tmp_path, fake_storage)
+    owner, ops = as_("owner@example.com"), as_("ops@example.com")
+    hidden = bab._catalogue["gworkspace"]
+    bab._catalogue["gworkspace"] = _offered_whole(hidden)
+    bab.knows_write = True
+    bab.put_integration("datadog", "datadog", {"name": "Datadog"}, ["datadog_monitors_read"], "ops@example.com")
+    bab._integrations[0]["spec"] = {"tool_rules": {"default": ["gworkspace_files_read"], "tools": {}}}
+    whole = "gworkspace_files_write"
+
+    def account():
+        page = c.get("/api/agents/ledger/access", headers=owner).json()
+        return next(a for v in page["vendors"] for a in v["accounts"] if a["id"] == "gworkspace")
+
+    ask = lambda: c.post("/api/agents/ledger/access/requests", headers=owner,
+                         json={"integration": "gworkspace", "permissions": [whole], "note": "Files the weekly report."})
+    setting = lambda who, way: c.put("/api/admin/integrations/gworkspace/write-access", headers=who, json={"write": way})
+    listed = lambda: {r["id"]: r.get("write_access") for r in c.get("/api/admin/integrations", headers=ops).json()["integrations"]}
+
+    # Not a cloud: on the tab by default. The whole write permission is a row, asked for by name,
+    # and a narrower change is still there to ask for.
+    here = account()
+    assert (here["write_by"], [r["name"] for r in here["write"]]) == ("choice", [whole])
+    assert listed() == {"gworkspace": {"by": "choice", "set": None, "default": "choice"}, "datadog": None}
+    options = c.get("/api/agents/ledger/access/write/options", params={"connection": "gworkspace"}, headers=owner).json()
+    assert (options["write_by"], [o["shape"] for o in options["options"]]) == ("choice", [SHEET_WRITE])
+    assert ask().status_code == 201
+    c.post("/api/admin/access/decide", headers=ops, json={"ids": [1], "verdict": "approve"})
+    here = account()
+    assert [(r["name"], r["status"]) for r in here["write"]] == [(whole, "granted")] and here["approved_changes"] == []
+
+    # Only a room admin says otherwise. The rules route carries the two rules as they were listed.
+    assert setting(owner, "assistant").status_code == 403 and bab.write_puts == []
+    changed = setting(ops, "assistant")
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == {"id": "gworkspace", "write_access": {"by": "assistant", "set": "assistant", "default": "choice"}}
+    assert bab.write_puts == [("gworkspace", "assistant")]
+    assert bab.rules_puts[-1] == ("gworkspace", {"default": ["gworkspace_files_read"], "tools": {}}, None, "ops@example.com")
+    assert listed()["gworkspace"]["by"] == "assistant"
+
+    # Through an assistant: nothing whole is listed, the grant made before is an approved line with
+    # its Revoke, and a request for the whole permission is refused here, in a sentence.
+    here = account()
+    assert (here["write_by"], here["write"], here["read_write"]) == ("assistant", [], None)
+    (kept,) = here["approved_changes"]
+    assert (kept["said"], kept["legacy"], kept["permission"]) == ("Approved as a whole permission: Change shared files", True, whole)
+    before = len(bab.requests("all", "ledger", "ops@example.com"))
+    refused = ask()
+    assert refused.status_code == 422 and "kobo_list_write_options" in refused.json()["error"]
+    assert refused.json()["error"].startswith("Change shared files is not requested whole on gworkspace")
+    assert len(bab.requests("all", "ledger", "ops@example.com")) == before
+    assert c.get("/api/agents/ledger/access/write/options", params={"connection": "gworkspace"},
+                 headers=owner).json()["write_by"] == "assistant"
+    assert c.delete(f"/api/agents/ledger/access/grants/{kept['grant_id']}", headers=owner).status_code == 200
+
+    # Null follows the vendor again. A value that is neither, and a body without the key, change nothing.
+    assert setting(ops, None).json()["write_access"] == {"by": "choice", "set": None, "default": "choice"}
+    assert setting(ops, "sometimes").status_code == 422
+    assert c.put("/api/admin/integrations/gworkspace/write-access", headers=ops, json={}).status_code == 422
+    assert bab.write_puts == [("gworkspace", "assistant"), ("gworkspace", None)]
+
+    # Nothing to choose at a vendor with no change to ask for through an assistant.
+    none = c.put("/api/admin/integrations/datadog/write-access", headers=ops, json={"write": "assistant"})
+    assert none.status_code == 409 and "nothing to choose" in none.json()["error"]
+
+    with session_factory() as s:
+        rows = s.query(AuditLog).filter_by(action="integration.write_access").order_by(AuditLog.id).all()
+    assert [(r.summary, r.actor) for r in rows] == [
+        ("Set write access on Google Workspace to be asked for through an assistant, one change at a time", "ops@example.com"),
+        ("Put write access on Google Workspace back to its default: asked for on the agent's Access tab",
+         "ops@example.com")]
+
+    # A cloud goes through an assistant by default. Its organization has the setting, one for
+    # every account under it, and an account that says otherwise is marked against the organization.
+    import copy
+    bab.shape_book["aws_ecs_change"] = {**copy.deepcopy(bab.shape_book[SHEET_WRITE]), "vendor": "aws", "shape": "aws_ecs_change"}
+    bab._catalogue["aws"]["groups"].append({"name": "Changes", "permissions": [
+        {"name": "aws_ecs_change", "tier": "mutate", "label": "Change an ECS service", "shape": True}]})
+    bab.put_integration("example-aws", "aws", {"hub_role_arn": "arn:aws:iam::111111111111:role/hub", "name": "example-aws"}, [],
+                        "ops@example.com")
+    bab.put_integration("example-audit", "aws", {"role_arn": "arn:aws:iam::222222222222:role/spoke", "name": "example-audit"},
+                        ["aws_inventory_read", "aws_ecs_update_service"], "ops@example.com", parent="example-aws")
+    way = lambda where, to: c.put(f"/api/admin/integrations/{where}/write-access", headers=ops, json={"write": to}).json()["write_access"]
+    assert listed()["example-aws"] == {"by": "assistant", "set": None, "default": "assistant"}
+    assert way("example-aws", "choice") == {"by": "choice", "set": "choice", "default": "assistant"}
+    cloud = c.get("/api/agents/ledger/access", headers=owner).json()
+    (audit_account,) = [a for v in cloud["vendors"] if v["id"] == "aws" for a in v["accounts"] if a["id"] == "example-audit"]
+    assert (audit_account["write_by"], [r["name"] for r in audit_account["write"]]) == ("choice", ["aws_ecs_update_service"])
+    assert way("example-audit", "assistant") == {"by": "assistant", "set": "assistant", "default": "choice"}
+    assert way("example-audit", None) == {"by": "choice", "set": None, "default": "choice"}
+
+    # A permission service that does not say: no setting to show or save, and the room goes by
+    # the catalogue as it did, where the whole write permission is marked as no longer offered.
+    bab.knows_write, bab._catalogue["gworkspace"] = False, hidden
+    assert set(listed().values()) == {None}
+    older = setting(ops, "assistant")
+    assert older.status_code == 409 and "newer version" in older.json()["error"]
+    assert (account()["write_by"], account()["write"]) == ("assistant", [])
+    assert "write_by" not in c.get("/api/agents/ledger/access/write/options", params={"connection": "gworkspace"},
+                                   headers=owner).json()
+
+
+def test_a_connected_mcp_server_is_one_choice_of_no_access_read_only_or_read_and_write(tmp_path, fake_storage):
+    """Wire shape (`read_write` on a connection of `GET /api/agents/{name}/access`): a connection
+    whose whole offer is one read and one write permission says where the agent stands as one
+    choice of three. Read only is the Read switch's request, read and write is one request for
+    both permissions, each waits for review, and whoever may ask may take it back. A server
+    connected for reading alone has no such choice: its switch stands."""
+    c, as_, bab, _ = _write_room(tmp_path, fake_storage)
+    owner, ops = as_("owner@example.com"), as_("ops@example.com")
+    bab.knows_write, bab._catalogue["mcp"] = True, _MCP_SCOPED
+    both = ["mcp_tools_read", "mcp_tools_write"]
+    bab.put_integration("tickets", "mcp", {"name": "Tickets"}, [*both, "mcp_tools_call"], "ops@example.com")
+
+    def server():
+        page = c.get("/api/agents/ledger/access", headers=owner).json()
+        (row,) = [v for v in page["vendors"] if v["id"] == "mcp:tickets"]
+        return row["accounts"][0]
+
+    def approve():
+        ids = [r["id"] for r in bab.requests("pending", "ledger", "ops@example.com")]
+        assert c.post("/api/admin/access/decide", headers=ops, json={"ids": ids, "verdict": "approve"}).status_code == 200
+
+    level = server()["read_write"]
+    assert (server()["write_by"], level["held"], level["waiting"], level["asks_read"], level["write"]["name"]) == (
+        "choice", "none", None, ["mcp_tools_read"], "mcp_tools_write")
+
+    # Read only: the switch's own request. It waits, and the person who asked takes it back.
+    assert c.put("/api/agents/ledger/access/read", headers=owner, json={"connection": "tickets"}).status_code == 200
+    level = server()["read_write"]
+    assert (level["held"], level["waiting"], level["requested_by"], level["can_take_back"]) == (
+        "none", "read", "owner@example.com", True)
+    (asked,) = level["requests"]
+    assert c.post(f"/api/agents/ledger/access/requests/{asked['id']}/withdraw", headers=owner, json={}).status_code == 200
+    assert (server()["read_write"]["held"], server()["read_write"]["waiting"]) == ("none", None)
+
+    # Read and write: one request for both, decided in Review like any other.
+    assert c.post("/api/agents/ledger/access/requests", headers=owner,
+                  json={"integration": "tickets", "permissions": both, "note": None}).status_code == 201
+    level = server()["read_write"]
+    assert (level["held"], level["waiting"], len(level["requests"]), level["write"]["status"]) == (
+        "none", "read_write", 1, "pending")
+    approve()
+    level = server()["read_write"]
+    assert (level["held"], level["waiting"], level["write"]["status"]) == ("read_write", None, "granted")
+
+    # Back to read only is a revoke of the write permission, with no review.
+    assert c.delete(f"/api/agents/ledger/access/grants/{level['write']['grant_id']}", headers=owner).status_code == 200
+    assert server()["read_write"]["held"] == "read"
+
+    # A server connected for reading alone offers no write: the switch says it, as before.
+    bab.put_integration("tickets", "mcp", {"name": "Tickets"}, ["mcp_tools_read", "mcp_tools_call"], "ops@example.com")
+    assert server()["read_write"] is None and server()["read_access"]["state"] == "on"
+    assert [(r["name"], r["status"]) for r in server()["write"]] == [("mcp_tools_write", "not_permitted")]
 
 
 def test_a_custom_change_is_marked_from_its_option_to_its_review(tmp_path, fake_storage):

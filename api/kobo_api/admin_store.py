@@ -183,6 +183,14 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
                 "integration.check_models": "Checked the models of"}.get(action)
         if verb:
             return f"{verb} {_integration_phrase(body, object_id)}"
+        if action == "integration.write_access":
+            after = after or {}
+            way = {"choice": "on the agent's Access tab", "assistant": "through an assistant, one change at a time"}.get(
+                str(after.get("write")), str(after.get("write")))
+            name = after.get("name") or object_id
+            if after.get("write_set"):
+                return f"Set write access on {name} to be asked for {way}"
+            return f"Put write access on {name} back to its default: asked for {way}"
     if object_type == "room_service":
         label = _SERVICE_LABELS.get(object_id, object_id)
         if action == "room_service.set":
@@ -384,6 +392,7 @@ def integration_dict(row: AdminIntegration) -> dict[str, Any]:
 
 def list_integrations(session: Session) -> list[AdminIntegration]:
     return session.query(AdminIntegration).order_by(AdminIntegration.name).all()
+
 
 
 def put_integration(
