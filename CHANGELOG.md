@@ -6,6 +6,19 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **An agent's Access tab reads at a glance.** An opened vendor led with a long paragraph
+  on what read covers and said how write access is asked for in one quiet line at the
+  bottom. Now the words **Read only** sit beside every switch, one short line says that
+  turning one on requests read-only access and a reviewer approves it, and what read only
+  includes is behind a click. A switch that waits reads **In review**, with who asked on
+  the line under it. Where write access is asked for through an assistant, the vendor's
+  section is named **Write access** and gives three steps: connect your assistant, paste
+  one sentence (it names the agent and the vendor, and **Copy** copies it), a reviewer
+  approves it. Where write permissions are listed on the tab, the same steps open from
+  one line under **Approved changes**. No route or answer changed.
+
 ## [0.3.134] - 2026-12-23
 
 Needs the permission service's release after 0.4.55 for the setting that says how write
