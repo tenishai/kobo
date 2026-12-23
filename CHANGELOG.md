@@ -27,6 +27,8 @@ All notable changes to kobo are documented here. The format follows
   the agent holds or has asked for of these is listed there with **Revoke now**. An
   assistant connected to the room is told the same.
 
+## [0.3.136] - 2026-12-23
+
 ### Fixed
 
 - **Moving a folder agent to a versioned runtime works in a standalone room** (issue #704).
