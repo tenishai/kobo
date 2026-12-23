@@ -48,7 +48,8 @@
   }
 
   .onoff__word {
-    min-width: 1.6rem;
+    /* A list of switches sets one width for the word, so the switches line up. */
+    min-width: var(--onoff-word, 1.6rem);
     color: var(--ink);
     font-size: 0.875rem;
     font-weight: 600;

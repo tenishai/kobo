@@ -103,7 +103,7 @@ afterEach(() => {
 });
 
 describe("Read access is one switch for each connection", () => {
-  it("turns read on with one call, then reads Waiting for review until a reviewer decides", async () => {
+  it("turns read on with one call, then reads In review until a reviewer decides", async () => {
     const { calls } = room({ vendors: [datadog()] }, {
       on: (_, state) => {
         state.vendors = [datadog(readAccess("waiting", { covers: COVERS }))];
@@ -112,10 +112,13 @@ describe("Read access is one switch for each connection", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Datadog/);
 
-    // One switch, off, with what read covers here in the catalogue's own words. Nothing to tick.
+    // One switch, off, with the words Read only beside it and one line that says what a press does.
+    // What read only includes is the catalogue's own words, behind a click. Nothing to tick.
     expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
     expect(screen.getByText("Off")).not.toBeNull();
-    expect(screen.getByText(COVERS)).not.toBeNull();
+    expect(readSwitch("Datadog").closest(".read__set")?.textContent).toContain("Read only");
+    expect(screen.getByText("Turn a switch on to request read-only access. A reviewer approves it.")).not.toBeNull();
+    expect(screen.getByText(COVERS).closest("details")?.querySelector("summary")?.textContent).toBe("What read only includes");
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.queryByText("Monitors")).toBeNull();
 
@@ -123,8 +126,8 @@ describe("Read access is one switch for each connection", () => {
     await vi.waitFor(() => expect(calls).toEqual([{ method: "PUT", path: READ, body: { connection: "datadog" } }]));
 
     // The request waits: the switch says so in the page's words for a waiting request, and is held.
-    expect(await screen.findByText("Waiting for review")).not.toBeNull();
-    expect(screen.getByText(`Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}.`)).not.toBeNull();
+    expect(await screen.findByText("In review")).not.toBeNull();
+    expect(screen.getByText(`Waiting for review. Asked by owner@example.com, ${whenDate("2026-12-02T10:00:00Z")}.`)).not.toBeNull();
     expect(readSwitch("Datadog").getAttribute("aria-checked")).toBe("false");
     expect(readSwitch("Datadog").disabled).toBe(true);
     expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access waiting for review");
@@ -142,7 +145,7 @@ describe("Read access is one switch for each connection", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Datadog/);
 
-    expect(screen.getByText("Waiting for review")).not.toBeNull();
+    expect(screen.getByText("In review")).not.toBeNull();
     await fireEvent.click(screen.getByRole("button", { name: "Take back" }));
     await vi.waitFor(() => expect(calls).toEqual([{ method: "POST", path: "/api/agents/ledger/access/requests/14/withdraw", body: {} }]));
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Take back" })).toBeNull());
@@ -173,7 +176,7 @@ describe("Read access is one switch for each connection", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Datadog/);
 
-    expect(screen.getByText("Read access to part: Monitors and Logs.", { exact: false })).not.toBeNull();
+    expect(screen.getByText("Read only for part: Monitors and Logs.", { exact: false })).not.toBeNull();
     expect(screen.getByText("Part")).not.toBeNull();
     expect(screen.getByRole("button", { name: /Datadog/ }).textContent).toContain("Read access to part");
     await fireEvent.click(screen.getByRole("button", { name: "Turn on fully" }));
@@ -267,7 +270,7 @@ describe("Write access is asked for", () => {
     await open(/AWS/);
 
     const write = within(screen.getByRole("region", { name: "Write permissions" }));
-    expect(write.getByText("Separate from read access. Each is requested by itself, reviewed, and expires.")).not.toBeNull();
+    expect(write.getByText("Tick what the agent needs and send the request. A reviewer approves it.")).not.toBeNull();
     // What is held whole is a row with Revoke now; the read permissions are no row of it.
     expect(within(write.getByRole("table")).getAllByRole("row")).toHaveLength(2);
     expect(write.getByRole("button", { name: "Revoke now" })).not.toBeNull();
@@ -281,9 +284,10 @@ describe("Write access is asked for", () => {
     }]));
     expect(screen.getByRole("button", { name: /AWS/ }).textContent).toContain("Read access on, 1 write permission");
 
-    // A vendor with no write permission has no such block, and no Approved changes either.
+    // A vendor with no write permission has no such block, and no Write access or Approved changes either.
     await open(/Datadog/);
     expect(screen.queryByRole("region", { name: "Write permissions" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Write access" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Approved changes" })).toBeNull();
   });
 
@@ -312,7 +316,7 @@ describe("Write access is asked for", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Google Workspace/);
 
-    const section = within(screen.getByRole("region", { name: "Approved changes" }));
+    const section = within(screen.getByRole("region", { name: "Write access" }));
     expect(lines()).toEqual([
       ["Change cells of Totals!A1:D50 in Budget 2027",
        `Approved by reviewer@example.com, ${whenDate("2026-12-10T10:00:00Z")}. Ends ${whenDate("2027-03-10T10:00:00Z")}.`],
@@ -325,8 +329,12 @@ describe("Write access is asked for", () => {
     expect(section.getAllByRole("button", { name: "Revoke now" })).toHaveLength(2);
     // A waiting change the room does not say this person may take back offers nothing.
     expect(section.queryByRole("button", { name: "Take back" })).toBeNull();
-    expect(section.getByRole("link", { name: "Connect your assistant" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
-    expect(section.getByText(/Write access here is requested through an assistant connected to this room, one change at a time\./)).not.toBeNull();
+    // How to ask is three steps: connect, paste one sentence that names the agent and the vendor, a reviewer approves.
+    expect(section.getByText("Requested through your assistant, one change at a time, so the agent gets exactly what it needs.")).not.toBeNull();
+    expect(section.getByRole("link", { name: "How to connect" }).getAttribute("href")).toBe("#/getting-started/from-your-own-assistant");
+    expect(section.getByText("Use the kobo tools to request write access for the agent ledger on Google Workspace. Ask me what it needs to change and where, then file the narrowest request for review.")).not.toBeNull();
+    expect(section.getByRole("button", { name: "Copy" })).not.toBeNull();
+    expect(section.getByText("A reviewer approves it. It then shows here.")).not.toBeNull();
     // What a change opens is the service's own list, behind a click.
     expect(section.getAllByText("What it opens")).toHaveLength(2);
     expect(section.getByText("PUT sheets/spreadsheets/1Budget/values/{text}")).not.toBeNull();
@@ -360,7 +368,7 @@ describe("Write access is asked for", () => {
     for (const c of [...none.accounts[0].approved_changes!, ...none.accounts[0].pending_changes!]) c.reach = { held: false, closed: [], notes: [note] };
     room({ vendors: [none], ...HELD });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
-    await screen.findByRole("region", { name: "Approved changes" });
+    await screen.findByRole("region", { name: "Write access" });
     expect(screen.getAllByText(note)).toHaveLength(1);
     expect(screen.getAllByText("Not open in this room yet.")).toHaveLength(3);
   });
@@ -378,7 +386,7 @@ describe("Write access is asked for", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Google Workspace/);
 
-    const section = within(screen.getByRole("region", { name: "Approved changes" }));
+    const section = within(screen.getByRole("region", { name: "Write access" }));
     // The label is the row's own word, beside the change it is on and nowhere else.
     expect(section.getAllByText("Custom change")).toHaveLength(1);
     expect(section.getByText("Custom change").closest(".changes__row")?.querySelector(".changes__said")?.textContent).toBe(WIDE.said);
@@ -392,7 +400,7 @@ describe("Write access is asked for", () => {
     const { calls } = room({ vendors: [workspace()], ...HELD });
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     await open(/Google Workspace/);
-    await fireEvent.click(within(screen.getByRole("region", { name: "Approved changes" })).getAllByRole("button", { name: "Revoke now" })[1]);
+    await fireEvent.click(within(screen.getByRole("region", { name: "Write access" })).getAllByRole("button", { name: "Revoke now" })[1]);
     await vi.waitFor(() => expect(calls).toEqual([{ method: "DELETE", path: "/api/agents/ledger/access/grants/22", body: {} }]));
   });
 });
@@ -417,8 +425,9 @@ describe("Write is chosen on the tab or asked for through an assistant, as the c
     }]));
     const changes = within(screen.getByRole("region", { name: "Approved changes" }));
     expect(changes.getByText("Change cells of Totals!A1:D50 in Budget 2027")).not.toBeNull();
-    expect(changes.getByText(/A narrower change can be requested through an assistant connected to this room\./)).not.toBeNull();
-    expect(changes.queryByText(/Write access here is requested through an assistant/)).toBeNull();
+    // The narrower way is one line that opens to the same steps; it is not the vendor's Write access.
+    expect(changes.getByText("Request one exact change through your assistant").closest("details")?.textContent).toContain("Use the kobo tools to request write access for the agent ledger on Google Workspace.");
+    expect(screen.queryByRole("region", { name: "Write access" })).toBeNull();
   });
 
   const SERVER_READ = "Call the tools the server marks as read-only";
@@ -583,7 +592,7 @@ describe("The rows", () => {
     renderWithClient(PermissionsPanel, { agentName: "ledger" });
     expect(await screen.findByText(address)).not.toBeNull();
     expect(screen.getByText(/Share a file, folder or shared drive with this address/)).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Copy" })).not.toBeNull();
+    expect(within(screen.getByText(/Share a file, folder or shared drive with this address/).closest("p")!).getByRole("button", { name: "Copy" })).not.toBeNull();
   });
 
   it("says a connected agent is waiting on a merge the room could not make", async () => {
