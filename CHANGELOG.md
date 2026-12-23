@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.137] - 2026-12-23
+
 ### Changed
 
 - **Read access is a choice of two, not a switch.** On an agent's Access tab each connection
