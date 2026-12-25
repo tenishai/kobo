@@ -361,15 +361,22 @@ def test_create_makes_a_contract_agent(session_factory, cfg, fake_storage):
     assert row.kind == KIND_CONTRACT and row.repo_full_name is None
 
 
-def test_a_room_with_no_organization_runs_wired_on_its_own_file(tmp_path):
+def test_a_room_with_no_settings_repository_runs_wired_on_its_own_file(tmp_path):
     base = {"workdir": tmp_path, "skills_bucket": "s", "personas_bucket": "p", "org_repo": None}
     _, own = load_org_config(Config(**base, github_org=""), FakeGitHub())
     assert (own.wired, own.repo, own.error) == (True, None, None)
     assert _org_config_check(own) == {
         "id": "org-config", "label": "Organization settings", "ok": True, "detail": OWN_SETTINGS_FILE}
 
-    _, half = load_org_config(Config(**base, github_org="acme"), FakeGitHub())
-    assert (half.wired, half.error) == (False, "no org configured")
+    # With a GitHub organization too, once its own file names its catalogs: an install
+    # whose settings live where its installer wrote them needs no repository for them.
+    _, kept = load_org_config(Config(**base, github_org="acme"), FakeGitHub())
+    assert (kept.wired, kept.repo, kept.error) == (True, None, None)
+
+    # An organization with neither a repository nor its catalogs is half set up, as before.
+    for missing in ({"skills_bucket": ""}, {"personas_bucket": ""}):
+        _, half = load_org_config(Config(**{**base, **missing}, github_org="acme"), FakeGitHub())
+        assert (half.wired, half.error) == (False, "no org configured")
 
 
 # --- the client -------------------------------------------------------------------------

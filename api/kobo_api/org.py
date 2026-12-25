@@ -251,11 +251,17 @@ def load_org_config(local: Config, github: GitHubClient) -> tuple[Config, OrgSta
     function never raises.
     """
     if not local.org_repo:
-        if not local.github_org:
-            # A room with no GitHub organization (issue #655) runs on its own
-            # settings file, which is every setting there is: wired, with
-            # nothing to clone. Only a room that names an organization and
-            # no settings repository is half set up.
+        # A room that names no settings repository runs on its own settings
+        # file, which is then every setting there is: wired, with nothing to
+        # clone. That is a room with no GitHub organization (issue #655), and
+        # one with an organization whose own file already names the two
+        # catalogs a settings repository would have named (its skills and its
+        # personas storage), so an install can keep its settings where its
+        # installer wrote them and have no repository for them at all. A room
+        # that names an organization and neither a repository nor its
+        # catalogs is half set up, as before: nothing has told it where its
+        # catalogs live.
+        if not local.github_org or (local.skills_bucket and local.personas_bucket):
             return local, OrgState(True, None)
         return local, OrgState(False, None, "no org configured")
 

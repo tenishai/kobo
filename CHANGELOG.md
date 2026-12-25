@@ -6,6 +6,16 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A room with a GitHub organization can run with no settings repository.** With `org_repo`
+  unset a room runs on its own settings file. That was allowed only for a room with no
+  GitHub organization; one that named an organization and no repository read as not set up,
+  whatever its own file said. It now counts as set up once its own file names its skills and
+  its personas storage, so an install can keep its settings where its installer wrote them.
+  A room that names an organization and neither a repository nor its catalogs reads as not
+  set up, as before.
+
 ## [0.3.138] - 2026-12-25
 
 ### Fixed
