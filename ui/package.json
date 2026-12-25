@@ -1,7 +1,7 @@
 {
   "name": "kobo-ui",
   "private": true,
-  "version": "0.3.137",
+  "version": "0.3.138",
   "license": "MIT",
   "type": "module",
   "scripts": {

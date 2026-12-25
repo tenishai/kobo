@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.138] - 2026-12-25
+
 ### Fixed
 
 - **A connected Atlassian, Okta or Fastly can be saved again without removing it.** The
