@@ -8,14 +8,19 @@ All notable changes to kobo are documented here. The format follows
 
 ### Fixed
 
-- **A connected Atlassian, Okta or Fastly can be saved again without removing it.** The
-  permission service keeps these three credentials itself and is handed one only when the
-  connection is saved, since nothing reads a stored one back. But a connected vendor's tile
-  leaves the Add an integration list, and **Replace** was drawn only for Slack and GitHub, so
-  the one way to type the credential again was to remove the connection, which revokes every
-  grant on it. Their rows now carry **Replace**. It opens the vendor's form over the same
-  row, on the kind and the access the row was saved with, with an Atlassian user account's
-  email filled in, so only the token is typed again. Grants are kept.
+- **Every connection that takes something typed can be saved again without removing it.** A
+  connected vendor's tile leaves the Add an integration list, and **Replace** was drawn only
+  for Slack and GitHub, so the one way to type a credential again was to remove the
+  connection, which revokes every grant on it. Nothing reads a stored credential back, and
+  the permission service is handed Atlassian's, Okta's and Fastly's only on a save, so a
+  room moving to a second tool gateway had no way to hand one over. **Replace** is now on
+  the row of every connection whose form takes something typed: Atlassian, Datadog, Okta,
+  Fastly, Wiz, Amplitude, a listed vendor's server and a custom MCP server. It opens the
+  connection's form over the same row with what the row already says: the kind an Atlassian
+  connection was saved with and its account's email, a client id, a server's address, owner,
+  groups and audit-log tick, Amplitude's data region, and read or read and write. Only the
+  secret is typed again. Grants are kept. A cloud, a self-hosted endpoint and Google
+  Workspace, which has nothing to type, are unchanged.
 
 ## [0.3.137] - 2026-12-23
 
