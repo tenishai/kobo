@@ -34,7 +34,7 @@
     setGcpChangeAccountMutation,
     setIntegrationWriteAccessMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SAVED_AGAIN, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -278,7 +278,8 @@
     azureMode = "parent";
     useVertex = false;
     modelsOnly = false;
-    atlassianKind = "service";
+    // Replacing Atlassian opens on the kind the row was saved with: a row that names an email is a user account's.
+    atlassianKind = entry.id === "atlassian" && replacing && (replacing.spec.auth === "basic_token" || replacing.spec.identity?.email) ? "user" : "service";
     awsMode = "org";
     useBedrock = false;
     keepsLog = false;
@@ -291,6 +292,8 @@
     const kept: Record<string, string | undefined> = server && replacing
       ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
       : wizKept ? { client_id: replacing.spec.identity?.client_id, data_center: replacing.spec.identity?.data_center }
+      // Saving a kept credential again keeps what is not secret: only the token is typed again.
+      : replacing && SAVED_AGAIN.has(entry.id) ? { email: replacing.spec.identity?.email }
       : {};
     // Amplitude's second connection is the other data region, named for it.
     const second = entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
@@ -303,7 +306,7 @@
       name: entry.preset?.name || replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === "azure" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
       // A server's address is shown whole and sent back exactly as it stands.
       address: entry.preset?.url || (server && replacing?.spec.url) || (entry.address ?? ""),
-      base_access: server && replacing ? replacing.base_access : "read",
+      base_access: replacing && (server || SAVED_AGAIN.has(entry.id)) ? replacing.base_access : "read",
       trust: "untrusted",
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
       // the Google Cloud sheet owns its fields the same way.
@@ -543,6 +546,10 @@
   );
   const fromDeployment = (i: AdminIntegration): boolean => i.spec.source === "deployment";
   const roomOwn = (i: AdminIntegration): boolean => ROOM_VENDORS.has(i.vendor) && i.spec.source !== "access";
+  // A connection whose credential the permission service keeps is handed over only on a save,
+  // and nothing reads a stored one back. Its tile goes once it is connected, so its row offers
+  // the save again: removing it to type the credential again would revoke every grant on it.
+  const savedAgain = (i: AdminIntegration): boolean => SAVED_AGAIN.has(i.vendor) && known.some((c) => !c.preset && c.id === i.vendor);
 </script>
 
 <section class="panel page" aria-labelledby="integrations-heading">
@@ -646,7 +653,7 @@
                   <span class="quiet" title="Set in the deployment config. Replace to hold it in the room instead; the room's value wins.">set in the deployment config</span>
                   <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                 {:else}
-                  {#if roomOwn(i)}
+                  {#if roomOwn(i) || savedAgain(i)}
                     <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                   {/if}
                   {#if hasEdit(i)}
