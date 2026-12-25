@@ -326,6 +326,27 @@ describe("AdminPanel", () => {
     await waitFor(() => expect(sent().length).toBe(1));
   });
 
+  // Wire payload (PUT /api/admin/runtime): the whole reference as typed, or null
+  // to follow the settings file again. Nothing about any agent is sent.
+  it("Change runtime opens on the room's runtime and saves the reference typed", async () => {
+    navigate({ page: "admin", pane: "services" });
+    renderWithClient(AdminPanel);
+    // The block has read the room's runtime before the form is opened.
+    expect(await screen.findByText(/2 agents run an older runtime than the room's, v0\.12\.0: ada, bo\./)).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Change runtime" }));
+    expect(await screen.findByRole("heading", { name: "Change the room's runtime" })).toBeTruthy();
+    const field = screen.getByLabelText("Runtime image") as HTMLInputElement;
+    expect(field.value).toBe("registry/daedalus-runtime:v0.12.0@sha256:789b43aa");
+    expect(screen.getByText(/New agents are built on it at once\. Agents you already have move when you press Update every agent\./)).toBeTruthy();
+    // A room that follows its settings file has no settings file to go back to.
+    expect(screen.queryByRole("button", { name: "Use the settings file's" })).toBeNull();
+    await fireEvent.input(field, { target: { value: " registry/daedalus-runtime:v0.19.1@sha256:abcd " } });
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const puts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/runtime" && (init as RequestInit | undefined)?.method === "PUT");
+    await waitFor(() => expect(puts().length).toBe(1));
+    expect(JSON.parse(String(puts()[0]?.[1]?.body))).toEqual({ runtime_image: "registry/daedalus-runtime:v0.19.1@sha256:abcd" });
+  });
+
   it("lists every agent under Connections, including those with no lane", async () => {
     navigate({ page: "admin", pane: "connections" });
     renderWithClient(AdminPanel);

@@ -360,6 +360,7 @@ import {
   type ToolingFile,
   type ToolingListResponse,
   unarchivePersona,
+  setRoomRuntime,
   updateEveryAgentRuntime,
   updatePersona,
   updateSlackApp,
@@ -1136,6 +1137,19 @@ export function adminRuntimeQuery() {
     queryFn: fetchAdminRuntime,
     staleTime: 15_000,
   });
+}
+
+/** The room's runtime, set on the Services page. Every agent that follows the
+ * room reads as behind it afterwards, on this page and on its own. */
+export function setRoomRuntimeMutation(queryClient: QueryClient) {
+  return {
+    mutationFn: (runtimeImage: string | null) => setRoomRuntime(runtimeImage),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin", "runtime"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "addons"] });
+      queryClient.invalidateQueries({ queryKey: ["agents"] });
+    },
+  };
 }
 
 export function updateEveryAgentRuntimeMutation(queryClient: QueryClient) {

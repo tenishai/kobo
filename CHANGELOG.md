@@ -6,6 +6,19 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The room's runtime is set from Admin, Services.** **Change runtime**, beside **Update every
+  agent**, takes the whole image reference and the room keeps it, in place of the
+  `runtime_image` in its settings file. Moving the runtime used to be a change to that file,
+  which for most installs is a pull request on a settings repository and a restart of the
+  room. Now nothing restarts: every replica and the worker follow a save within a few
+  seconds, new agents are built on it at once, and the agents you already have read as
+  behind it until they are updated, one at a time or with Update every agent. The reference
+  must come from the registry the room's own runtime comes from. **Use the settings file's**
+  puts the room back on its file. `PUT /api/admin/runtime`; `GET /api/admin/runtime` also
+  says `kept` and `file_runtime_image`.
+
 ### Changed
 
 - **A room with a GitHub organization can run with no settings repository.** With `org_repo`

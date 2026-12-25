@@ -104,12 +104,19 @@ def with_kept(session_factory: Any, config: Config) -> Config:
 
 
 def apply(app: Any) -> None:
-    """Make `app.state.config` the room's settings with the kept lists laid
-    over them. `app.state.file_config` is what the room started from, or
-    what a reload last read."""
+    """Make `app.state.config` the room's settings with what the room keeps
+    laid over them: these lists, and the runtime an admin set on the
+    Services page (`kobo_api.room_runtime`). `app.state.file_config` is what
+    the room started from, or what a reload last read. What delivery builds
+    an agent on follows the runtime in the same step."""
+    from kobo_api import delivery, room_runtime
+
     with app.state.session_factory() as session:
         value = kept(session)
-    app.state.config = over(app.state.file_config, value)
+        runtime = room_runtime.kept(session)
+    config = room_runtime.over(over(app.state.file_config, value), runtime)
+    app.state.config = config
+    delivery.follow_runtime(config.runtime_image)
 
 
 def apply_quietly(app: Any) -> None:

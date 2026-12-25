@@ -38,6 +38,9 @@ LANDED_FAILED = audit.LANDED_FAILED
 # Every settings key the panel may write, with the spec_version its body is
 # at. A write with a key outside this map is a programming error, not data.
 SETTING_KEYS: dict[str, int] = {
+    # The runtime every agent is built on, once an admin has set it on the
+    # Services page (`kobo_api.room_runtime`): `{"runtime_image": ref or None}`.
+    "room.runtime": 1,
     # What the room last sent each agent as its notes (kobo_api.room_notes): never edited by a person.
     "room_notes.sent": 1,
     # The panel's own switches, as a person left them (the org key turns the
@@ -201,6 +204,11 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
         changed = [key.replace("_", " ") for key in ("admin_groups", "operators", "reader_groups", "slack_operators")
                    if (before or {}).get(key) != (after or {}).get(key)]
         return "Changed " + (" and ".join(changed) if changed else "nothing") + " on the People page"
+    if object_type == "runtime":
+        wanted = (after or {}).get("runtime_image")
+        if not wanted:
+            return "Put the room's runtime back to its settings file's"
+        return f"Set the room's runtime to {str(wanted).rsplit('/', 1)[-1].split('@', 1)[0]}"
     if object_type == "role":
         verb = {"role.create": "Created", "role.update": "Updated", "role.delete": "Deleted"}.get(action)
         if verb:

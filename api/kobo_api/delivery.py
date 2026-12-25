@@ -38,7 +38,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -113,6 +113,15 @@ def configure(delivery: Delivery | None) -> None:
 
 def configured() -> bool:
     return _delivery is not None
+
+
+def follow_runtime(runtime_image: str) -> None:
+    """The room's runtime moved after boot (Admin, Services; `kobo_api.
+    room_runtime`): what a publish builds an agent on moves with it. A room
+    that delivers no artifacts has nothing here to move."""
+    global _delivery
+    if _delivery is not None and runtime_image and _delivery.runtime_image != runtime_image:
+        _delivery = replace(_delivery, runtime_image=runtime_image)
 
 
 def save_pin(runtime_image: str | None) -> str | None:
