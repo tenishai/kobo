@@ -2,10 +2,12 @@
   // What the room runs on, one row each, read from the org keys that turn
   // each part on, with the release each service says it runs (asked of the
   // service, so a row that is off or silent says "Not reported").
-  // Nothing here is edited; the org config is. Two actions,
-  // each behind a confirmation that says what it does: reloading that
-  // config, and moving every agent that follows the room onto the room's
-  // runtime (an admin picks the moment, because each agent restarts once).
+  // One thing here is set: the runtime every agent is built on (Change
+  // runtime), which the room keeps from then on in place of its settings
+  // file's. Two more actions, each behind a confirmation that says what it
+  // does: reloading the org config, and moving every agent that follows the
+  // room onto the room's runtime (an admin picks the moment, because each
+  // agent restarts once). Changing the runtime moves no agent by itself.
   // (Repairs and sweeps are not buttons: the room does its own housekeeping
   // nightly, and a migration is done by hand, once.)
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
@@ -16,6 +18,7 @@
     adminAddonsQuery,
     adminRuntimeQuery,
     reloadAdminOrgMutation,
+    setRoomRuntimeMutation,
     updateEveryAgentRuntimeMutation,
   } from "../../lib/queries";
 
@@ -60,6 +63,36 @@
 
   function names(list: string[]): string {
     return list.join(", ");
+  }
+
+  // Change runtime: one field, the whole reference. Saved, the room keeps it.
+  const setRuntime = createMutation(() => (setRoomRuntimeMutation(queryClient)));
+  let changing = $state(false);
+  let runtimeDraft = $state("");
+  let runtimeError = $state<string | null>(null);
+  function openChange(): void {
+    if (!runtime.data) return;
+    runtimeDraft = runtime.data.room_runtime_image;
+    runtimeError = null;
+    changing = true;
+  }
+  function saveRuntime(value: string | null): void {
+    runtimeError = null;
+    setRuntime.mutate(value, {
+      onSuccess: (r) => {
+        changing = false;
+        const n = r.behind.length;
+        toast.success(
+          `The room's runtime is ${versionOf(r.room_runtime_image)}`,
+          n === 0 ? "Every agent that follows the room is already on it." : `${n === 1 ? "1 agent is" : `${n} agents are`} behind it. Update every agent moves them.`,
+        );
+      },
+      onError: (err: unknown) => (runtimeError = errorMessage(err, "The runtime could not be saved. Try again.")),
+    });
+  }
+  function submitRuntime(event: SubmitEvent): void {
+    event.preventDefault();
+    saveRuntime(runtimeDraft.trim());
   }
 
   function handleMoveAll(): void {
@@ -174,16 +207,44 @@
         {/if}
       {/if}
     </div>
-    <button
-      type="button"
-      class="btn"
-      onclick={() => (confirmingMove = true)}
-      disabled={busy || behind.length === 0}
-    >
-      Update every agent
-    </button>
+    <div class="runtime__actions">
+      <button type="button" class="btn" onclick={openChange} disabled={busy || !runtime.data}>Change runtime</button>
+      <button
+        type="button"
+        class="btn"
+        onclick={() => (confirmingMove = true)}
+        disabled={busy || behind.length === 0}
+      >
+        Update every agent
+      </button>
+    </div>
   </div>
 </section>
+
+<Modal open={changing} title="Change the room's runtime" size="narrow" onclose={() => (changing = false)}>
+  <form id="room-runtime-form" class="form" onsubmit={submitRuntime}>
+    <label class="field">
+      <span>Runtime image</span>
+      <input class="field__input" type="text" bind:value={runtimeDraft} autocomplete="off" spellcheck="false" required />
+    </label>
+    <p class="page__lead">
+      New agents are built on it at once. Agents you already have move when you press Update every agent.
+    </p>
+    {#if runtime.data?.kept && runtime.data.file_runtime_image}
+      <p class="page__lead">
+        The room keeps this runtime itself. Its settings file names {versionOf(runtime.data.file_runtime_image)}.
+        <button type="button" class="btn btn--quiet runtime__file" disabled={setRuntime.isPending} onclick={() => saveRuntime(null)}>Use the settings file's</button>
+      </p>
+    {/if}
+    {#if runtimeError}<p class="page__foot fail" role="alert">{runtimeError}</p>{/if}
+  </form>
+  {#snippet footer()}
+    <button type="button" class="btn" onclick={() => (changing = false)}>Cancel</button>
+    <button type="submit" form="room-runtime-form" class="btn btn--primary" disabled={setRuntime.isPending}>
+      {setRuntime.isPending ? "Saving…" : "Save"}
+    </button>
+  {/snippet}
+</Modal>
 
 <Modal
   open={confirmingMove}
@@ -240,5 +301,7 @@
     margin-top: var(--space-lg);
   }
   .runtime__text { min-width: 0; }
+  .runtime__actions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-xs); }
+  .runtime__file { color: var(--ink); text-decoration: underline; text-underline-offset: 0.2em; }
   .runtime .page__lead { margin-bottom: var(--space-xs); }
 </style>

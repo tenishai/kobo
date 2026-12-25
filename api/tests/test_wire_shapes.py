@@ -3387,7 +3387,8 @@ def test_an_admin_moves_every_agent_behind_the_room_onto_its_runtime_in_one_pres
         session.commit()
 
     before = client.get("/api/admin/runtime", headers=headers).json()
-    assert before == {"room_runtime_image": room, "behind": ["ada", "bo"], "held": ["held"], "running": False}
+    assert before == {"room_runtime_image": room, "file_runtime_image": room, "kept": False,
+                      "behind": ["ada", "bo"], "held": ["held"], "running": False}
 
     pressed = client.post("/api/admin/runtime/update-all", headers=headers)
     assert (pressed.status_code, pressed.json()) == (202, {"started": True, "agents": ["ada", "bo"]})
@@ -3411,6 +3412,55 @@ def test_an_admin_moves_every_agent_behind_the_room_onto_its_runtime_in_one_pres
     assert (after["behind"], after["held"]) == ([], ["held"])
     again = client.post("/api/admin/runtime/update-all", headers=headers)
     assert (again.status_code, again.json()) == (200, {"started": False, "agents": []})
+
+
+def test_an_admin_sets_the_rooms_runtime_and_the_room_keeps_it(tmp_path, fake_storage):
+    """Wire shape (2026-12-25): `PUT /api/admin/runtime` sets the runtime every
+    agent is built on, and the room keeps it, so moving the runtime is no
+    change to a settings file and no restart of the room. It moves no agent:
+    agents that follow the room read as behind until the press that moves
+    them, which then builds them on the new runtime. A reference outside the
+    registry the install's own runtime comes from is refused, and null puts
+    the room back on its settings file."""
+    file_runtime = "registry.example/agents/daedalus-runtime:v0.12.0"
+    newer = "registry.example/agents/daedalus-runtime:v0.19.1@sha256:" + "ab" * 32
+    github = FakeGitHub(clone_tree=_composed_tree(tmp_path))
+    client, headers = _client__api_admin_integrations(
+        tmp_path, fake_storage, _config(tmp_path, runtime_image=file_runtime), github=github, sero=None
+    )
+    with client.app.state.session_factory() as session:
+        session.add(Agent(name="ada", persona=PERSONA, model_id="m", status=AgentStatus.READY,
+                          repo_full_name="acme/agent-ada", built_runtime_image=file_runtime))
+        session.commit()
+    assert client.get("/api/admin/runtime", headers=headers).json()["behind"] == []
+
+    for foreign in ("elsewhere.example/daedalus-runtime:v0.19.1", "  ", "registry.example/agents/a b"):
+        refused = client.put("/api/admin/runtime", headers=headers, json={"runtime_image": foreign})
+        assert refused.status_code == 422, foreign
+    assert client.app.state.config.runtime_image == file_runtime
+
+    saved = client.put("/api/admin/runtime", headers=headers, json={"runtime_image": f" {newer} "})
+    assert (saved.status_code, saved.json()) == (200, {
+        "room_runtime_image": newer, "file_runtime_image": file_runtime, "kept": True,
+        "behind": ["ada"], "held": [], "running": False,
+    })
+    # The room's own settings follow at once, and no agent has moved.
+    assert client.app.state.config.runtime_image == newer
+    assert github.push_count == 0
+    with client.app.state.session_factory() as session:
+        change = session.query(AuditLog).filter_by(action="runtime.put").one()
+        assert (change.actor, change.summary) == ("ops@example.com", "Set the room's runtime to daedalus-runtime:v0.19.1")
+        assert change.detail == {"before": {"runtime_image": file_runtime}, "after": {"runtime_image": newer}}
+
+    # The press moves the agent onto what was set here.
+    assert client.post("/api/admin/runtime/update-all", headers=headers).status_code == 202
+    client.app.state.runtime_move_thread.join(timeout=30)
+    assert newer in github.pushed_file("Dockerfile")
+    assert client.get("/api/admin/runtime", headers=headers).json()["behind"] == []
+
+    # Null follows the settings file again.
+    back = client.put("/api/admin/runtime", headers=headers, json={"runtime_image": None}).json()
+    assert (back["room_runtime_image"], back["kept"], back["behind"]) == (file_runtime, False, ["ada"])
 
 
 def _config(tmp_path, **overrides) -> Config:

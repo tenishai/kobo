@@ -213,6 +213,14 @@ through the room's chat is dropped too.
 **Org wiring**: a room serves one org. The org's config repo carries `org.yaml` — catalogs,
 models, groups, admin groups, the runtime pin — cloned at boot and merged over local defaults.
 The bootstrap CLI stands up a new org (config repo, buckets, seeded personas) idempotently.
+The runtime pin is also the room's to keep: an admin sets it under Admin, Services, Change
+runtime (`PUT /api/admin/runtime`), the room stores it, and from then on the file's
+`runtime_image` is only where the room started from. Every replica and the worker follow a
+save within a few seconds; no agent moves until it is updated.
+A room needs no config repo at all: with `org_repo` unset it runs on its own settings file,
+which then carries every one of those keys. A room with no GitHub organization always may; a
+room with one may once its own file names `skills_bucket` and `personas_bucket`, and until
+then reads as not set up, since nothing has told it where its catalogs live.
 The admin panel's **Reload org config** (`POST /api/admin/org/reload`) merges `org.yaml` over
 the boot-time local config again without a restart; models, groups and the people lists land at
 once, add-on URLs still need a restart.

@@ -2412,6 +2412,10 @@ export async function fetchAdminRoom(): Promise<AdminRoom> {
 /** Which agents are off the room's runtime (the Services page). */
 export type AdminRuntime = {
   room_runtime_image: string;
+  /** The runtime the room's settings file names: what the room follows until one is set here. Absent on an older server. */
+  file_runtime_image?: string;
+  /** Whether the room keeps a runtime set on this page, in place of its settings file's. */
+  kept?: boolean;
   /** Agents that follow the room and run an older runtime: the press moves these. */
   behind: string[];
   /** Agents that hold a runtime of their own: left where they are. */
@@ -2422,6 +2426,17 @@ export type AdminRuntime = {
 
 export async function fetchAdminRuntime(): Promise<AdminRuntime> {
   const res = await fetch("/api/admin/runtime");
+  return parse<AdminRuntime>(res);
+}
+
+/** Set the runtime every agent is built on; null follows the room's settings
+ * file again. It moves no agent: the answer lists who is now behind. */
+export async function setRoomRuntime(runtimeImage: string | null): Promise<AdminRuntime> {
+  const res = await fetch("/api/admin/runtime", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runtime_image: runtimeImage }),
+  });
   return parse<AdminRuntime>(res);
 }
 

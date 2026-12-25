@@ -66,6 +66,7 @@ from kobo_api import (
     room_models,
     room_notes,
     room_people,
+    room_runtime,
     room_repos,
     room_setup,
     skill_publishers,
@@ -953,6 +954,13 @@ class ConnectProjectsBody(BaseModel):
 
 class AdminLaneBody(BaseModel):
     access: str = Field(pattern="^(read|write)$")
+
+
+class RoomRuntimeBody(BaseModel):
+    """PUT /api/admin/runtime: the runtime every agent is built on, or null
+    to follow the room's settings file again (`kobo_api.room_runtime`)."""
+
+    runtime_image: str | None = Field(default=None, max_length=512)
 
 
 class AdminPeopleBody(BaseModel):
@@ -5061,16 +5069,62 @@ def create_app(
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
+        return JSONResponse(_room_runtime_answer(session))
+
+    def _room_runtime_answer(session: Session) -> dict:
+        """The room's runtime and who is off it. `kept` says whether the
+        room keeps the runtime itself (set on this page) or follows its
+        settings file, whose own value is `file_runtime_image` either way."""
         cfg: Config = app.state.config
         behind, held = agents_off_the_room_runtime(session, cfg.runtime_image)
-        return JSONResponse(
-            {
-                "room_runtime_image": cfg.runtime_image,
-                "behind": [a.name for a in behind],
-                "held": [a.name for a in held],
-                "running": _runtime_move_running(app),
-            }
-        )
+        return {
+            "room_runtime_image": cfg.runtime_image,
+            "file_runtime_image": app.state.file_config.runtime_image,
+            "kept": room_runtime.kept(session) is not None,
+            "behind": [a.name for a in behind],
+            "held": [a.name for a in held],
+            "running": _runtime_move_running(app),
+        }
+
+    @app.put("/api/admin/runtime")
+    def admin_set_runtime(
+        payload: RoomRuntimeBody, request: Request, session: Session = Depends(get_session),  # noqa: B008
+    ) -> JSONResponse:
+        """Set the runtime every agent is built on, or with null follow the
+        room's settings file again. From the first save the room keeps it
+        (`kobo_api.room_runtime`) and the settings file's value is only
+        where the room started from, so moving the runtime needs no change
+        to a settings file and no restart of the room. Every replica and
+        the worker follow within a few seconds.
+
+        It moves no agent. Agents that follow the room show as behind it
+        until they are updated, one at a time on their own pages or all at
+        once with `POST /api/admin/runtime/update-all`: each restarts, and
+        when that happens stays a person's call. A new agent is built on it
+        from the moment it is saved.
+
+        422 for a reference outside the registry the install's own runtime
+        comes from; 409 while agents are being moved, since a move reads the
+        runtime once at its start."""
+        blocked = _admin_panel_gate(request)
+        if blocked is not None:
+            return blocked
+        if _runtime_move_running(app):
+            return JSONResponse(
+                {"error": "agents are being moved to the room's runtime; change it when they have landed"},
+                status_code=409,
+            )
+        wanted: str | None = None
+        if payload.runtime_image is not None:
+            try:
+                wanted = room_runtime.checked(payload.runtime_image, file_runtime=app.state.file_config.runtime_image)
+            except room_runtime.BadRuntime as exc:
+                return JSONResponse({"error": str(exc)}, status_code=422)
+        actor, _kind = audit.actor_from(request)
+        room_runtime.save(session, wanted, actor=actor, before=app.state.config.runtime_image, request=request)
+        session.commit()
+        room_people.apply_quietly(app)
+        return JSONResponse(_room_runtime_answer(session))
 
     @app.post("/api/admin/runtime/update-all")
     def admin_update_every_agent(request: Request, session: Session = Depends(get_session)) -> JSONResponse:  # noqa: B008

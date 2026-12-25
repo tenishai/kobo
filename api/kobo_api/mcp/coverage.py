@@ -182,6 +182,7 @@ BY_DESIGN: dict[Route, Reason] = {
     ("DELETE", "/api/admin/roles/{role_id}"): Reason.ADMIN,
     ("GET", "/api/admin/room"): Reason.ADMIN,
     ("GET", "/api/admin/runtime"): Reason.ADMIN,
+    ("PUT", "/api/admin/runtime"): Reason.ADMIN,
     ("POST", "/api/admin/runtime/update-all"): Reason.ADMIN,
     ("GET", "/api/admin/skills/community/preview"): Reason.ADMIN,
     ("PUT", "/api/admin/skills/community/sources"): Reason.ADMIN,
