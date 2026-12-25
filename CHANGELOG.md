@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.139] - 2026-12-25
+
 ### Added
 
 - **The room's runtime is set from Admin, Services.** **Change runtime**, beside **Update every
