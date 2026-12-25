@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A connected Atlassian, Okta or Fastly can be saved again without removing it.** The
+  permission service keeps these three credentials itself and is handed one only when the
+  connection is saved, since nothing reads a stored one back. But a connected vendor's tile
+  leaves the Add an integration list, and **Replace** was drawn only for Slack and GitHub, so
+  the one way to type the credential again was to remove the connection, which revokes every
+  grant on it. Their rows now carry **Replace**. It opens the vendor's form over the same
+  row, on the kind and the access the row was saved with, with an Atlassian user account's
+  email filled in, so only the token is typed again. Grants are kept.
+
 ## [0.3.137] - 2026-12-23
 
 ### Changed

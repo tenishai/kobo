@@ -664,6 +664,46 @@ describe("AdminPanel", () => {
     expect(screen.getByText(/Turn on API token access for the Rovo MCP server/)).toBeTruthy();
   });
 
+  // Wire payload (POST /api/admin/integrations): a connected Atlassian is saved again from its
+  // row, over the same row. Its tile is gone once it is connected, and removing it to type the
+  // credential again would revoke every grant on it.
+  it("saves a connected Atlassian again from its row, on the kind and the access it was saved with", async () => {
+    const ATLASSIAN = {
+      id: "atlassian", vendor: "atlassian", name: "Atlassian", base_access: "write", state: "applied", state_detail: "credential stored",
+      credential_ref: "apps/kobo/integrations/atlassian", spec: { auth: "token", identity: { email: "jira-bot@example.com" }, secret_keys: ["TOKEN"] },
+      created_by: "kyle@example.com", created_at: "", updated_at: "",
+    };
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/addons": ADDONS,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r@sha256:1", cluster: "agents-dev", delivery_backend: "deployed" },
+      "/api/admin/integrations": { integrations: [ATLASSIAN] },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    expect(await screen.findByText("Atlassian")).toBeTruthy();
+    // No tile to add it a second time; the row itself offers the save.
+    await fireEvent.click(screen.getByRole("button", { name: "Add integration" }));
+    expect(await screen.findByRole("heading", { name: "Add an integration" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add Atlassian" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    // A row that names an email is a user account's: the form opens on that kind, with the
+    // email it holds and the access the row has. Only the token is typed again.
+    expect((await screen.findByRole("radio", { name: /A user account/ }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Email of the account the token belongs to") as HTMLInputElement).value).toBe("jira-bot@example.com");
+    expect((screen.getByRole("radio", { name: "read and write" }) as HTMLInputElement).checked).toBe(true);
+    await fireEvent.input(screen.getByLabelText("API token"), { target: { value: "token-typed-again" } });
+    await fireEvent.click(document.querySelector<HTMLButtonElement>('button[type="submit"][form="integration-form"]')!);
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    await waitFor(() => expect(posts().length).toBe(1));
+    expect(JSON.parse(String(posts()[0]?.[1]?.body))).toMatchObject({
+      vendor: "atlassian", name: "Atlassian", auth: "basic_token", base_access: "write",
+      identity: { email: "jira-bot@example.com" }, secrets: { TOKEN: "token-typed-again" },
+    });
+  });
+
   it("AWS offers one account with its Bedrock models: the tick and the region reach the form's identity under aws_role", async () => {
     // kobo#390. Picking One account turns the sheet into a direct role; ticking Bedrock asks
     // the page for the permissions block and submits the provider and region with the ARN.
