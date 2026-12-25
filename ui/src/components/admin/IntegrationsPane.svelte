@@ -34,7 +34,7 @@
     setGcpChangeAccountMutation,
     setIntegrationWriteAccessMutation,
   } from "../../lib/queries";
-  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SAVED_AGAIN, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
+  import { AMPLITUDE_AUTH, AMPLITUDE_REGIONS, FASTLY_AUTH, MCP_SERVER, MCP_SERVER_AUTH, MCP_SIGN_INS, type McpSignIn as McpSignInKind, OTHER, ROOM_VENDORS, SELF_HOSTED, SELF_HOSTED_AUTH, SELF_HOSTED_SUMMARY, WIZ_AUTH, catalogFor, tileId, vendorEntry, type CatalogEntry, ATLASSIAN_KINDS, type AtlassianKind, type CatalogField } from "../../lib/admin/catalog";
   import { whenDay } from "../../lib/time";
 
   // `accessOn`: the permission service is on, so Datadog connects as a service account
@@ -282,22 +282,25 @@
     atlassianKind = entry.id === "atlassian" && replacing && (replacing.spec.auth === "basic_token" || replacing.spec.identity?.email) ? "user" : "service";
     awsMode = "org";
     useBedrock = false;
-    keepsLog = false;
     const server = entry.id === MCP_SERVER;
+    // A server that was connected as keeping its own audit log still does: the tick is the row's.
+    keepsLog = Boolean(server && replacing?.spec.identity?.audit_log);
     // Replace opens on the way the server signs the room in today; a row from before the choice is a fixed token.
     mcpSignIn = entry.preset ? "token" : server && replacing ? (MCP_SIGN_INS.find((k) => k.id === replacing.spec.sign_in)?.id ?? "token") : "identity";
     mcpGroups = server && replacing ? [...(replacing.spec.groups ?? [])] : [];
-    // Replacing Wiz keeps what is not secret: only the client secret is typed again.
-    const wizKept = entry.auth === WIZ_AUTH && replacing?.spec.auth === WIZ_AUTH;
-    const kept: Record<string, string | undefined> = server && replacing
-      ? { owner: replacing.spec.identity?.owner, token_url: replacing.spec.token_url, client_id: replacing.spec.identity?.client_id }
-      : wizKept ? { client_id: replacing.spec.identity?.client_id, data_center: replacing.spec.identity?.data_center }
-      // Saving a kept credential again keeps what is not secret: only the token is typed again.
-      : replacing && SAVED_AGAIN.has(entry.id) ? { email: replacing.spec.identity?.email }
+    // Replacing keeps what is not secret: the row's own readable values fill the form (an
+    // Atlassian account's email, a client id, a server's owner and token address), so only a
+    // secret is typed again. A row saved by an earlier kind holds none of them and opens empty.
+    const kept: Record<string, string | undefined> = replacing
+      ? {
+          ...Object.fromEntries(entry.fields.filter((f) => !f.secret).map((f) => [f.key, replacing.spec.identity?.[f.key]])),
+          ...(server ? { token_url: replacing.spec.token_url } : {}),
+        }
       : {};
-    // Amplitude's second connection is the other data region, named for it.
-    const second = entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
-    const region = entry.auth === AMPLITUDE_AUTH ? (amplitudeOpen[0] ?? AMPLITUDE_REGIONS[0]) : "";
+    // Amplitude's second connection is the other data region, named for it; a connection
+    // that is replaced stays in its own.
+    const second = !replacing && entry.auth === AMPLITUDE_AUTH && amplitudeOpen.length < AMPLITUDE_REGIONS.length;
+    const region = entry.auth !== AMPLITUDE_AUTH ? "" : replacing ? amplitudeRegion(replacing) : (amplitudeOpen[0] ?? AMPLITUDE_REGIONS[0]);
     form = {
       entry,
       mode: replacing ? "replace" : entry.id === "aws" ? "org" : entry.id === "gcp" ? "gcp" : entry.id === "azure" ? "azure" : "other",
@@ -306,14 +309,14 @@
       name: entry.preset?.name || replacing?.name || (entry.id === "aws" || entry.id === "gcp" || entry.id === "azure" || entry.id === SELF_HOSTED || server ? "" : second ? `${entry.name} ${region.toUpperCase()}` : entry.name),
       // A server's address is shown whole and sent back exactly as it stands.
       address: entry.preset?.url || (server && replacing?.spec.url) || (entry.address ?? ""),
-      base_access: replacing && (server || SAVED_AGAIN.has(entry.id)) ? replacing.base_access : "read",
+      base_access: replacing ? replacing.base_access : "read",
       trust: "untrusted",
       // The AWS sheet binds the pasted ARN to `role_arn` whatever the catalogue field is called;
       // the Google Cloud sheet owns its fields the same way.
       values: entry.id === "aws" ? { role_arn: "", models_region: BEDROCK_DEFAULT_REGION }
         : entry.id === "gcp" ? { project: "", parent_resource: "", models_project: "", models_location: VERTEX_DEFAULT_LOCATION, change_service_account: "" }
         : entry.id === "azure" ? { tenant_id: "", client_id: "", parent_resource: "", subscription: "" }
-        : Object.fromEntries(entry.fields.map((f) => [f.key, kept[f.key] || (f.key === "region" && region) || ""])),
+        : Object.fromEntries(entry.fields.map((f) => [f.key, (f.key === "region" && region) || kept[f.key] || ""])),
     };
   }
 
@@ -324,9 +327,11 @@
     if (entry.id !== "atlassian" || atlassianKind !== "service") return entry.fields;
     return entry.fields.filter((f) => f.key !== "email");
   }
-  // A data region the room already holds a connection for is not offered again.
+  // A data region the room already holds a connection for is not offered again; a connection
+  // that is replaced offers only its own.
   function fieldChoices(entry: CatalogEntry, f: CatalogField): { value: string; label: string }[] {
     if (entry.auth !== AMPLITUDE_AUTH) return f.choices ?? [];
+    if (form?.mode === "replace") return (f.choices ?? []).filter((c) => c.value === form?.values.region);
     return (f.choices ?? []).filter((c) => (amplitudeOpen as readonly string[]).includes(c.value));
   }
   function fieldLabel(entry: CatalogEntry, f: CatalogField): string {
@@ -473,11 +478,14 @@
     );
   }
 
+  /** The form a row opens again: the listed vendor's tile it was made from, else its vendor's own. */
+  function formOf(row: AdminIntegration): CatalogEntry | undefined {
+    return (row.spec.catalog && known.find((c) => c.preset?.id === row.spec.catalog)) || known.find((c) => !c.preset && c.id === row.vendor) || undefined;
+  }
   /** Replace (kobo#377): the same Add, with new values, over the row the room holds
    * or the one the deployment config stands behind; the room's value wins. */
   function openReplace(row: AdminIntegration): void {
-    // A connection made from a listed vendor's tile opens that tile again.
-    const entry = (row.spec.catalog && known.find((c) => c.preset?.id === row.spec.catalog)) || known.find((c) => !c.preset && c.id === row.vendor);
+    const entry = formOf(row);
     if (entry) openConnect(entry, row);
   }
 
@@ -546,10 +554,20 @@
   );
   const fromDeployment = (i: AdminIntegration): boolean => i.spec.source === "deployment";
   const roomOwn = (i: AdminIntegration): boolean => ROOM_VENDORS.has(i.vendor) && i.spec.source !== "access";
-  // A connection whose credential the permission service keeps is handed over only on a save,
-  // and nothing reads a stored one back. Its tile goes once it is connected, so its row offers
-  // the save again: removing it to type the credential again would revoke every grant on it.
-  const savedAgain = (i: AdminIntegration): boolean => SAVED_AGAIN.has(i.vendor) && known.some((c) => !c.preset && c.id === i.vendor);
+  // Every connection whose form takes something typed offers the save again from its row: a
+  // new token, a new client secret, a server's new address. Nothing reads a stored credential
+  // back, a connected vendor's tile leaves the Add an integration list, and removing the
+  // connection to type it again would revoke every grant on it. Not a cloud, whose row is
+  // changed by Edit, by its picker and by Check; not a self-hosted endpoint, which stays
+  // addable; not a connection with nothing to type (Google Workspace); and not one whose
+  // vendor has no form here.
+  const CLOUDS = new Set(["aws", "gcp", "azure"]);
+  function replaceable(i: AdminIntegration): boolean {
+    if (ROOM_VENDORS.has(i.vendor)) return roomOwn(i);
+    if (CLOUDS.has(i.vendor) || selfHosted(i)) return false;
+    const entry = formOf(i);
+    return entry !== undefined && (entry.id === MCP_SERVER || entry.fields.some((f) => f.secret));
+  }
 </script>
 
 <section class="panel page" aria-labelledby="integrations-heading">
@@ -653,7 +671,7 @@
                   <span class="quiet" title="Set in the deployment config. Replace to hold it in the room instead; the room's value wins.">set in the deployment config</span>
                   <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                 {:else}
-                  {#if roomOwn(i) || savedAgain(i)}
+                  {#if replaceable(i)}
                     <button type="button" class="btn btn--quiet" onclick={() => openReplace(i)}>Replace</button>
                   {/if}
                   {#if hasEdit(i)}

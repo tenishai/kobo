@@ -298,11 +298,6 @@ export function tileId(c: CatalogEntry): string {
 /** The vendors whose credential is also the room's own (kobo#377). */
 export const ROOM_VENDORS = new Set(["slack", "github"]);
 
-/** The vendors whose credential the permission service keeps for itself, handed to it on a
- * save and never read back (api `admin_integrations._keep_credential`): a connected one is
- * saved again from its row. */
-export const SAVED_AGAIN = new Set(["atlassian", "okta", "fastly"]);
-
 export function catalogEntry(id: string): CatalogEntry | undefined {
   return CATALOG.find((c) => c.id === id);
 }

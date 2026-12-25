@@ -1241,6 +1241,69 @@ describe("AdminPanel", () => {
     expect(screen.queryByRole("button", { name: "Add Amplitude" })).toBeNull();
   });
 
+  // Wire payload (POST /api/admin/integrations): every connection whose form takes something
+  // typed is saved again from its row, over the same row, on what the row already says.
+  it("Replace is on every connection with something to type: a custom MCP server and Amplitude keep their row's own values", async () => {
+    const ORDERS = {
+      id: "order-tools", vendor: "mcp", name: "Order tools", base_access: "write", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "mcp_server", url: "https://tools.example.com/mcp", identity: { owner: "dana@example.com", audit_log: "yes" }, groups: ["growth"], tools: { read: ["get_order"], write: ["refund_order"] } },
+      created_by: "k", created_at: "2026-12-02T10:00:00Z", updated_at: "2026-12-02T10:00:00Z",
+    };
+    const AMPLITUDE_EU = {
+      id: "amplitude-eu", vendor: "amplitude", name: "Amplitude EU", base_access: "read", state: "applied", state_detail: null, credential_ref: null,
+      spec: { auth: "amplitude_service_account", address: "https://mcp.example.com/mcp", identity: { client_id: "sa-456", region: "eu" } },
+      created_by: "k", created_at: "2026-12-07T10:00:00Z", updated_at: "2026-12-07T10:00:00Z",
+    };
+    // Nothing to type, and a cloud: neither row offers it.
+    const WORKSPACE = { id: "gworkspace", vendor: "gworkspace", name: "Google Workspace", base_access: "read", state: "applied", state_detail: null, credential_ref: null, spec: { auth: "google_workspace", identity: {} }, created_by: "k", created_at: "", updated_at: "" };
+    const AWS_ORG = { id: "acme-aws", vendor: "aws", name: "acme-aws", base_access: "read", state: "applied", state_detail: null, credential_ref: null, spec: { auth: "aws_hub", kind: "org", identity: {} }, created_by: "k", created_at: "", updated_at: "" };
+    vi.unstubAllGlobals();
+    stubFetch({
+      "/api/whoami": ADMIN_WHOAMI,
+      "/api/admin/room": { org_repo: "example/kobo-config", runtime_image: "r", cluster: "c", delivery_backend: "deployed" },
+      "/api/admin/addons": { addons: [{ id: "access", name: "Access", summary: "", state: "on", detail: "", keys: [], owner: "" }] },
+      "/api/admin/integrations/mcp/setup": MCP_SETUP,
+      "/api/admin/integrations": { integrations: [ORDERS, AMPLITUDE_EU, WORKSPACE, AWS_ORG] },
+      "/api/catalog/groups": { groups: [{ name: "shared", kind: "shared" }, { name: "growth", kind: "engineering" }] },
+    });
+    navigate({ page: "admin", pane: "integrations" });
+    renderWithClient(AdminPanel);
+    const rowOf = async (name: string) => within((await screen.findByText(name)).closest("tr") as HTMLElement);
+    const posts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === "/api/admin/integrations" && init?.method === "POST");
+    const submit = () => fireEvent.click(document.querySelector<HTMLButtonElement>('button[type="submit"][form="integration-form"]')!);
+    expect((await rowOf("Google Workspace")).queryByRole("button", { name: "Replace" })).toBeNull();
+    expect((await rowOf("acme-aws")).queryByRole("button", { name: "Replace" })).toBeNull();
+
+    // The server: its name, its address, its owner and its access are the row's; the token is typed.
+    await fireEvent.click((await rowOf("Order tools")).getByRole("button", { name: "Replace" }));
+    expect((await screen.findByLabelText("Server address") as HTMLInputElement).value).toBe("https://tools.example.com/mcp");
+    expect((screen.getByLabelText("Owner's email") as HTMLInputElement).value).toBe("dana@example.com");
+    expect((screen.getByLabelText("This server keeps its own audit log of the calls it takes") as HTMLInputElement).checked).toBe(true);
+    await fireEvent.input(screen.getByLabelText("Token the room calls it with"), { target: { value: "new-server-token" } });
+    await submit();
+    await waitFor(() => expect(posts().length).toBe(1));
+    const server = JSON.parse(String(posts()[0]?.[1]?.body));
+    expect(server).toMatchObject({
+      vendor: "mcp", name: "Order tools", auth: "mcp_server", address: "https://tools.example.com/mcp", base_access: "write",
+      secrets: { TOKEN: "new-server-token" }, groups: ["growth"],
+    });
+    expect(server.identity).toMatchObject({ owner: "dana@example.com", audit_log: "yes" });
+
+    // The save closes the form before the next row is opened.
+    await waitFor(() => expect(document.querySelector("#integration-form")).toBeNull());
+
+    // Amplitude stays in its own data region, under its own name, with its client id.
+    await fireEvent.click((await rowOf("Amplitude EU")).getByRole("button", { name: "Replace" }));
+    expect([...(await screen.findByLabelText("Data region") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["eu"]);
+    expect((screen.getByLabelText("Service account client ID") as HTMLInputElement).value).toBe("sa-456");
+    await fireEvent.input(screen.getByLabelText("Service account client secret"), { target: { value: "new-amp-secret" } });
+    await submit();
+    await waitFor(() => expect(posts().length).toBe(2));
+    expect(JSON.parse(String(posts()[1]?.[1]?.body))).toMatchObject({
+      vendor: "amplitude", name: "Amplitude EU", base_access: "read", identity: { client_id: "sa-456", region: "eu" }, secrets: { CLIENT_SECRET: "new-amp-secret" },
+    });
+  });
+
   it("People reads the real lists and the real queue", async () => {
     navigate({ page: "admin", pane: "people" });
     renderWithClient(AdminPanel);
