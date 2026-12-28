@@ -90,6 +90,13 @@ def test_a_resident_is_handed_a_key_and_the_models_and_both_are_kept_true(room):
     room.sync()
     assert room.key()["hash"] == key_hash(room.secret()["MODELS_GATEWAY_KEY"])
 
+    # The gateway counts that new key from zero; what was spent this month still counts against the limit.
+    room.metered.counted["resident:chat"] = 0.0
+    room.metered.log.append((datetime.now(UTC).date().isoformat(), "resident:chat", 2.5))
+    room.kubectl.secrets.clear()
+    room.sync()
+    assert room.gateway.key_budgets()["resident:chat"]["spend"] == 2.5
+
     # The config stops naming it: its key goes, and an agent's of the same name stays.
     room.gateway.mint_key("chat", ["small"], alias="agent:chat")
     room.sync(room.config.model_copy(update={"residents": []}))

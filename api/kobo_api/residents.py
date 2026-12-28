@@ -93,8 +93,14 @@ def _deliver(gateway: AgentGatewayModels, kubectl, config: Config, resident: Res
     held = kubectl.secret_literals(resident.namespace, secret, missing_ok=True)
     key = held.get(MODELS_GATEWAY_KEY_ENV) or ""
     if not gateway.keep_key(alias, key, list(offered)):
-        # Not revoked first: a key that replaces one keeps what was spent this month.
+        # The gateway counts a new key from zero, also under a name it knows. Revoked first, the
+        # key has no month yet, so `rebase` puts what was already spent this month back on it.
+        gateway.revoke_key(alias)
         key = gateway.mint_key(resident.name, list(offered), alias=alias, max_budget=limit)
+        try:
+            gateway.rebase(only=alias)
+        except ClientError as exc:
+            log.warning("residents: this month's spend is not on %s's new key yet: %s", resident.name, exc)
         log.info("residents: a new model key for %s", resident.name)
     wanted = {
         MODELS_GATEWAY_KEY_ENV: key, URL_KEY: config.models_gateway_url,
