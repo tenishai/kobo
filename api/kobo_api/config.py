@@ -330,6 +330,18 @@ class CloudAccount(BaseModel):
         return self.integration or self.name
 
 
+class Resident(BaseModel):
+    """A program the install runs beside the room that calls the room's models
+    with a key of its own (`kobo_api.residents`). `label` is the name people
+    read (default: the name); `namespace` is where its key is delivered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{0,38}[a-z0-9]$")
+    label: str = Field(default="", max_length=64)
+    namespace: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
 # Says a room with no sign-in is open on purpose, for a laptop run that has no
 # config file to say it in (`Config.open_room_problem`).
 ALLOW_UNAUTHENTICATED_ENV = "KOBO_ALLOW_UNAUTHENTICATED"
@@ -349,6 +361,13 @@ class Config(BaseModel):
     # floor, and several security switches are off when their key is absent:
     # `iap_audiance: x` ran the room with no authentication and nothing said so.
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("residents")
+    @classmethod
+    def _one_resident_per_name(cls, value: list[Resident]) -> list[Resident]:
+        if len({r.name for r in value}) != len(value):
+            raise ValueError("two residents have the same name")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -483,6 +502,11 @@ class Config(BaseModel):
     # one (a single-machine install does). With it, the setup form offers the
     # model servers people run on their own machine (`kobo_api.room_setup`).
     local_models_host: str = ""
+    # Programs the install runs beside the room, such as a chat app, that call
+    # the room's models with a key of their own: counted on the Usage page and
+    # held to a monthly limit there (`kobo_api.residents`). Needs
+    # `agentgateway_admin_url`. Taking one out of the list takes its key back.
+    residents: list[Resident] = Field(default_factory=list)
     # Public repositories whose skills an admin may add to the room's catalog
     # (`kobo_api.community_skills`): `owner/repo` on GitHub or
     # `gitlab.com/group/project`, with `:folder` after it for one folder of

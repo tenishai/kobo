@@ -7,7 +7,7 @@
   // limit cannot stop it.
   import { createMutation, createQuery, useQueryClient } from "@tanstack/svelte-query";
   import Modal from "../Modal.svelte";
-  import { errorMessage, formatCost, type SpendLimitLine } from "../../lib/api";
+  import { errorMessage, formatCost, type SpendLimitState } from "../../lib/api";
   import { formatHash } from "../../lib/router.svelte";
   import { putSpendLimitMutation, spendLimitsQuery } from "../../lib/queries";
   import { toast } from "../../lib/toast.svelte";
@@ -17,12 +17,22 @@
   const put = createMutation(() => (putSpendLimitMutation(queryClient)));
 
   type Choice = "room" | "none" | "amount";
-  // What the dialog is editing: the room's limit, or one agent's.
-  let editing = $state<{ agent: string | null } | null>(null);
+  // One line of the table: an agent, or a program that runs beside the room.
+  type Line = SpendLimitState & { name: string; who: { agent: string } | { resident: string } };
+  // What the dialog is editing: the room's limit (no `line`), or one line's.
+  let editing = $state<{ line: Line | null } | null>(null);
   let choice = $state<Choice>("none");
   let amount = $state("");
 
   const room = $derived(limits.data?.measured ? limits.data.room : null);
+  const lines = $derived<Line[]>(
+    limits.data?.measured
+      ? [
+          ...limits.data.residents.map((r) => ({ ...r, name: r.label, who: { resident: r.resident } })),
+          ...limits.data.agents.map((a) => ({ ...a, name: a.agent, who: { agent: a.agent } })),
+        ]
+      : [],
+  );
   const dollars = $derived(Number(amount));
   const amountOk = $derived(amount.trim() !== "" && Number.isFinite(dollars) && dollars >= 0.01 && dollars <= 1_000_000);
 
@@ -37,22 +47,22 @@
   function editRoom(): void {
     choice = room === null ? "none" : "amount";
     amount = room === null ? "" : String(room);
-    editing = { agent: null };
+    editing = { line: null };
   }
 
-  function editAgent(line: SpendLimitLine): void {
+  function editLine(line: Line): void {
     choice = !line.custom ? "room" : line.limit === null ? "none" : "amount";
     amount = line.custom && line.limit !== null ? String(line.limit) : "";
-    editing = { agent: line.agent };
+    editing = { line };
   }
 
   function save(event: SubmitEvent): void {
     event.preventDefault();
     if (editing === null || (choice === "amount" && !amountOk)) return;
-    const agent = editing.agent;
+    const line = editing.line;
     const limit = choice === "amount" ? dollars : null;
     put.mutate(
-      agent === null ? { agent: null, limit } : { agent, custom: choice !== "room", limit },
+      line === null ? { agent: null, limit } : { ...line.who, custom: choice !== "room", limit },
       {
         onSuccess: (out) => {
           editing = null;
@@ -83,7 +93,7 @@
       <button type="button" class="btn" onclick={editRoom}>Edit</button>
     </div>
   </div>
-  {#if view.agents.length === 0}
+  {#if lines.length === 0}
     <p class="page__foot">No agents yet.</p>
   {:else}
     <div class="table-card">
@@ -92,11 +102,17 @@
           <tr><th>Agent</th><th class="num">Own limit</th><th class="num">Room limit</th><th class="num">Spent this month</th><th></th></tr>
         </thead>
         <tbody>
-          {#each view.agents as line (line.agent)}
+          {#each lines as line (JSON.stringify(line.who))}
             <tr>
               <td>
-                <a class="name" href={formatHash({ page: "agent", name: line.agent, tab: "harness" })}>{line.agent}</a>
-                {#if line.keyed === false}
+                {#if "agent" in line.who}
+                  <a class="name" href={formatHash({ page: "agent", name: line.who.agent, tab: "harness" })}>{line.name}</a>
+                {:else}
+                  <span class="name">{line.name}</span> <span class="quiet">not an agent</span>
+                {/if}
+                {#if line.keyed === false && "resident" in line.who}
+                  <span class="note note--warn">Has no model key yet, so it cannot call a model.</span>
+                {:else if line.keyed === false}
                   <span class="note">Calls its model directly, so a limit cannot stop it.</span>
                 {:else if line.on_gateway === false}
                   <span class="note note--warn">Not in force yet. Save its limit again.</span>
@@ -107,7 +123,7 @@
               <td class="num">{#if line.custom}{limitText(line.limit)}{:else}<span class="quiet">Not set</span>{/if}</td>
               <td class="num" class:quiet={line.custom}>{limitText(view.room)}</td>
               <td class="num">{formatCost(line.spent)}</td>
-              <td class="num"><button type="button" class="btn" aria-label={`Edit ${line.agent}'s monthly spend limit`} onclick={() => editAgent(line)}>Edit</button></td>
+              <td class="num"><button type="button" class="btn" aria-label={`Edit ${line.name}'s monthly spend limit`} onclick={() => editLine(line)}>Edit</button></td>
             </tr>
           {/each}
         </tbody>
@@ -119,14 +135,14 @@
 <Modal
   open={editing !== null}
   title="Edit monthly spend limit"
-  description={editing?.agent ? `For ${editing.agent}. Its own limit takes the place of the room's.` : "For every agent that has no limit of its own."}
+  description={editing?.line ? `For ${editing.line.name}. Its own limit takes the place of the room's.` : "For every agent that has no limit of its own."}
   size="narrow"
   onclose={() => (editing = null)}
 >
   <form id="spend-limit-form" class="form" onsubmit={save}>
     <fieldset class="field field--group">
       <legend class="field__label">Limit</legend>
-      {#if editing?.agent}
+      {#if editing?.line}
         <label class="option"><input type="radio" name="spend-limit" value="room" bind:group={choice} /> The room's limit ({room === null ? "none" : formatCost(room)})</label>
       {/if}
       <label class="option"><input type="radio" name="spend-limit" value="none" bind:group={choice} /> No limit</label>

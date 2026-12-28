@@ -2487,6 +2487,8 @@ export type RoomSpend =
       total: SpendTotals;
       other: SpendTotals;
       agents: ({ agent: string; removed: boolean } & SpendTotals)[];
+      /** Programs that run beside the room and are not agents, such as a chat app. */
+      residents: ({ resident: string; label: string; removed: boolean } & SpendTotals)[];
       /** Agents that call their model directly, so nothing they do is counted. */
       uncounted: string[];
     };
@@ -2506,8 +2508,9 @@ export async function fetchRoomSpend(days: number): Promise<RoomSpend> {
  * room's. `keyed: false` is an agent that calls its model directly, so
  * nothing can stop it. `on_gateway: false` is a limit the model gateway
  * does not hold yet; saving again retries it. */
-export type SpendLimitLine = {
-  agent: string;
+export type SpendLimitLine = { agent: string } & SpendLimitState;
+
+export type SpendLimitState = {
   custom: boolean;
   limit: number | null;
   spent: number;
@@ -2519,17 +2522,17 @@ export type SpendLimitLine = {
  * own; `resets` is the day every count starts over. */
 export type SpendLimits =
   | { measured: false }
-  | { measured: true; room: number | null; resets: string; agents: SpendLimitLine[] };
+  | { measured: true; room: number | null; resets: string; agents: SpendLimitLine[]; residents: ({ resident: string; label: string } & SpendLimitState)[] };
 
 export async function fetchSpendLimits(): Promise<SpendLimits> {
   const res = await fetch("/api/admin/spend/limits");
   return parse<SpendLimits>(res);
 }
 
-/** `agent: null` sets the room's limit. For an agent, `custom: false` puts
+/** Neither an agent nor a resident sets the room's limit. For one of them, `custom: false` puts
  * it back on the room's limit and `custom: true` with `limit: null` takes
  * its limit off. `failed` names agents whose key did not take the limit. */
-export type SpendLimitChange = { agent: string | null; custom?: boolean; limit: number | null };
+export type SpendLimitChange = { agent?: string | null; resident?: string; custom?: boolean; limit: number | null };
 
 export async function putSpendLimit(change: SpendLimitChange): Promise<{ failed: string[] }> {
   const res = await fetch("/api/admin/spend/limits", {

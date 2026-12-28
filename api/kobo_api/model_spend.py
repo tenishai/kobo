@@ -20,6 +20,7 @@ from kobo_api.clients import ModelsGatewayClient
 WINDOWS = (7, 30, 90)
 DEFAULT_WINDOW = 30
 _AGENT_PREFIX = "agent:"
+_RESIDENT_PREFIX = "resident:"  # `kobo_api.residents`
 
 
 def window(days: int, today: date) -> tuple[str, str]:
@@ -85,20 +86,25 @@ def agent_spend(rows: list[dict], agent_name: str) -> dict[str, Any]:
     }
 
 
-def room_spend(rows: list[dict], agent_names: set[str]) -> dict[str, Any]:
+def room_spend(rows: list[dict], agent_names: set[str], residents: dict[str, str] | None = None) -> dict[str, Any]:
     """The room's use across `rows`, one line per agent that made a call,
     most expensive first. An agent the room no longer has keeps its line,
-    marked `removed`. Calls made with a key the room did not mint for an
-    agent are summed under `other`."""
+    marked `removed`, and so does a resident (`residents`: the label of each
+    one the room has, by name). Calls made with any other key are summed
+    under `other`."""
+    residents = residents or {}
     total = _empty()
     other = _empty()
     agents: dict[str, dict[str, Any]] = {}
+    beside: dict[str, dict[str, Any]] = {}
     for row in rows:
         for entry in ((row.get("breakdown") or {}).get("api_keys") or {}).values():
             alias = _alias(entry)
             _add(total, entry.get("metrics"))
             if alias.startswith(_AGENT_PREFIX):
                 _add(agents.setdefault(alias[len(_AGENT_PREFIX):], _empty()), entry.get("metrics"))
+            elif alias.startswith(_RESIDENT_PREFIX):
+                _add(beside.setdefault(alias[len(_RESIDENT_PREFIX):], _empty()), entry.get("metrics"))
             else:
                 _add(other, entry.get("metrics"))
     return {
@@ -107,5 +113,10 @@ def room_spend(rows: list[dict], agent_names: set[str]) -> dict[str, Any]:
         "agents": sorted(
             ({"agent": name, "removed": name not in agent_names, **_rounded(a)} for name, a in agents.items()),
             key=lambda a: (-a["cost"], -a["calls"], a["agent"]),
+        ),
+        "residents": sorted(
+            ({"resident": name, "label": residents.get(name, name), "removed": name not in residents, **_rounded(r)}
+             for name, r in beside.items()),
+            key=lambda r: (-r["cost"], -r["calls"], r["resident"]),
         ),
     }

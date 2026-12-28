@@ -313,6 +313,20 @@ class AgentGatewayModels:
     def key_aliases(self) -> set[str]:
         return set(self._file.state()["keys"])
 
+    def keep_key(self, alias: str, key: str, models: list[str]) -> bool:
+        """Have the key filed under `alias` call exactly `models`. False, with
+        nothing changed, when `key` is not the one filed there: whoever holds
+        it needs a new one."""
+        with self._file.lock:
+            state = self._file.state()
+            held = state["keys"].get(alias)
+            if held is None or held.get("hash") != key_hash(key):
+                return False
+            if held.get("models") != sorted(models):
+                held["models"] = sorted(models)
+                self._file.write(state)
+        return True
+
     def _counted(self) -> dict[str, float]:
         """What each key's never-reset count reads, by key name."""
         return {

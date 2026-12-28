@@ -62,6 +62,7 @@ from kobo_api import (
     model_names,
     model_providers,
     model_spend,
+    residents,
     room_credentials,
     room_models,
     room_notes,
@@ -1036,10 +1037,12 @@ class AdminSpendLimit(BaseModel):
     """One monthly spend limit from the admin panel. `agent` None is the
     room's limit, which every agent follows unless it has its own. For an
     agent, `custom` False puts it back on the room's limit; True with
-    `limit` None is no limit for that agent."""
+    `limit` None is no limit for that agent. `resident` names one of the
+    config's residents instead of an agent."""
 
     model_config = ConfigDict(extra="forbid")
     agent: str | None = Field(default=None, max_length=120)
+    resident: str | None = Field(default=None, max_length=120)
     custom: bool = True
     limit: float | None = None
 
@@ -5261,7 +5264,7 @@ def create_app(
         if rows is None:
             return JSONResponse({"measured": False, "days": days})
         names = {name for (name,) in session.query(Agent.name).all()}
-        spend = model_spend.room_spend(rows, names)
+        spend = model_spend.room_spend(rows, names, residents.labels(app.state.config))
         keyed = _keyed_agents()
         seen = {a["agent"] for a in spend["agents"]}
         uncounted = sorted(names - keyed - seen) if keyed is not None else []
@@ -5303,7 +5306,7 @@ def create_app(
         if gateway is None:
             return JSONResponse({"measured": False})
         try:
-            return JSONResponse(spend_limits.view(session, gateway, datetime.now(UTC).date()))
+            return JSONResponse(spend_limits.view(session, gateway, datetime.now(UTC).date(), app.state.config))
         except ClientError as exc:
             log.warning("spend limits read failed: %s", exc)
             return JSONResponse({"error": "couldn't read model use just now. Try again."}, status_code=502)
@@ -5324,10 +5327,24 @@ def create_app(
             return JSONResponse(
                 {"error": "this room has no model gateway, so nothing counts an agent's spend"}, status_code=409
             )
+        if payload.agent is not None and payload.resident is not None:
+            return JSONResponse({"error": "name an agent or a resident, not both"}, status_code=422)
+        cfg: Config = app.state.config
         actor = getattr(request.state, "iap_email", None) or "operator"
+        wanted: dict[str, float | None] = {}
+        beside: dict[str, float | None] = {}
         try:
-            if payload.agent is None:
+            if payload.resident is not None:
+                resident = next((r for r in cfg.residents if r.name == payload.resident), None)
+                if resident is None:
+                    return JSONResponse({"error": f"there is no resident {payload.resident!r}"}, status_code=404)
+                event_id = residents.set_limit(
+                    session, resident, custom=payload.custom, limit=payload.limit, actor=actor, request=request,
+                )
+                beside = {resident.name: residents.limits(session, cfg)[resident.name]}
+            elif payload.agent is None:
                 event_id, wanted = spend_limits.set_room(session, payload.limit, actor=actor, request=request)
+                beside = residents.limits(session, cfg)
             else:
                 agent = session.query(Agent).filter_by(name=payload.agent).one_or_none()
                 if agent is None:
@@ -5341,7 +5358,9 @@ def create_app(
         # Committed before the gateway is asked: the calls below can be one
         # per agent, and no database connection waits on them.
         session.commit()
-        failed = spend_limits.apply(gateway, wanted, datetime.now(UTC).date())
+        today = datetime.now(UTC).date()
+        failed = {**spend_limits.apply(gateway, wanted, today),
+                  **spend_limits.apply(gateway, beside, today, residents.PREFIX)}
         if failed:
             names = ", ".join(sorted(failed))
             admin_store.mark_landed(

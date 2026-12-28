@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from kobo_api import admin_store
 from kobo_api.clients import ClientError, ModelsGatewayClient
+from kobo_api.config import Config
 from kobo_api.models import Agent
 
 log = logging.getLogger(__name__)
@@ -69,15 +70,16 @@ def next_reset(today: date) -> str:
     return (date(today.year + 1, 1, 1) if today.month == 12 else date(today.year, today.month + 1, 1)).isoformat()
 
 
-def month_spend(rows: list[dict]) -> dict[str, float]:
+def month_spend(rows: list[dict], prefix: str = _AGENT_PREFIX) -> dict[str, float]:
     """What each agent spent across `rows` (the gateway's days since the
-    first of the month), by agent name."""
+    first of the month), by agent name. Another `prefix` answers for the keys
+    filed under it (`kobo_api.residents`)."""
     spent: dict[str, float] = {}
     for row in rows:
         for entry in ((row.get("breakdown") or {}).get("api_keys") or {}).values():
             alias = str(((entry or {}).get("metadata") or {}).get("key_alias") or "")
-            if alias.startswith(_AGENT_PREFIX):
-                name = alias[len(_AGENT_PREFIX):]
+            if alias.startswith(prefix):
+                name = alias[len(prefix):]
                 spent[name] = spent.get(name, 0.0) + float(((entry or {}).get("metrics") or {}).get("spend") or 0)
     return spent
 
@@ -98,7 +100,9 @@ def _same(a: float | None, b: float | None) -> bool:
     return a == b if a is None or b is None else abs(a - b) < 0.005
 
 
-def apply(gateway: ModelsGatewayClient, wanted: dict[str, float | None], today: date) -> dict[str, str]:
+def apply(
+    gateway: ModelsGatewayClient, wanted: dict[str, float | None], today: date, prefix: str = _AGENT_PREFIX
+) -> dict[str, str]:
     """Put each agent's limit on its key. `wanted` is the limit by agent
     name. Answers the agents whose key could not be set, each with why; an
     agent with no key is not among them (it calls its model directly, and
@@ -117,13 +121,13 @@ def apply(gateway: ModelsGatewayClient, wanted: dict[str, float | None], today: 
         return dict.fromkeys(wanted, "the model gateway did not answer")
     month: dict[str, float] | None = None
     for name, limit in wanted.items():
-        key = held.get(f"{_AGENT_PREFIX}{name}")
+        key = held.get(f"{prefix}{name}")
         if key is None or (_same(key.get("max_budget"), limit) and key.get("monthly")):
             continue
         try:
             if not key.get("monthly"):
                 if month is None:
-                    month = month_spend(gateway.daily_activity(month_start(today), today.isoformat()))
+                    month = month_spend(gateway.daily_activity(month_start(today), today.isoformat()), prefix)
                 # Never above what the key has counted: the gateway only lowers a count.
                 gateway.set_key_spend(key["id"], round(min(month.get(name, 0.0), float(key.get("spend") or 0)), 4))
             gateway.set_key_budget(key["id"], limit)
@@ -165,27 +169,40 @@ def set_agent(
     return event.id, {agent.name: limit_for(agent, room_limit(session))}
 
 
-def view(session: Session, gateway: ModelsGatewayClient, today: date) -> dict[str, Any]:
-    """What the admin panel's spend limits table shows: the room's limit and
-    one line per agent, most spent first. `on_gateway` is whether the
+def view(session: Session, gateway: ModelsGatewayClient, today: date, config: Config) -> dict[str, Any]:
+    """What the admin panel's spend limits table shows: the room's limit,
+    one line per resident and one per agent, most spent first. `on_gateway` is whether the
     gateway holds the limit the room does: None when the agent has no key
     (nothing can hold a limit for it) or the gateway could not say."""
     room = room_limit(session)
     agents = [(a.name, a.spend_limit_custom, a.spend_limit) for a in session.query(Agent).order_by(Agent.name).all()]
-    spent = month_spend(gateway.daily_activity(month_start(today), today.isoformat()))
+    # Local import: residents reads this module's room limit.
+    from kobo_api import residents
+
+    own_limits, labels = residents.own_limits(session), residents.labels(config)
+    rows = gateway.daily_activity(month_start(today), today.isoformat())
     try:
         held: dict[str, dict] | None = gateway.key_budgets()
     except ClientError as exc:
         log.warning("could not read the model gateway's key limits: %s", exc)
         held = None
-    lines = []
-    for name, custom, own in agents:
-        limit = own if custom else room
-        key = held.get(f"{_AGENT_PREFIX}{name}") if held is not None else None
-        lines.append({
-            "agent": name, "custom": custom, "limit": limit, "spent": round(spent.get(name, 0.0), 4),
-            "keyed": None if held is None else key is not None,
-            "on_gateway": None if key is None else _same(key.get("max_budget"), limit),
-        })
-    lines.sort(key=lambda line: (-line["spent"], line["agent"]))
-    return {"measured": True, "room": room, "resets": next_reset(today), "agents": lines}
+
+    def lines(kind: str, prefix: str, callers: list[tuple[str, bool, float | None]]) -> list[dict[str, Any]]:
+        spent, out = month_spend(rows, prefix), []
+        for name, custom, own in callers:
+            limit = own if custom else room
+            key = held.get(f"{prefix}{name}") if held is not None else None
+            out.append({
+                kind: name, "custom": custom, "limit": limit, "spent": round(spent.get(name, 0.0), 4),
+                "keyed": None if held is None else key is not None,
+                "on_gateway": None if key is None else _same(key.get("max_budget"), limit),
+            })
+        return sorted(out, key=lambda line: (-line["spent"], line[kind]))
+
+    return {
+        "measured": True, "room": room, "resets": next_reset(today), "agents": lines("agent", _AGENT_PREFIX, agents),
+        "residents": [
+            {**line, "label": labels[line["resident"]]}
+            for line in lines("resident", residents.PREFIX, [(n, n in own_limits, own_limits.get(n)) for n in labels])
+        ],
+    }

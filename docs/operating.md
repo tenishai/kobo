@@ -554,6 +554,18 @@ each key stands alone.
 - *Model gateway.* `agentgateway_admin_url` beside `models_gateway_url` makes the same
   gateway the model gateway. Limits follow the calendar month. The Usage page reads the
   gateway's request log, so keep that log for as long as the page should look back.
+- *Programs beside the room.* `residents` names programs that are not agents and call the
+  room's models, such as a chat app: `{name, label, namespace}` each. It needs
+  `agentgateway_admin_url`. The room gives each one a key of its own, so the Usage page
+  counts it, and holds it to a monthly limit: the room's until an admin sets another there.
+  The namespace must exist. The room writes the Secret `<name>-models` in it, with
+  `MODELS_GATEWAY_KEY`, `MODELS_GATEWAY_URL` and `models.json` (the models it may call, with
+  their labels), and keeps it in step when the room's models change. It does this at boot
+  and at each such change, so restart the room if the namespace was made later. Past its
+  limit the gateway answers HTTP 429 with the code `budget_exceeded`. The gateway's network
+  policy must let the program's namespace reach the model port. Taking a program out of the
+  list takes its key back at the next boot. A model with no price is counted at $0, so a
+  limit never stops it.
 - *The first model.* With a model gateway and `models: []`, the room asks for its model on
   its first page. `local_models_host` is the name the room reaches its own machine by, so
   the form can find a model server there.

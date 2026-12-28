@@ -59,6 +59,9 @@ SETTING_KEYS: dict[str, int] = {
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
+    # The limit of each resident that has its own (`kobo_api.residents`):
+    # `{name: {"monthly": dollars or null}}`.
+    "spend.residents": 1,
     # How much of its model's limit an agent's long task may fill, and the
     # model limits an admin typed in (`kobo_api.context_use`):
     # `{"percent": int, "sizes": {catalogue id: tokens}}`.
