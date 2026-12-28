@@ -428,8 +428,10 @@ def sync_from_session(session: Session, clients: Clients | None, config: Config)
         result = sync_gateway(gateway, entries, rows, key_reader=read_key)
     except Exception as exc:  # noqa: BLE001 - the filler must never fail a connect or a boot
         log.warning("model gateway: the sync did not run: %s", exc)
-        return SyncResult(failure=f"the model gateway sync did not run: {exc}")
-    (log.warning if result.failure else log.info)("model gateway: %s", result.sentence())
+        result = SyncResult(failure=f"the model gateway sync did not run: {exc}")
+    else:
+        (log.warning if result.failure else log.info)("model gateway: %s", result.sentence())
+    # Also after a filler that failed: a resident's key does not wait on the models.
     try:
         from kobo_api import residents
 

@@ -99,7 +99,7 @@
     <div class="table-card">
       <table class="panel__table">
         <thead>
-          <tr><th>Agent</th><th class="num">Own limit</th><th class="num">Room limit</th><th class="num">Spent this month</th><th></th></tr>
+          <tr><th>Name</th><th class="num">Own limit</th><th class="num">Room limit</th><th class="num">Spent this month</th><th></th></tr>
         </thead>
         <tbody>
           {#each lines as line (JSON.stringify(line.who))}
@@ -135,7 +135,7 @@
 <Modal
   open={editing !== null}
   title="Edit monthly spend limit"
-  description={editing?.line ? `For ${editing.line.name}. Its own limit takes the place of the room's.` : "For every agent that has no limit of its own."}
+  description={editing?.line ? `For ${editing.line.name}. Its own limit takes the place of the room's.` : "For everything in the list that has no limit of its own."}
   size="narrow"
   onclose={() => (editing = null)}
 >

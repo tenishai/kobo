@@ -18,7 +18,8 @@ resident needs no other Secret of the room's, and no provider's key.
 (`model_providers.sync_from_session`): at boot and whenever the room's models
 change. Only a room whose model gateway is agentgateway has residents; it can
 say whether a key it is shown is the one it holds, which is how a Secret that
-was lost, or written by a second replica at the same moment, is put right.
+was lost, or written by a second replica at the same moment, is put right at
+the next sync.
 """
 
 from __future__ import annotations

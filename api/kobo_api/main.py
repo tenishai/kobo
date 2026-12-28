@@ -5317,8 +5317,8 @@ def create_app(
     ) -> JSONResponse:
         """Set the room's monthly spend limit or one agent's. The room keeps
         what was asked and then puts it on each key it covers; `failed`
-        names the agents whose key did not take it, and saving again
-        retries them."""
+        names the agents and residents whose key did not take it, and saving
+        again retries them."""
         blocked = _admin_panel_gate(request)
         if blocked is not None:
             return blocked
@@ -5359,8 +5359,9 @@ def create_app(
         # per agent, and no database connection waits on them.
         session.commit()
         today = datetime.now(UTC).date()
-        failed = {**spend_limits.apply(gateway, wanted, today),
-                  **spend_limits.apply(gateway, beside, today, residents.PREFIX)}
+        # A resident may have an agent's name, so its own says which it is.
+        failed = [*spend_limits.apply(gateway, wanted, today),
+                  *(f"{name} (not an agent)" for name in spend_limits.apply(gateway, beside, today, residents.PREFIX))]
         if failed:
             names = ", ".join(sorted(failed))
             admin_store.mark_landed(

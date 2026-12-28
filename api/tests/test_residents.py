@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from starlette.testclient import TestClient
 
-from kobo_api import residents
+from kobo_api import model_providers, residents, spend_limits
 from kobo_api.agentgateway_models import AgentGatewayModels, key_hash
 from kobo_api.clients import ClientError, Clients
 from kobo_api.config import Config, Resident
@@ -144,6 +144,35 @@ def test_a_residents_spend_has_its_own_line_and_its_own_limit(room):
     with room.sessions() as session:
         rows = session.query(AuditLog).filter(AuditLog.action == "spend_limit.set").order_by(AuditLog.id).all()
         assert rows[1].summary == "Set chat's monthly spend limit to $5.00" and rows[1].agent_name is None
+
+
+def test_a_failed_filler_does_not_keep_a_resident_from_its_key(room, monkeypatch):
+    def broken(*_, **__):
+        raise RuntimeError("filler broke")
+
+    monkeypatch.setattr(model_providers, "sync_gateway", broken)
+    with room.sessions() as session:
+        result = model_providers.sync_from_session(session, room.clients, room.config)
+    assert "filler broke" in result.failure
+    assert room.key()["hash"] == key_hash(room.secret()["MODELS_GATEWAY_KEY"])
+
+
+def test_a_resident_is_told_apart_from_an_agent_and_from_the_room(room, monkeypatch):
+    """One may be named like an agent, or be named `room`: the answer and the audit line still say which."""
+    room.config = room.config.model_copy(update={"residents": [Resident(name="room", namespace="chat-app")]})
+    room.sync()
+    client = TestClient(create_app(room.sessions, config=room.config, clients=room.clients))
+    monkeypatch.setattr(spend_limits, "apply", lambda _gateway, wanted, *_: {name: "refused" for name in wanted})
+    put = lambda **body: client.put("/api/admin/spend/limits", json=body).json()
+    assert put(resident="room", limit=5) == {"failed": ["room (not an agent)"]}
+    put(resident="room", custom=False)
+    put(limit=9)
+    with room.sessions() as session:
+        rows = session.query(AuditLog).filter(AuditLog.action == "spend_limit.set").order_by(AuditLog.id).all()
+    assert [r.summary for r in rows] == [
+        "Set room's monthly spend limit to $5.00", "Put room back on the room's monthly spend limit",
+        "Set the room's monthly spend limit to $9.00",
+    ]
 
 
 def test_two_residents_with_one_name_are_refused():
