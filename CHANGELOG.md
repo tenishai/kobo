@@ -6,6 +6,10 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The bootstrap makes no settings repository for a room that runs on its own settings.** A room with a GitHub organization whose own file names its skills and personas storage, and no `org_repo`, has started with no settings repository since 0.3.139. Its bootstrap still made `<org>/kobo-config`, a repository nothing read. That step is now skipped for such a room and says why. A room that names neither bucket gets the repository as before.
+
 ## [0.3.139] - 2026-12-25
 
 ### Added

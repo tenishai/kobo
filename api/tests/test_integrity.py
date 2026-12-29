@@ -6792,8 +6792,10 @@ def test_second_run_steps_1_through_5_skipped_step_6_still_done(
     assert results[-1].name == bootstrap.STEP_CATALOG_INGEST
     assert results[-1].status == "done"
     assert _exit_code(results) == 0
-    # Still only the one create_repo_from_dir call per repo across both runs.
-    assert len(github__bootstrap.created_from_dir) == 2
+    # Still only the one create_repo_from_dir call across both runs: the skills
+    # repository. This room names its skills and personas storage and no
+    # `org_repo`, so it runs on its own settings and gets no settings repository.
+    assert len(github__bootstrap.created_from_dir) == 1
     # The skills-publish step's second-run skip came from seeing its own
     # first-run-installed workflow file on the clone, not from a fresh PR.
     assert github__bootstrap.open_pr_calls == []
@@ -6831,6 +6833,36 @@ def test_bootstrap_of_a_room_with_no_github_org_writes_nothing_to_github(
     out = {r.name: r for r in run_bootstrap(bare, clients, out=lambda _line: None)}
     assert out[bootstrap.STEP_SKILLS_BUCKET].status == "failed"
     assert "skills_bucket must be set" in out[bootstrap.STEP_SKILLS_BUCKET].detail
+
+
+def test_bootstrap_of_a_room_on_its_own_settings_makes_no_settings_repository(
+    tmp_path, github__bootstrap, storage__bootstrap
+):
+    """Data integrity: writes that stay in their box. A room with a GitHub
+    organization whose own file names its skills and personas storage and no
+    `org_repo` starts with no settings repository (`org.load_org_config`), so
+    its bootstrap makes none: the step is skipped with that reason. The same
+    room that names neither bucket still gets the repository, as before."""
+    clients = _clients__bootstrap(github__bootstrap, storage__bootstrap)
+    own = Config(
+        github_org="acme",
+        workdir=tmp_path / "work",
+        db_url=f"sqlite:///{tmp_path / 'kobo.db'}",
+        skills_bucket=SKILLS_BUCKET__bootstrap,
+        personas_bucket=PERSONAS_BUCKET__bootstrap,
+    )
+    step = bootstrap._step_org_config_repo(own, clients)
+    assert step.status == "skipped" and "its own settings file" in step.detail, step
+    assert github__bootstrap.created_from_dir == []
+
+    bare = Config(github_org="acme", workdir=tmp_path / "w2", db_url=f"sqlite:///{tmp_path / 'k2.db'}")
+    step = bootstrap._step_org_config_repo(bare, clients)
+    assert step.status == "done", step
+    assert [repo for repo, _ in github__bootstrap.created_from_dir] == ["acme/kobo-config"]
+    # and a second run finds it there and makes nothing
+    again = bootstrap._step_org_config_repo(bare, clients)
+    assert again.status == "skipped" and "already exists" in again.detail, again
+    assert len(github__bootstrap.created_from_dir) == 1
 
 
 # --- from test_bundle_publish.py ---

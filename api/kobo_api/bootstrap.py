@@ -292,11 +292,17 @@ def render_publish_workflow(config: Config, bucket: str) -> str:
 # keeps skills in its bucket alone: the two steps that make repositories are
 # skipped, said in a sentence, and the bucket and persona steps run as ever.
 NO_GITHUB_ORG = "this room has no GitHub organization (github_org is empty)"
+OWN_SETTINGS = "this room runs on its own settings file (it names its skills and personas storage and no org_repo)"
 
 
 def _step_org_config_repo(config: Config, clients: Clients) -> StepResult:
     if not config.github_org:
         return StepResult(STEP_ORG_CONFIG_REPO, "skipped", f"{NO_GITHUB_ORG}: it runs on its own config")
+    if not config.org_repo and config.skills_bucket and config.personas_bucket:
+        # The same rule the room starts by (`org.load_org_config`): such a room
+        # is set up with no settings repository, so making one would leave a
+        # repository nothing reads.
+        return StepResult(STEP_ORG_CONFIG_REPO, "skipped", OWN_SETTINGS)
     repo = f"{config.github_org}/kobo-config"
     if clients.github.repo_exists(repo):
         return StepResult(STEP_ORG_CONFIG_REPO, "skipped", f"{repo} already exists")
