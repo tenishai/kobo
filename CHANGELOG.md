@@ -6,6 +6,8 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.140] - 2026-12-29
+
 ### Changed
 
 - **A room that no longer names its first tool gateway takes that gateway's address back from agents that run their own code.** The room wrote `KOBO_GATEWAY_URL` into such an agent's `gojira.yaml` while it ran that gateway. For an agent the room builds, the room already takes the old gateway out of its files. For one that runs its own code the line stayed, pointing at an address that no longer answers. On the worker's next pass the room now opens one pull request per such agent that removes that one line, merges it itself and asks for the deploy files again; the agent restarts once. Nothing else in the file is changed.
