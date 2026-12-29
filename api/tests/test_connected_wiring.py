@@ -426,6 +426,50 @@ def test_an_agent_wired_before_the_tool_gateway_is_offered_it_and_keeps_its_pass
     assert connected_wiring.identity_wired(data, NAME, config)
 
 
+def test_a_room_that_no_longer_names_its_first_gateway_takes_its_address_back(session_factory, gateway_config):
+    """Gate: the address of the gateway the room had first is a line the room wrote into a
+    connected agent's file. Once the room names only the tool gateway, that address leads
+    nowhere, and the room takes the one line back as a pull request it merges: everything
+    else in the file, a team's own settings included, stays. A room that still names the
+    first gateway proposes nothing, and a second pass has nothing left to do."""
+    wired = {
+        "app": NAME, "class": "agent", "service_account": f"agent-{NAME}",
+        "data_mount": {"pvc": f"agent-{NAME}-data", "path": "/data", "fs_group": 10001},
+        "secrets_from": [f"{NAME}-cabal", f"{NAME}-models"],
+        "token_mounts": [TOKEN_MOUNT],
+        "env": {"KOBO_DATA_DIR": "/data", "KOBO_SWITCHBOARD_URL": "http://switchboard.internal",
+                "KOBO_GATEWAY_URL": "http://gateway.internal/mcp", "KOBO_MODELS_URL": "http://models.internal/v1",
+                "KOBO_TOOLS_URL": TOOLS, "KOBO_TOOLS_TOKEN_FILE": TOKEN_FILE, "TEAM_SETTING": "kept"},
+    }
+    before = yaml.safe_dump(wired)
+
+    def room_with(config):
+        github = FakeGitHub(pr_url=PR_URL, repo_files={"gojira.yaml": before}, clone_tree={"gojira.yaml": before})
+        return _room(session_factory, config, github=github, status=AgentStatus.READY), github
+
+    both = gateway_config.model_copy(update={"agentgateway_url": TOOLS})
+    room, github = room_with(both)
+    connected_wiring.keep(room.app)
+    assert github.open_pr_calls == []
+    room.session.delete(room.agent)
+    room.session.commit()
+
+    only_tools = both.model_copy(update={"liminal_url": ""})
+    room, github = room_with(only_tools)
+    connected_wiring.keep(room.app)
+
+    data = _proposed(github)
+    assert "KOBO_GATEWAY_URL" not in data["env"]
+    assert {k: v for k, v in wired["env"].items() if k != "KOBO_GATEWAY_URL"} == data["env"]
+    assert {k: v for k, v in data.items() if k != "env"} == {k: v for k, v in wired.items() if k != "env"}
+    assert github.open_pr_calls[0]["branch"] == connected_wiring.LET_GO_BRANCH
+    assert github.merge_pr_calls == [(REPO, PR_URL)]
+    assert connected_wiring.identity_wired(data, NAME, only_tools)
+
+    connected_wiring.keep(room.app)
+    assert len(github.open_pr_calls) == 1
+
+
 def test_the_example_reads_the_tool_gateway_token_from_its_file_each_time(tmp_path, monkeypatch):
     """Wire shape: the file a team copies sends what the token file holds now, so a token the
     room's platform renewed is the one the next connection carries; an empty file is an error."""

@@ -25,7 +25,7 @@ A pull request from the room is followed, a few minutes later, by a second one f
 - `KOBO_TOOLS_TOKEN_FILE`. The path of a file that holds the agent's own token for the tool gateway. The file is renewed for you about once an hour, so read it each time you connect and keep no copy.
 - `CABAL_COLLEAGUE_TOKEN`. The agent's pass, a secret. It proves which agent is asking. Send it to the switchboard and nowhere else.
 - `KOBO_SWITCHBOARD_URL`. The switchboard's address.
-- `KOBO_GATEWAY_URL`. Only in a room that still runs the tool gateway it had first. The part below about a room on its first tool gateway says how it is used.
+- `KOBO_GATEWAY_URL`. Only in a room that still runs the tool gateway it had first. The part below about a room on its first tool gateway says how it is used. When the room stops running that gateway, it takes this setting out of your repository with one pull request, which it merges itself.
 - `KOBO_MODELS_URL` and `MODELS_GATEWAY_KEY`. Only when the room reaches its models through the model gateway: an OpenAI-compatible address, and the agent's own key for it. Send the key as the bearer token.
 - Your own secrets and variables, under the names you gave them on the **Secrets** tab. See "Secrets and variables".
 
