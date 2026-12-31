@@ -23,8 +23,14 @@ request, the first time it holds a permission that needs the gateway: the
 moment its team has asked for something that cannot work without it. No
 button; an agent that holds nothing is left alone.
 
-Both run from the worker's five-minute pass (`keep`), beside the gateway
-heal. Neither pushes to a team's branch: what the room writes there is a
+Letting go. A room that named a tool gateway before the one it has now gave
+connected agents that gateway's address (`KOBO_GATEWAY_URL`). Once the room
+names that gateway no longer the address leads nowhere, and the room takes
+back the one line it wrote, as one pull request it merges (`let_go`). The
+room does the same for an agent it builds (`gateway_block.adopt_gateway`).
+
+All three run from the worker's five-minute pass (`keep`), beside the gateway
+heal. None pushes to a team's branch: what the room writes there is a
 pull request it merges.
 
 Slack. A connected agent that serves a port can have a Slack app the room
@@ -229,6 +235,67 @@ def offer(session, clients, config, agent) -> RepoEdit | None:
         )
 
 
+LET_GO_BRANCH = "kobo/first-gateway"
+LET_GO_TITLE = "kobo: the room no longer names its first tool gateway"
+LET_GO_BODY = (
+    "The room's tools are served by the gateway this agent reaches with "
+    "`KOBO_TOOLS_URL` and its own token. The gateway the room had before is "
+    "gone, so the address the room once wrote for it leads nowhere. This "
+    "takes that one line back.\n\n"
+    "Files changed:\n"
+    "- gojira.yaml: `KOBO_GATEWAY_URL` is taken out of `env`. Nothing else "
+    "is changed or removed.\n\n" + ROOM_MERGES +
+    "gojira.yaml is rewritten from its parsed form, so comments and key "
+    "order in that one file are not preserved.\n"
+)
+LET_GO_ALREADY_OPEN = (
+    "a pull request that takes the first tool gateway's address out of this "
+    "agent is already open. Merge or close it: "
+)
+
+
+def names_first_gateway(data: dict) -> bool:
+    """Whether this gojira.yaml still carries the address of the gateway the
+    room had first."""
+    env = data.get("env")
+    return isinstance(env, dict) and CONNECTED_GATEWAY_URL_ENV in env
+
+
+def _drop_first_gateway(data: dict) -> bool:
+    if not names_first_gateway(data):
+        return False
+    del data["env"][CONNECTED_GATEWAY_URL_ENV]
+    return True
+
+
+def let_go(github, gojira, config, agent) -> RepoEdit | None:
+    """Take the first gateway's address out of this agent's gojira.yaml, as
+    one pull request the room merges, once the room names that gateway no
+    longer and has the tool gateway instead. None when the room still names
+    it, has no tool gateway, or the file does not carry the line. The name
+    is the room's own (`agent_env`'s reserved names), so the line is one the
+    room wrote and nothing of a team's."""
+    if config.liminal_url or not tool_gateway_on(config):
+        return None
+    repo = agent.repo_full_name
+    if not names_first_gateway(parse_gojira_yaml(github.read_file(repo, GOJIRA_YAML) or "")):
+        return None
+    return edit_gojira_yaml(
+        github,
+        gojira,
+        repo=repo,
+        connected=True,
+        gojira_app_id=agent.gojira_app_id,
+        edit=_drop_first_gateway,
+        message=LET_GO_TITLE,
+        branch=LET_GO_BRANCH,
+        title=LET_GO_TITLE,
+        body=LET_GO_BODY,
+        carries=lambda data: not names_first_gateway(data),
+        already_open=LET_GO_ALREADY_OPEN,
+    )
+
+
 # --- a room-made Slack app (issue #484) ----------------------------------------
 #
 # For an agent the room builds, the app's wiring is a commit. Here the room
@@ -394,7 +461,9 @@ def keep(app) -> None:
         return
     asked: dict[str, str] = getattr(app.state, "contract_asked", None) or {}
     settled: set[str] = getattr(app.state, "wiring_settled", None) or set()
+    let_go_done: set[str] = getattr(app.state, "first_gateway_let_go", None) or set()
     app.state.contract_asked, app.state.wiring_settled = asked, settled
+    app.state.first_gateway_let_go = let_go_done
     with app.state.session_factory() as session:
         rows = [
             (a.name, a.repo_full_name, a.gojira_app_id)
@@ -403,11 +472,33 @@ def keep(app) -> None:
     for name, repo, app_id in rows:
         if name not in settled and bab is not None and room_gateway_on(config):
             _offer_once(app, name, settled)
+        if name not in let_go_done:
+            _let_go_once(app, name, let_go_done)
         if gojira is not None:
             try:
                 follow_through(github, gojira, repo=repo, gojira_app_id=app_id, asked=asked)
             except ClientError as exc:
                 log.warning("could not follow %s's merged wiring through: %s", name, exc)
+
+
+def _let_go_once(app, name: str, done: set[str]) -> None:
+    """`let_go` for one agent, remembered in `done` once it has an answer a
+    later pass would only repeat."""
+    clients = app.state.clients
+    try:
+        with app.state.session_factory() as session:
+            agent = session.query(Agent).filter_by(name=name).one()
+            edit = let_go(clients.github, getattr(clients, "gojira", None), app.state.config, agent)
+    except RepoBusy as exc:
+        log.warning("taking the first gateway's address out of %s is waiting on its repository: %s", name, exc)
+        done.add(name)
+        return
+    except ClientError as exc:
+        log.warning("could not take the first gateway's address out of %s: %s", name, exc)
+        return
+    done.add(name)
+    if edit is not None:
+        log.info("took the first gateway's address out of %s: %s", name, edit.pull_request or "merged")
 
 
 def _offer_once(app, name: str, settled: set[str]) -> None:

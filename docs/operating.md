@@ -212,7 +212,8 @@ through the room's chat is dropped too.
 
 **Org wiring**: a room serves one org. The org's config repo carries `org.yaml` — catalogs,
 models, groups, admin groups, the runtime pin — cloned at boot and merged over local defaults.
-The bootstrap CLI stands up a new org (config repo, buckets, seeded personas) idempotently.
+The bootstrap CLI stands up a new org (config repo, buckets, seeded personas) idempotently; for a
+room that runs on its own settings file (below) it makes no config repo.
 The runtime pin is also the room's to keep: an admin sets it under Admin, Services, Change
 runtime (`PUT /api/admin/runtime`), the room stores it, and from then on the file's
 `runtime_image` is only where the room started from. Every replica and the worker follow a

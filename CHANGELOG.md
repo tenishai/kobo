@@ -17,6 +17,14 @@ All notable changes to kobo are documented here. The format follows
   nothing in the room can restart, change or remove it. Needs agentgateway as the model
   gateway.
 
+## [0.3.140] - 2026-12-29
+
+### Changed
+
+- **A room that no longer names its first tool gateway takes that gateway's address back from agents that run their own code.** The room wrote `KOBO_GATEWAY_URL` into such an agent's `gojira.yaml` while it ran that gateway. For an agent the room builds, the room already takes the old gateway out of its files. For one that runs its own code the line stayed, pointing at an address that no longer answers. On the worker's next pass the room now opens one pull request per such agent that removes that one line, merges it itself and asks for the deploy files again; the agent restarts once. Nothing else in the file is changed.
+
+- **The bootstrap makes no settings repository for a room that runs on its own settings.** A room with a GitHub organization whose own file names its skills and personas storage, and no `org_repo`, has started with no settings repository since 0.3.139. Its bootstrap still made `<org>/kobo-config`, a repository nothing read. That step is now skipped for such a room and says why. A room that names neither bucket gets the repository as before.
+
 ## [0.3.139] - 2026-12-25
 
 ### Added
