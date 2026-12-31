@@ -8,6 +8,8 @@ All notable changes to kobo are documented here. The format follows
 
 ### Added
 
+- **The room publishes what each agent's model calls cost, where dashboards can read it.** The room's `/metrics` page gains four series per agent, from the same gateway numbers the Usage page shows: spend this month and today, the monthly limit that applies, model calls by outcome, and tokens by kind. The health dashboards can then show an agent's cost and failed model calls beside whether it is alive. The gateway is asked at most once every five minutes however often the page is read, and a room with no model gateway publishes none of them.
+
 - **A program that runs beside the room can have its own model key, usage line and spend
   limit.** An install names it under `residents` in the room's settings file, for example a
   chat app. The room gives it a key at the model gateway, delivers it as a Secret in the
