@@ -4,6 +4,9 @@ The observability layer's web profile queries these exact series names
 (http_requests_total by status, http_request_duration_seconds_bucket) - a panel
 contract, not a naming choice. Labels stay low-cardinality on purpose: method and
 status only, never path.
+
+The same page carries what each agent's model calls cost (`kobo_api.agent_metrics`),
+which the observability layer's agent dashboard reads.
 """
 
 import time
@@ -17,6 +20,8 @@ from prometheus_client import (
     Histogram,
     generate_latest,
 )
+
+from kobo_api.agent_metrics import AgentSpendCollector
 
 
 def install(app: FastAPI) -> None:
@@ -36,6 +41,7 @@ def install(app: FastAPI) -> None:
         ["method"],
         registry=registry,
     )
+    registry.register(AgentSpendCollector(app))
 
     @app.middleware("http")
     async def _record(request: Request, call_next):

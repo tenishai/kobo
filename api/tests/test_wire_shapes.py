@@ -7073,6 +7073,53 @@ def _metered(spend, calls, tokens_in=0, tokens_out=0, failed=0):
             "prompt_tokens": tokens_in, "completion_tokens": tokens_out, "cache_read_input_tokens": 0}
 
 
+def test_the_metrics_page_carries_what_each_agents_model_calls_cost(tmp_path):
+    """Wire shape: the observability layer's agent dashboard reads these exact
+    series from the room's /metrics. Each agent the room has gets its month so
+    far and today, its calls by outcome, its tokens by kind and the limit that
+    applies; a key the room did not mint and an agent it no longer has get no
+    series; a second scrape inside five minutes does not ask the gateway again;
+    and a room with no model gateway publishes none of them."""
+    today = datetime.now(UTC).date()
+    clio = {"metadata": {"key_alias": f"agent:{AGENT_NAME}"}}
+    rows = [
+        {"date": today.replace(day=1).isoformat(), "breakdown": {"api_keys": {
+            "h1": {**clio, "metrics": _metered(2.0, 10, 1000, 200, failed=1)},
+            "h2": {"metadata": {"key_alias": "agent:gone"}, "metrics": _metered(9.0, 4)},
+            "h3": {"metadata": {"key_alias": "by-hand"}, "metrics": _metered(0.5, 2)}}}},
+        {"date": today.isoformat(), "breakdown": {"api_keys": {"h1": {**clio, "metrics": _metered(0.5, 3, 50, 10)}}}},
+    ]
+    if today.day == 1:  # the first of the month is both rows' day
+        rows = [rows[0]]
+    gateway = FakeModelsGateway(activity=rows)
+    client, headers, session_factory = _models_room(tmp_path, gateway=gateway)
+    _seed_agent__api_model_change(session_factory)
+    assert client.put("/api/admin/spend/limits", headers=headers, json={"custom": True, "limit": 25}).status_code == 200
+
+    body = client.get("/metrics").text
+    month, this_day = (2.0, 2.0) if today.day == 1 else (2.5, 0.5)
+    calls, failed = (9, 1) if today.day == 1 else (12, 1)
+    for line in (
+        f'kobo_agent_model_spend_dollars{{agent="{AGENT_NAME}",window="month"}} {month}',
+        f'kobo_agent_model_spend_dollars{{agent="{AGENT_NAME}",window="today"}} {this_day}',
+        f'kobo_agent_model_spend_limit_dollars{{agent="{AGENT_NAME}"}} 25.0',
+        f'kobo_agent_model_requests{{agent="{AGENT_NAME}",outcome="ok"}} {float(calls)}',
+        f'kobo_agent_model_requests{{agent="{AGENT_NAME}",outcome="failed"}} {float(failed)}',
+        f'kobo_agent_model_tokens{{agent="{AGENT_NAME}",kind="input"}} {1000.0 if today.day == 1 else 1050.0}',
+    ):
+        assert line in body, line
+    assert 'agent="gone"' not in body and "by-hand" not in body
+
+    asks = lambda: sum(1 for call in gateway.calls if call.startswith("daily_activity"))
+    asked = asks()
+    assert asked >= 1
+    client.get("/metrics")
+    assert asks() == asked
+
+    bare, _, _ = _models_room(tmp_path / "bare", gateway=None, models_gateway_url="")
+    assert "kobo_agent_model" not in bare.get("/metrics").text
+
+
 def test_spend_reads_the_gateways_days_by_agent_and_says_when_nothing_is_metered(tmp_path):
     """Wire shape (kobo#556): the agent page and the admin panel read model
     use from the gateway's daily activity, matched on the key alias
