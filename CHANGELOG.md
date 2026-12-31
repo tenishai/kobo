@@ -6,6 +6,17 @@ All notable changes to kobo are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A program that runs beside the room can have its own model key, usage line and spend
+  limit.** An install names it under `residents` in the room's settings file, for example a
+  chat app. The room gives it a key at the model gateway, delivers it as a Secret in the
+  program's namespace with the list of models it may call, and keeps both in step with the
+  room's models. The Usage page shows what it spent, apart from the agents, and an admin can
+  give it a monthly limit there; until then it follows the room's. It is not an agent, so
+  nothing in the room can restart, change or remove it. Needs agentgateway as the model
+  gateway.
+
 ## [0.3.140] - 2026-12-29
 
 ### Changed

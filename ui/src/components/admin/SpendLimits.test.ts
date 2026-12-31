@@ -14,6 +14,7 @@ const LIMITS = {
     { agent: "wren", custom: false, limit: 50, spent: 3, keyed: true, on_gateway: false },
     { agent: "direct", custom: false, limit: 50, spent: 0, keyed: false, on_gateway: null },
   ],
+  residents: [{ resident: "chat", label: "Chat", custom: false, limit: 50, spent: 1, keyed: true, on_gateway: true }],
 };
 
 function sent(): unknown[] {
@@ -55,5 +56,13 @@ describe("SpendLimits", () => {
     await fireEvent.click(screen.getByLabelText("No limit"));
     await fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent()[2]).toEqual({ agent: null, limit: null }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // A program that is not an agent is named as one that is not, with no page to open.
+    expect(screen.queryByRole("link", { name: "Chat" })).toBeNull();
+    await fireEvent.click(screen.getByRole("button", { name: "Edit Chat's monthly spend limit" }));
+    await fireEvent.click(screen.getByLabelText("No limit"));
+    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent()[3]).toEqual({ resident: "chat", custom: true, limit: null }));
   });
 });

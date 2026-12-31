@@ -33,7 +33,7 @@
     <p class="page__foot">Could not read model use just now.</p>
   {:else if !spend.data.measured}
     <p class="page__foot">Not measured. This room does not reach its models through the model gateway, so calls are not counted per agent.</p>
-  {:else if spend.data.agents.length === 0 && spend.data.other.calls === 0}
+  {:else if spend.data.agents.length === 0 && spend.data.residents.length === 0 && spend.data.other.calls === 0}
     <p class="page__foot">No model calls counted in the last {spend.data.days} days.</p>
   {:else}
     {@const t = spend.data.total}
@@ -58,6 +58,16 @@
               <td class="num">{formatCount(a.input_tokens)}</td>
               <td class="num">{formatCount(a.output_tokens)}</td>
               <td class="num">{formatCost(a.cost)}</td>
+            </tr>
+          {/each}
+          {#each spend.data.residents as r (r.resident)}
+            <tr>
+              <td><span class="name">{r.label}</span> <span class="quiet">{r.removed ? "removed" : "not an agent"}</span></td>
+              <td class="num">{formatCount(r.calls)}</td>
+              <td class="num">{formatCount(r.failed)}</td>
+              <td class="num">{formatCount(r.input_tokens)}</td>
+              <td class="num">{formatCount(r.output_tokens)}</td>
+              <td class="num">{formatCost(r.cost)}</td>
             </tr>
           {/each}
           {#if other.calls > 0}

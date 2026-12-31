@@ -373,6 +373,13 @@ mcp:
 # form looks for Ollama and LM Studio there.
 # local_models_host: host.docker.internal
 
+# Programs that run beside the room, such as a chat app, and call its models
+# with a key of their own. Each is counted on the Usage page and held to a
+# monthly limit there. Needs `agentgateway_admin_url`. The room writes the key
+# as the Secret `<name>-models` in `namespace`.
+# residents:
+#   - {name: chat, label: Chat, namespace: chat}
+
 # Address templates this room used before `agent_endpoint_template`. Listings the room
 # filed at those addresses follow their agents to the new one. Empty: nothing moves.
 # agent_endpoint_templates_before: ["http://agent-{name}.kobo.svc.cluster.local"]

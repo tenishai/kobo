@@ -59,6 +59,9 @@ SETTING_KEYS: dict[str, int] = {
     # The room's monthly spend limit for each agent's model calls
     # (`kobo_api.spend_limits`): `{"monthly": dollars or null}`.
     "spend.limit": 1,
+    # The limit of each resident that has its own (`kobo_api.residents`):
+    # `{name: {"monthly": dollars or null}}`.
+    "spend.residents": 1,
     # How much of its model's limit an agent's long task may fill, and the
     # model limits an admin typed in (`kobo_api.context_use`):
     # `{"percent": int, "sizes": {catalogue id: tokens}}`.
@@ -226,9 +229,10 @@ def summary(action: str, object_type: str, object_id: str, before: dict[str, Any
         retired, failed = _count((body or {}).get("retired")), _count((body or {}).get("failed"))
         return f"Swept the directory: retired {retired}" + (f", {failed} refused" if failed else "")
     if action == "spend_limit.set":
-        whose = "the room's" if object_id == "room" else f"{object_id}'s"
+        rooms = object_id == "room" and object_type != "resident"
+        whose = "the room's" if rooms else f"{object_id}'s"
         after = after or {}
-        if object_id != "room" and not after.get("custom"):
+        if not rooms and not after.get("custom"):
             return f"Put {object_id} back on the room's monthly spend limit"
         if after.get("limit") is None:
             return f"Took {whose} monthly spend limit off"
