@@ -9,11 +9,14 @@ Kobo is a room where a person on any team builds an AI agent, deploys it with on
 
 ![The room: one card per agent, with its group, model, owner and state](https://raw.githubusercontent.com/tenishai/kobo/main/docs/img/room.png)
 
-## Two ways to run it
+## Three ways to run it
 
 - **Try it on a laptop.** The [Quickstart](#quickstart) runs the room alone, with no
   cluster. It is enough to look around, but it cannot create a real agent.
-- **Run the platform.** Real agents need the suite on a cluster. Install
+- **Run it in one container.** [bento](https://github.com/tenishai/bento) packs the room and the parts it talks
+  to into one Docker container, on a Mac or Linux. It makes real agents, and it is the quickest way
+  to try kobo for real.
+- **Run the platform.** For a team, the suite runs on a cluster. Install
   [gojira](https://github.com/tenishai/gojira) on a GKE cluster, then run
   [stack](https://github.com/tenishai/stack): one file and one command bring up the room and
   the parts it talks to in dependency order, kobo last.
@@ -102,7 +105,7 @@ network or git.
 | [gojira](https://github.com/tenishai/gojira) | deploys each agent to Kubernetes | yes |
 | [daedalus](https://github.com/tenishai/daedalus) | the agent bundle and runtime | yes |
 | [cabal](https://github.com/tenishai/cabal) | the switchboard agents talk through | optional |
-| [liminal](https://github.com/tenishai/liminal) | the gateway agents reach tools through | optional |
+| [agentgateway](https://agentgateway.dev) | the gateway agents reach tools and models through | optional |
 | [bab](https://github.com/tenishai/bab) | decides what an agent may do | optional |
 | [sero](https://github.com/tenishai/sero) | keeps secrets | optional |
 | [noto](https://github.com/tenishai/noto) | observes | optional |
