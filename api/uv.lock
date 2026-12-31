@@ -1582,7 +1582,7 @@ wheels = [
 
 [[package]]
 name = "tenish-kobo"
-version = "0.3.140"
+version = "0.3.141"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
